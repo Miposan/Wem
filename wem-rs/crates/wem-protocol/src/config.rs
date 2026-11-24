@@ -55,7 +55,7 @@ pub struct DatabaseConfig {
 }
 
 /// 单个 MCP server 的启动配置
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpServerConfig {
     pub name: String,
     /// stdio 形态的命令（url 为空时必填）

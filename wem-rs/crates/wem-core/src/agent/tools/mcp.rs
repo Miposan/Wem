@@ -5,20 +5,17 @@
 //!
 //! ## 工作流程
 //!
-//! 1. McpManager::connect_all() 接收配置列表，逐个连接 MCP 服务器
-//! 2. 每个服务器通过子进程（stdin/stdout）通信，使用 MCP 协议握手
+//! 1. McpManager::sync() 让已连接的 server 集合与配置对齐：daemon 启动和
+//!    配置热重载走同一个入口，新加的连接并装进注册表，删掉的断开并移出
+//! 2. 每个 server 通过子进程（stdin/stdout）或 HTTP 通信，使用 MCP 协议握手
 //! 3. 连接成功后调用 list_all_tools() 发现可用工具
 //! 4. 每个发现的工具被包装为 McpTool，名称加上 mcp__{server}__ 前缀避免冲突
-//!
-//! ## 使用方式
-//!
-//! ```rust,ignore
-//! let (manager, tools) = McpManager::connect_all(&configs).await?;
-//! // ToolProvider 按 server 把每组工具原子替换进 ToolRegistry
-//! ```
+//! 5. server 推来 tools/list_changed 时，按 server 把整组工具原子替换进注册表
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use rmcp::model::ClientInfo;
@@ -26,7 +23,6 @@ use rmcp::service::{NotificationContext, RoleClient};
 use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::{Mutex, mpsc};
 
-use super::provider::{ToolProvider, ToolProviderInfo};
 use super::{Tool, ToolContext, ToolResult};
 use crate::config::McpServerConfig;
 
@@ -106,6 +102,9 @@ struct McpServiceHandle {
     config: McpServerConfig,
     inner: Mutex<Option<Arc<RunningMcp>>>,
     changes: mpsc::UnboundedSender<String>,
+    /// 配置里已删掉这个 server。旧工具快照里的调用可能还会找到这里，
+    /// 退役后不再重连——否则一次迟到的调用能把刚卸掉的子进程重新拉起来
+    retired: AtomicBool,
 }
 
 impl McpServiceHandle {
@@ -155,6 +154,9 @@ impl McpServiceHandle {
         if guard.is_some() {
             return Ok(());
         }
+        if self.retired.load(Ordering::Acquire) {
+            return Err("MCP server was removed from config".to_string());
+        }
         tracing::info!("MCP server '{}' 重连中…", self.config.name);
         let handler = McpChangeHandler {
             server_name: self.config.name.clone(),
@@ -164,6 +166,24 @@ impl McpServiceHandle {
         *guard = Some(Arc::new(service));
         tracing::info!("MCP server '{}' 重连成功", self.config.name);
         Ok(())
+    }
+
+    fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    /// 断开连接。显式取消要拿到所有权；有调用正握着连接时只放手，
+    /// 最后一个持有者放下后传输关闭，子进程读到 EOF 退出
+    async fn disconnect(&self) {
+        let running = self
+            .inner
+            .lock()
+            .await
+            .take()
+            .and_then(|service| Arc::try_unwrap(service).ok());
+        if let Some(running) = running {
+            let _ = running.cancel().await;
+        }
     }
 }
 
@@ -294,39 +314,17 @@ impl McpTool {
 
 // ─── McpManager — Manages MCP server connections ───────────────────
 
+/// MCP server 的连接管理：每个 server 一份连接态，按配置对齐，
+/// 并把发现到的工具整组装进注册表。
 pub struct McpManager {
-    servers: Vec<(McpServerConfig, Arc<McpServiceHandle>)>,
+    /// 已连接的 server。只在启动对齐、热重载和清单刷新时读写；
+    /// 网络等待一律在锁外
+    servers: RwLock<Vec<(McpServerConfig, Arc<McpServiceHandle>)>>,
     changes: mpsc::UnboundedSender<String>,
     change_rx: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
-}
-
-/// 一个 MCP server 在装配面上的呈现：server 名 + 本次发现的工具。
-/// ToolRegistry 按 name 替换整个来源，后续动态刷新也复用这个边界。
-pub struct McpToolProvider {
-    pub name: String,
-    pub tools: Vec<Arc<McpTool>>,
-}
-
-impl ToolProvider for McpToolProvider {
-    fn info(&self) -> ToolProviderInfo {
-        ToolProviderInfo {
-            id: self.name.clone(),
-            origin: super::ToolOrigin::Mcp {
-                server: self.name.clone(),
-            },
-        }
-    }
-
-    fn install(&self, registry: &super::ToolRegistry) -> Result<(), String> {
-        let tools: Vec<_> = self
-            .tools
-            .iter()
-            .map(|tool| tool.clone() as std::sync::Arc<dyn Tool>)
-            .collect();
-        let verdicts: Vec<_> = self.tools.iter().map(|tool| tool.verdict()).collect();
-        registry.replace_mcp_tools(&self.name, tools, verdicts)?;
-        Ok(())
-    }
+    /// 文件监听与配置界面可能同时触发重载：对齐串行执行，
+    /// 后到的按先到的结果重新算方案
+    syncing: Mutex<()>,
 }
 
 impl Default for McpManager {
@@ -339,9 +337,10 @@ impl McpManager {
     pub fn new() -> Self {
         let (changes, change_rx) = mpsc::unbounded_channel();
         Self {
-            servers: Vec::new(),
+            servers: RwLock::new(Vec::new()),
             changes,
             change_rx: Mutex::new(Some(change_rx)),
+            syncing: Mutex::new(()),
         }
     }
 
@@ -366,74 +365,100 @@ impl McpManager {
         server: &str,
         registry: &super::ToolRegistry,
     ) -> Result<(), String> {
-        let handle = self
-            .servers
-            .iter()
-            .find(|(config, _)| config.name == server)
-            .map(|(_, handle)| handle.clone())
-            .ok_or_else(|| "server is not installed".to_string())?;
-        let discovered = handle.discover().await?;
-        let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(discovered.len());
-        let mut verdicts = Vec::with_capacity(discovered.len());
-        for info in discovered {
-            let prefixed_name = format!("mcp__{server}__{}", sanitize_name(&info.original_name));
-            let tool = Arc::new(McpTool {
-                prefixed_name,
-                info,
-                service: handle.clone(),
-            });
-            verdicts.push(tool.verdict());
-            tools.push(tool);
+        let handle = {
+            let servers = self.servers.read().unwrap_or_else(|e| e.into_inner());
+            servers
+                .iter()
+                .find(|(config, _)| config.name == server)
+                .map(|(_, handle)| handle.clone())
         }
+        .ok_or_else(|| "server is not installed".to_string())?;
+        let discovered = handle.discover().await?;
+        let (tools, verdicts) = build_tools(server, &handle, discovered);
         registry.replace_mcp_tools(server, tools, verdicts)
     }
 
-    /// 连接全部配置的 MCP server（容错：单个失败记 warn 跳过，不拖垮其他
-    /// server；全部失败也正常返回——只是没有 MCP 工具可用）。
-    /// 工具集只在启动时固定；运行期断线由 McpTool 按需重连恢复。
-    pub async fn connect_all(configs: &[McpServerConfig]) -> (Self, Vec<McpToolProvider>) {
-        let mut manager = Self::new();
-        let mut providers = Vec::new();
+    /// 让已连接的 server 集合与配置对齐。daemon 启动（此时一个都没连）与
+    /// 配置热重载共用这一个入口：
+    /// - 配置里删掉的：断开，整组工具移出注册表
+    /// - 配置变了的：先按上面断开，再按新配置重连
+    /// - 新加的：连接并装进注册表
+    /// - 没变的：原样保留，连接不动
+    ///
+    /// 单个 server 失败不影响其余，返回没对齐成功的 server 与原因
+    pub async fn sync(
+        &self,
+        desired: &[McpServerConfig],
+        registry: &super::ToolRegistry,
+    ) -> Vec<(String, String)> {
+        let _serial = self.syncing.lock().await;
+        let current: Vec<McpServerConfig> = self
+            .servers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(config, _)| config.clone())
+            .collect();
+        let plan = plan_sync(&current, desired);
 
-        for cfg in configs {
-            match Self::connect_server(cfg, manager.changes.clone()).await {
-                Ok((handle, discovered)) => {
-                    let server_name = cfg.name.clone();
-                    tracing::info!(
-                        "MCP server '{}' connected, {} tools discovered",
-                        server_name,
-                        discovered.len()
-                    );
-
-                    let mut tools = Vec::new();
-                    for dt in discovered {
-                        let prefixed_name =
-                            format!("mcp__{}__{}", server_name, sanitize_name(&dt.original_name));
-                        tools.push(Arc::new(McpTool {
-                            prefixed_name,
-                            info: dt,
-                            service: handle.clone(),
-                        }));
-                    }
-                    providers.push(McpToolProvider {
-                        name: server_name,
-                        tools,
-                    });
-
-                    manager.servers.push((cfg.clone(), handle));
-                }
-                Err(e) => {
-                    // 容错：跳过该 server，其余继续（错误已记日志，daemon 正常启动）
-                    tracing::warn!(
-                        "MCP server '{}' connection failed, skipped: {}",
-                        cfg.name,
-                        e
-                    );
-                }
+        for name in &plan.remove {
+            self.remove_server(name, registry).await;
+        }
+        let mut failures = plan.failures;
+        for config in &plan.connect {
+            if let Err(error) = self.install_server(config, registry).await {
+                tracing::warn!(
+                    "MCP server '{}' connection failed, skipped: {error}",
+                    config.name
+                );
+                failures.push((config.name.clone(), error));
             }
         }
+        failures
+    }
 
-        (manager, providers)
+    /// 断开并移除一个 server。先退役再断开：旧工具快照里的调用不会把它
+    /// 重连回来；最后才把整组工具移出注册表
+    async fn remove_server(&self, name: &str, registry: &super::ToolRegistry) {
+        let handle = {
+            let mut servers = self.servers.write().unwrap_or_else(|e| e.into_inner());
+            let Some(index) = servers.iter().position(|(config, _)| config.name == name) else {
+                return;
+            };
+            servers.remove(index).1
+        };
+        handle.retire();
+        handle.disconnect().await;
+        registry.remove_origin(&super::ToolOrigin::Mcp {
+            server: name.to_string(),
+        });
+        tracing::info!("MCP server '{name}' disconnected and removed");
+    }
+
+    /// 按配置新建一个 server：握手、发现工具、整组装进注册表。
+    /// 装不进去（例如与别的来源重名）就连忙断开，不留一个连着却用不上的进程
+    async fn install_server(
+        &self,
+        config: &McpServerConfig,
+        registry: &super::ToolRegistry,
+    ) -> Result<(), String> {
+        let (handle, discovered) = Self::connect_server(config, self.changes.clone()).await?;
+        let count = discovered.len();
+        let (tools, verdicts) = build_tools(&config.name, &handle, discovered);
+        if let Err(error) = registry.replace_mcp_tools(&config.name, tools, verdicts) {
+            handle.retire();
+            handle.disconnect().await;
+            return Err(error);
+        }
+        tracing::info!(
+            "MCP server '{}' connected, {count} tools discovered",
+            config.name
+        );
+        self.servers
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((config.clone(), handle));
+        Ok(())
     }
 
     /// 首次连接：握手 + 工具发现（重连路径不走这里——工具签名已固定）
@@ -453,10 +478,79 @@ impl McpManager {
                 config: cfg.clone(),
                 inner: Mutex::new(Some(Arc::new(service))),
                 changes,
+                retired: AtomicBool::new(false),
             }),
             discovered,
         ))
     }
+}
+
+/// 把一次发现的结果包成注册表要的形状：工具与风险提示一一对应
+fn build_tools(
+    server: &str,
+    handle: &Arc<McpServiceHandle>,
+    discovered: Vec<DiscoveredTool>,
+) -> (
+    Vec<Arc<dyn Tool>>,
+    Vec<Option<crate::agent::permission::ToolVerdict>>,
+) {
+    let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(discovered.len());
+    let mut verdicts = Vec::with_capacity(discovered.len());
+    for info in discovered {
+        let prefixed_name = format!("mcp__{server}__{}", sanitize_name(&info.original_name));
+        let tool = Arc::new(McpTool {
+            prefixed_name,
+            info,
+            service: handle.clone(),
+        });
+        verdicts.push(tool.verdict());
+        tools.push(tool);
+    }
+    (tools, verdicts)
+}
+
+/// 对齐方案。只由两个事实推出，不碰连接：现在连着哪些、配置要哪些
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SyncPlan {
+    /// 要断开的：配置里删掉的，或配置变了的（后者随后按新配置重连）
+    remove: Vec<String>,
+    /// 要新建连接的：新加的，或配置变了的
+    connect: Vec<McpServerConfig>,
+    /// 配置自身有问题、对齐不了的
+    failures: Vec<(String, String)>,
+}
+
+fn plan_sync(current: &[McpServerConfig], desired: &[McpServerConfig]) -> SyncPlan {
+    // 同名出现多次的配置没法判断该连哪一份：已有的断开，新的不连，报给调用方
+    let mut duplicated = HashSet::new();
+    let mut seen = HashSet::new();
+    for config in desired {
+        if !seen.insert(config.name.as_str()) {
+            duplicated.insert(config.name.as_str());
+        }
+    }
+
+    let mut plan = SyncPlan::default();
+    for config in current {
+        let unchanged = desired.iter().any(|wanted| wanted == config);
+        if !unchanged || duplicated.contains(config.name.as_str()) {
+            plan.remove.push(config.name.clone());
+        }
+    }
+    for config in desired {
+        if duplicated.contains(config.name.as_str()) {
+            continue;
+        }
+        let unchanged = current.iter().any(|installed| installed == config);
+        if !unchanged {
+            plan.connect.push(config.clone());
+        }
+    }
+    for name in duplicated {
+        plan.failures
+            .push((name.to_string(), "配置里同名出现多次".to_string()));
+    }
+    plan
 }
 
 async fn discover_tools(service: &RunningMcp) -> Result<Vec<DiscoveredTool>, String> {
@@ -483,4 +577,168 @@ async fn discover_tools(service: &RunningMcp) -> Result<Vec<DiscoveredTool>, Str
         })
         .collect();
     Ok(discovered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn config(name: &str, args: &[&str]) -> McpServerConfig {
+        McpServerConfig {
+            name: name.to_string(),
+            command: "run-mcp".to_string(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            env: HashMap::new(),
+            url: None,
+        }
+    }
+
+    #[test]
+    fn unchanged_servers_are_left_alone() {
+        let a = config("a", &["--x"]);
+        assert_eq!(plan_sync(&[a.clone()], &[a]), SyncPlan::default());
+    }
+
+    #[test]
+    fn changed_server_is_reconnected_with_the_new_config() {
+        let old = config("a", &["--old"]);
+        let new = config("a", &["--new"]);
+        let plan = plan_sync(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        assert_eq!(plan.remove, vec!["a".to_string()]);
+        assert_eq!(plan.connect, vec![new]);
+        assert!(plan.failures.is_empty());
+    }
+
+    #[test]
+    fn added_and_removed_servers_follow_the_config() {
+        let a = config("a", &[]);
+        let b = config("b", &[]);
+        let plan = plan_sync(&[a], &[b.clone()]);
+        assert_eq!(plan.remove, vec!["a".to_string()]);
+        assert_eq!(plan.connect, vec![b]);
+    }
+
+    #[test]
+    fn duplicated_names_are_reported_and_never_connected() {
+        let a = config("a", &[]);
+        let plan = plan_sync(&[a.clone()], &[a.clone(), a]);
+        assert_eq!(plan.remove, vec!["a".to_string()]);
+        assert!(plan.connect.is_empty());
+        assert_eq!(
+            plan.failures,
+            vec![("a".to_string(), "配置里同名出现多次".to_string())]
+        );
+    }
+
+    /// 测试用的回话 server：真实子进程、真实握手。参数不同就算配置不同
+    fn echo_server(name: &str, extra_args: &[&str]) -> McpServerConfig {
+        let mut args =
+            vec![concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/echo_mcp.mjs").to_string()];
+        args.extend(extra_args.iter().map(|arg| arg.to_string()));
+        McpServerConfig {
+            name: name.to_string(),
+            command: "node".to_string(),
+            args,
+            env: HashMap::new(),
+            url: None,
+        }
+    }
+
+    /// 测试里用到的 handle：servers 是私有字段，同模块的测试直接读
+    fn handle_of(manager: &McpManager, name: &str) -> Option<Arc<McpServiceHandle>> {
+        manager
+            .servers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(config, _)| config.name == name)
+            .map(|(_, handle)| handle.clone())
+    }
+
+    /// 真实链路：对齐走完握手、发现、安装、重连、移除。机器上没有 node
+    /// 就跑不了这个脚本，跳过并说明
+    #[tokio::test]
+    async fn sync_follows_the_config_against_a_real_server() {
+        let node = tokio::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .await;
+        if !node.map(|output| output.status.success()).unwrap_or(false) {
+            eprintln!("跳过：机器上没有 node，起不了测试用的 MCP server 脚本");
+            return;
+        }
+        let registry = super::super::ToolRegistry::new();
+        let manager = McpManager::new();
+
+        // 新加：连上并装进注册表
+        let failures = manager.sync(&[echo_server("one", &[])], &registry).await;
+        assert!(failures.is_empty(), "新加的 server 应连上: {failures:?}");
+        let first = handle_of(&manager, "one").expect("连上后应有 handle");
+        assert!(registry.get("mcp__one__echo").is_some());
+
+        // 没变的：连接原样保留，不重连
+        let failures = manager
+            .sync(
+                &[echo_server("one", &[]), echo_server("two", &[])],
+                &registry,
+            )
+            .await;
+        assert!(failures.is_empty(), "第二个 server 应连上: {failures:?}");
+        let kept = handle_of(&manager, "one").expect("没变的 server 应保留");
+        assert!(Arc::ptr_eq(&first, &kept), "配置没变的 server 不该重连");
+        assert!(registry.get("mcp__two__echo").is_some());
+
+        // 配置变了：按新配置重连，工具说明跟着变
+        let failures = manager
+            .sync(
+                &[echo_server("one", &["--v2"]), echo_server("two", &[])],
+                &registry,
+            )
+            .await;
+        assert!(
+            failures.is_empty(),
+            "配置变了的 server 应重连: {failures:?}"
+        );
+        let description = registry
+            .get("mcp__one__echo")
+            .expect("重连后工具应重新装进注册表")
+            .spec
+            .description;
+        assert!(description.contains("v2"), "应按新配置重连: {description}");
+        let reconnected = handle_of(&manager, "one").expect("重连后应有 handle");
+        assert!(
+            !Arc::ptr_eq(&kept, &reconnected),
+            "配置变了的 server 该换一个新连接"
+        );
+
+        // 删掉：断开、工具移出；旧句柄不会再把它重连回来
+        let failures = manager.sync(&[echo_server("two", &[])], &registry).await;
+        assert!(failures.is_empty(), "移除不应报失败: {failures:?}");
+        assert!(!registry.get("mcp__one__echo").is_some());
+        assert!(registry.get("mcp__two__echo").is_some());
+        let retired = handle_of(&manager, "one");
+        assert!(retired.is_none(), "删掉的 server 不该留在管理器里");
+        let err = reconnected
+            .ensure_connected()
+            .await
+            .expect_err("退役的句柄不该重连");
+        assert!(err.contains("removed"), "错误应说明是配置里删掉了: {err}");
+
+        // 连不上：只跳过它，其余照常
+        let mut broken = echo_server("three", &[]);
+        broken.command = "definitely-not-a-command-xyz".into();
+        let failures = manager
+            .sync(&[echo_server("two", &[]), broken], &registry)
+            .await;
+        assert_eq!(failures.len(), 1, "连不上的只有 three: {failures:?}");
+        assert_eq!(failures[0].0, "three");
+        assert!(registry.get("mcp__two__echo").is_some());
+        assert!(!registry.get("mcp__three__echo").is_some());
+
+        // 收尾：全部移除，子进程随之退出
+        let failures = manager.sync(&[], &registry).await;
+        assert!(failures.is_empty(), "移除全部不应报失败: {failures:?}");
+        assert!(!registry.get("mcp__two__echo").is_some());
+    }
 }

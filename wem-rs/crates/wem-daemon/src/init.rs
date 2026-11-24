@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
-use wem_core::agent::tools::{ToolProvider, ToolRegistry};
+use wem_core::agent::tools::{McpManager, ToolRegistry};
 use wem_core::agent::{SessionManager, SessionManagerConfig};
 use wem_core::config::Config;
-use wem_core::knowledge::storage::SqliteStore;
 use wem_core::repo::Db;
+use wem_core::knowledge::storage::SqliteStore;
 
 use crate::DaemonState;
 
@@ -33,19 +33,20 @@ pub(crate) async fn init() -> DaemonContext {
 
     let model_registry = build_model_registry(&cfg);
     let store = Arc::new(SqliteStore::new(db.clone()));
-    let (tools, mcp_manager) = build_tools(&cfg).await;
+    let tools = build_tools(&cfg);
     recover_interrupted_tasks(&db);
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
-    if let Some(manager) = mcp_manager {
-        manager.spawn_refresh(hub.tool_registry());
-    }
+    // 启动与配置热重载走同一个对齐入口：连不上的 server 记 warn 跳过
+    let mcp = Arc::new(McpManager::new());
+    crate::config_file::sync_mcp(&mcp, &cfg, &hub.tool_registry()).await;
+    mcp.clone().spawn_refresh(hub.tool_registry());
     // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
     wem_core::agent::sessions::watchers::MaintenanceScheduler::new(
         hub.sessions_map(),
         hub.sub_agent_idle_timeout(),
     )
     .spawn();
-    let daemon_state = build_daemon_state(hub, &cfg);
+    let daemon_state = build_daemon_state(hub, &cfg, mcp);
 
     let asset_data_root = derive_asset_root(&cfg.database.path);
 
@@ -69,31 +70,14 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
     }
 }
 
-async fn build_tools(
-    cfg: &Config,
-) -> (
-    ToolRegistry,
-    Option<Arc<wem_core::agent::tools::mcp::McpManager>>,
-) {
+fn build_tools(cfg: &Config) -> ToolRegistry {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
     wem_core::agent::shell::set_shell_override(cfg.agent.shell.clone());
     let registry = ToolRegistry::new();
     if let Some(ws) = &cfg.agent.web_search {
         registry.set_web_search_config(ws.clone());
     }
-    if cfg.agent.mcp_servers.is_empty() {
-        return (registry, None);
-    }
-
-    // connect_all 自带容错：单个 server 失败只跳过该 server（warn 日志）
-    let (manager, providers) =
-        wem_core::agent::tools::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await;
-    for provider in providers {
-        if let Err(e) = provider.install(&registry) {
-            tracing::warn!("MCP provider '{}' installation failed: {e}", provider.name);
-        }
-    }
-    (registry, Some(Arc::new(manager)))
+    registry
 }
 
 fn recover_interrupted_tasks(db: &wem_core::repo::Db) {
@@ -121,9 +105,14 @@ fn build_runtime(
     ))
 }
 
-fn build_daemon_state(session_manager: Arc<SessionManager>, cfg: &Config) -> Arc<DaemonState> {
+fn build_daemon_state(
+    session_manager: Arc<SessionManager>,
+    cfg: &Config,
+    mcp: Arc<McpManager>,
+) -> Arc<DaemonState> {
     Arc::new(DaemonState {
         session_manager,
+        mcp,
         audio: std::sync::Arc::new(std::sync::RwLock::new(cfg.audio.clone())),
         agent_defaults: std::sync::Arc::new(std::sync::RwLock::new(crate::state::AgentDefaults {
             fallback_model: cfg.agent.fallback_model.clone(),

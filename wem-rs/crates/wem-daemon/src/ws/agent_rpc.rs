@@ -265,6 +265,7 @@ pub(super) async fn handle(
                         new["max_tokens"] = t.clone();
                     }
                 })
+                .await
                 .map_err(AppError::BadRequest)?;
             to_value(json!({
                 "ok": true,

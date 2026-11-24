@@ -48,8 +48,8 @@ flowchart TB
   - 应答：server 推来 `tools/list_changed`，注册表把这个 server 的整组工具原子替换，`generation` 加一。正在执行的 Step 继续用它开工时的工具集，下一个 Step 才看到新清单。
 - 两个来源有同名工具。两个 MCP server 都提供 `search`
   - 应答：安装被拒，错误指名 server、工具名和冲突的另一个来源。先装的保留。
-- 配置里增删了 server
-  - 应答：MCP 连接不在热重载范围。重启后按当前配置重装，配置里删掉的 server 不再安装。
+- 配置里增删了 server，或改了某个 server 的配置
+  - 应答：配置落盘后 daemon 重新对齐连接。新加的 server 连上并装进工具池，删掉的断开、整组工具移出，配置变了的按新配置重连，没变的连接不动。单个连不上只跳过它自己，记一条警告。
 - 模型给子 agent 的白名单里写了旧名。`spawn_agent` 的 `tools` 参数里写的是 `file_read`，而规范名是 `read_file`
   - 应答：白名单与工具集求交之前先过别名表，`file_read` 落回 `read_file`。归一后仍不认识的名字被剔除，不报错。
 
@@ -121,7 +121,7 @@ flowchart TB
 ### 演进
 
 - 新增一类来源。接一个新的外部工具协议
-  - 应答：实现 `ToolProvider`，不动执行链。
+  - 应答：像 MCP 这样写一个管连接的管理器，把工具整组装进 `ToolRegistry`，执行链不动。
 - 新增一个工具
   - 应答：注册一个条目。声明、目录、权限、执行链自动接上。
 
@@ -134,7 +134,7 @@ flowchart TB
 | 无状态工具 | `read_file`、`grep`、前台 `shell_exec` | 一次调用 | 执行链 | 不用处理 |
 | 依赖配置或连接的工具 | `web_search`（key）、MCP 工具（连接） | 跨调用 | key 在配置里，连接在 `McpManager` | 配置还在就可用；连接按需重连 |
 | 任务 | 转后台的 `shell_exec` | 跨调用，可跨重启 | `TaskRegistry` | 运行中的标成被中断 |
-| 外部来源 | MCP server、插件 | 随安装 | 来源与 `ToolProvider` | 按配置重装 |
+| 外部来源 | MCP server、插件 | 随安装 | `McpManager`（配置加连接） | 按配置重装 |
 | 协议操作 | `spawn_agent`、`send_to_main` | 运行时 | 各自的域 | 注入即有 |
 
 三条分界线。
@@ -162,20 +162,23 @@ flowchart TB
 
 ### 外部来源的安装
 
-外部来源通过 `ToolProvider` 安装：
+外部来源由各自的管理器安装。MCP 的管理器是 `McpManager`，它让已连接的 server 集合与配置对齐，daemon 启动和配置热重载调的是同一个入口：
 
 ```rust
-pub trait ToolProvider: Send + Sync {
-    fn info(&self) -> ToolProviderInfo;
-    fn install(&self, registry: &ToolRegistry) -> Result<(), String>;
-}
+pub async fn sync(
+    &self,
+    desired: &[McpServerConfig],
+    registry: &ToolRegistry,
+) -> Vec<(String, String)>;
 ```
 
-MCP 是目前唯一的实现。daemon 启动时逐个连接 server、取工具清单，再调 `replace_mcp_tools` 整组装入。装之前校验三件事：每个工具的规格完整，同一个 server 内不重名，不与别的来源重名。任何一件不过，整组拒装。同名 server 的旧集合先移除再写入，一次替换完成。
+对齐按配置逐项决定。配置里删掉的 server 断开，整组工具移出注册表；配置变了的先断开，再按新配置重连；新加的连上后装进注册表；没变的连接不动。方案由「现在连着哪些」和「配置要哪些」两个事实算出来。单个 server 连不上只跳过它自己，原因返回给调用方。
 
-Provider 只负责安装声明。校验、权限、执行、hook、结果处理和任务登记都走统一执行链。它拿到的是共享引用，靠 `ToolRegistry` 内部的锁换掉一个来源的条目，不重建整张表。
+装之前校验三件事：每个工具的规格完整，同一个 server 内不重名，不与别的来源重名。任何一件不过，整组拒装。同名 server 的旧集合先移除再写入，一次替换完成。
 
-连接归 `McpManager`，每个 server 一份连接状态。运行期 server 的清单变化走 `tools/list_changed`，同样整组替换。
+`McpManager` 只管连接和安装。校验、权限、执行、hook、结果处理和任务登记都走统一执行链；它靠 `ToolRegistry` 内部的锁换掉一个 server 的整组条目，不重建整张表。
+
+每个 server 一份连接状态。运行期 server 的清单变化走 `tools/list_changed`，同样整组替换。卸掉一个 server 时它的句柄会被标记退役，旧工具快照里的迟到调用不会再把它重连起来。
 
 ## 四、前台转后台与多任务管理
 
@@ -425,6 +428,7 @@ artifact 保留到 Session 销毁，不在热路径上按数量淘汰，否则�
 4. 执行链集中在一个文件里，参数校验、权限、hook、调度、落盘、登记挨着写，没有贯穿一次调用的上下文。
 5. PreToolUse hook 想补充给模型的上下文没有回灌通道，目前只记日志。
 6. 插件运行时只有骨架。`ToolPlugin` 没有任何实现，也没有加载器。`PluginHost` 目前只被用来记来源的运行态，来源第一次被调用后转成 `running`，目录状态行里显示的就是它。
+7. MCP server 对齐失败只在 daemon 日志里有一条警告，配置界面和模型都看不到。
 
 ## 附录：内置来源
 

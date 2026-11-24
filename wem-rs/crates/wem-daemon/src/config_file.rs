@@ -91,14 +91,15 @@ pub(crate) fn commit_config(cfg: Arc<Config>) {
 }
 
 /// 两阶段提交的落定阶段：reload_config 先构建（构建全成才换运行时），成功后才
-/// 一起换音频配置与进程内配置快照。
+/// 一起换 MCP 连接、音频配置与进程内配置快照。
 /// 配置热重载（config_watcher）与 RPC 写配置（agent.config.write）共用这一份，
 /// 两条路径的提交语义不会各写一遍而漂移。
-pub(crate) fn apply(
+pub(crate) async fn apply(
     state: &DaemonState,
     cfg: Arc<Config>,
 ) -> Result<wem_core::agent::sessions::ReloadSummary, String> {
     let summary = state.session_manager.reload_config(&cfg)?;
+    sync_mcp(&state.mcp, &cfg, &state.session_manager.tool_registry()).await;
     state
         .audio
         .write()
@@ -106,6 +107,18 @@ pub(crate) fn apply(
         .clone_from(&cfg.audio);
     commit_config(cfg);
     Ok(summary)
+}
+
+/// 让 MCP 连接与配置对齐。连不上的 server 记 warn 跳过，不影响其余配置生效，
+/// 与 daemon 启动时同一口径
+pub(crate) async fn sync_mcp(
+    mcp: &wem_core::agent::tools::mcp::McpManager,
+    cfg: &Config,
+    registry: &wem_core::agent::tools::ToolRegistry,
+) {
+    for (server, reason) in mcp.sync(&cfg.agent.mcp_servers, registry).await {
+        tracing::warn!("MCP server '{server}' 未连上，跳过: {reason}");
+    }
 }
 
 /// 配置界面写路径的唯一实现：读全文 → 改一个段 → 构建并应用 → 落盘。
@@ -116,7 +129,7 @@ pub(crate) fn apply(
 /// 2. 再落盘——失败把运行时回滚回去，磁盘与内存不能各说一套。
 ///
 /// 闭包拿旧段（还原打码 key 用）与新段（待写内容）自己改。
-pub(crate) fn edit_section<F>(
+pub(crate) async fn edit_section<F>(
     state: &DaemonState,
     section: &str,
     edit: F,
@@ -138,9 +151,9 @@ where
 
     let previous = load();
     let cfg = build_config(&full)?;
-    let summary = apply(state, cfg.clone())?;
+    let summary = apply(state, cfg.clone()).await?;
     if let Err(error) = write_config_value(&full) {
-        if let Err(rollback) = apply(state, previous) {
+        if let Err(rollback) = apply(state, previous).await {
             tracing::error!("配置落盘失败后回滚运行时也失败: {rollback}");
         }
         return Err(error);

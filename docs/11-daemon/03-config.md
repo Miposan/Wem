@@ -43,7 +43,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `max_sub_agents` | 子 agent 池上限 | 10 | 热重载 |
 | `idle_timeout_secs` | 子 agent 空闲休眠超时（秒） | 300 | 热重载 |
 | `shell` | shell 可执行文件（支持 powershell / pwsh / cmd / bash / sh） | 无（Windows 用 powershell、Unix 用 sh） | **要重启** |
-| `mcp_servers` | MCP 服务器列表（`name` + `command`/`args`/`env`，或 `url` 走 Streamable HTTP） | 空 | **要重启** |
+| `mcp_servers` | MCP 服务器列表（`name` + `command`/`args`/`env`，或 `url` 走 Streamable HTTP） | 空 | 热重载（新加的连上，删掉的断开，配置变了的按新配置重连） |
 | `web_search` | 网络搜索（`env_key` 指向存 Tavily key 的环境变量；key 读不到就不注册该工具） | 无 | **要重启** |
 | `fallback_model` | 主模型失败后的备选模型 | 无 | **要重启**（启动时拍进快照，只影响之后新建的会话） |
 | `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口 | 无（不限） | 需要重启 |

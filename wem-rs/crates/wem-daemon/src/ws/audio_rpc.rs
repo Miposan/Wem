@@ -25,7 +25,7 @@ pub(crate) async fn handle(
     match method {
         m::AUDIO_TRANSCRIBE => transcribe(params, state).await,
         m::AUDIO_CONFIG_READ => config_read(),
-        m::AUDIO_CONFIG_WRITE => config_write(params, state),
+        m::AUDIO_CONFIG_WRITE => config_write(params, state).await,
         m::AUDIO_STATUS => status(state),
         _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
     }
@@ -105,7 +105,7 @@ fn config_read() -> Result<Value, AppError> {
 
 /// 只覆盖 audio.providers / audio.default 两个字段，文件其余内容原样保留。
 /// api_key 打码值（*** 开头）还原成旧值后原子落盘，同步刷新内存快照
-fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
+async fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
     #[derive(serde::Deserialize)]
     struct WriteParams {
         audio: Value,
@@ -126,6 +126,7 @@ fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> 
             new["default"] = d.clone();
         }
     })
+    .await
     .map_err(AppError::BadRequest)?;
     let count = cfg.audio.providers.len();
     let active = cfg.audio.active().map(|p| p.id.clone());

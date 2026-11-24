@@ -23,7 +23,6 @@ pub mod file_tracker;
 pub mod history_ops;
 pub mod interface;
 pub mod mcp;
-pub mod provider;
 pub mod registry;
 pub mod result;
 pub mod search_ops;
@@ -43,7 +42,7 @@ pub use context::{
     SourceViewSource, ToolContext, ToolEnv, ToolIdent, ToolResources,
 };
 pub use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
-pub use provider::{ToolProvider, ToolProviderInfo};
+pub use mcp::McpManager;
 pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
 pub use result::{Outcome, ToolResult, plain_summary};
 pub use spec::{SourceId, SourceStatus, SourceView, ToolOperationView, ToolSpec};

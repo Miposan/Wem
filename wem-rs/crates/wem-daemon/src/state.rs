@@ -5,6 +5,7 @@
 use std::sync::{Arc, RwLock};
 
 use wem_core::agent::SessionManager;
+use wem_core::agent::tools::McpManager;
 use wem_protocol::audio::AudioConfig;
 
 /// 会话默认值快照（wem.json [agent] 的相关字段；新建会话时填进 AgentConfig）
@@ -19,9 +20,12 @@ pub(crate) struct AgentDefaults {
 /// WS 共享状态
 pub(crate) struct DaemonState {
     pub session_manager: Arc<SessionManager>,
+    /// MCP server 的连接管理。配置热重载时由 config_file::apply 重新对齐，
+    /// 所以它活过整个进程、且一开始就存在——哪怕配置里一个 server 都没有
+    pub mcp: Arc<McpManager>,
     /// ASR provider 配置快照（wem.json audio 段；config_watcher 与
     /// audio.config.write 落盘后同步刷新，transcribe 请求读这里）
     pub audio: Arc<RwLock<AudioConfig>>,
-    /// 会话默认值快照（启动时取一次；变更需重启——与 MCP server 列表同款纪律）
+    /// 会话默认值快照（启动时取一次；变更需重启）
     pub agent_defaults: Arc<RwLock<AgentDefaults>>,
 }
