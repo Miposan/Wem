@@ -1,64 +1,21 @@
-//! 文档包：一篇文档一个文件。
-//!
-//! 文件是标准 zip，扩展名 .wemd。里面三样东西各在固定的位置：manifest.json 是清单，
-//! 正文条目的名字由清单指定，资源都在 assets/ 下。文件是事实，索引、链接、检索
-//! 都从包里算出来。读写都走这里，保证解析再保存逐字节不变。
+//! 包本身：清单、正文和资源合在一起，能从字节读出来，也能写成字节、存成文件。
 //!
 //! 读一个包：取清单，按清单取正文，正文解析成块树，资源逐个核对内容哈希。
 //! 认不出的条目跳过，清单和它指明的正文必须在。
 //! 写一个包：先校验块树，按规范形式排条目，清单在前，正文其后，资源按 ID 排。
 
-pub mod archive;
-pub mod assets;
-pub mod doc;
-pub mod id;
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub use archive::{ArchiveError, Entry};
-pub use assets::{Asset, AssetId};
-pub use doc::{DocError, canonical, parse, validate};
-pub use id::new_id;
-pub use wem_protocol::knowledge::{BlockNode, DocTree};
-
-/// 包格式的版本。格式变了就写一次性的迁移把所有包升上去，不留两种读法。
-pub const FORMAT: u32 = 1;
-
-/// 清单的条目名，固定的。
-pub const MANIFEST_ENTRY: &str = "manifest.json";
-
-/// 新包里正文条目的名字。老包的清单里写的是哪个条目，就读哪个。
-pub const TEXT_ENTRY: &str = "doc.json";
+use super::archive::{self, ArchiveError, Entry};
+use super::assets::{self, Asset, AssetId};
+use super::body::{BodyError, canonical, parse};
+use super::manifest::{FORMAT, MANIFEST_ENTRY, Manifest};
+use wem_protocol::knowledge::DocTree;
 
 /// 文档包的扩展名。
 pub const EXTENSION: &str = "wemd";
-
-// ─── 清单 ────────────────────────────────────────────────────────
-
-/// 清单只有两样：包格式的版本号，正文条目的名字。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Manifest {
-    pub format: u32,
-    pub text: String,
-}
-
-impl Manifest {
-    /// 新包用的清单：当前的格式版本，正文放在约定的位置。
-    pub fn current() -> Self {
-        Self {
-            format: FORMAT,
-            text: TEXT_ENTRY.to_string(),
-        }
-    }
-
-    /// 规范形式只有一行，键的顺序固定。
-    pub fn to_canonical(&self) -> String {
-        // serde_json 的对象按键名排序，所以 format 永远在 text 前面
-        serde_json::json!({ "format": self.format, "text": self.text }).to_string()
-    }
-}
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -68,7 +25,7 @@ pub enum PackageError {
     #[error(transparent)]
     Archive(#[from] ArchiveError),
     #[error(transparent)]
-    Doc(#[from] DocError),
+    Body(#[from] BodyError),
     #[error("清单不是合法的 JSON: {0}")]
     BadManifest(String),
     #[error("清单不是 UTF-8 文本")]
@@ -213,6 +170,7 @@ fn text_of(bytes: &[u8], error: PackageError) -> Result<&str, PackageError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::manifest::TEXT_ENTRY;
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00";
@@ -384,7 +342,7 @@ mod tests {
         package.doc.children.push(again);
         assert!(matches!(
             package.write(),
-            Err(PackageError::Doc(DocError::DuplicateId { .. }))
+            Err(PackageError::Body(BodyError::DuplicateId { .. }))
         ));
     }
 }

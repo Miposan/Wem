@@ -9,8 +9,8 @@
 
 use wem_protocol::knowledge::{BlockChange, Position};
 
-use crate::package::{BlockNode, DocError, DocTree, validate};
 use crate::rules::{self, RuleError};
+use crate::wemd::{BlockNode, BodyError, DocTree, validate};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -28,7 +28,7 @@ pub enum OpError {
     #[error("块 {0} 不能放到自己或者自己的子块下面")]
     IntoItself(String),
     #[error(transparent)]
-    Doc(#[from] DocError),
+    Doc(#[from] BodyError),
     #[error(transparent)]
     Invalid(#[from] RuleError),
 }
@@ -183,8 +183,8 @@ fn take(tree: &mut DocTree, id: &str) -> Result<BlockNode, OpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package::{canonical, parse};
-    use wem_protocol::knowledge::BlockProperties;
+    use crate::wemd::{canonical, parse};
+    use wem_protocol::knowledge::BlockProps;
 
     /// 两个段落，中间一个两项的列表；第二项下面还挂着一个段落
     fn sample() -> DocTree {
@@ -200,7 +200,7 @@ mod tests {
             block_type: "paragraph".to_string(),
             content: Some(content.to_string()),
             reference: None,
-            props: BlockProperties::new(),
+            props: BlockProps::new(),
             children: Vec::new(),
         }
     }
@@ -334,7 +334,7 @@ mod tests {
         nested.children = vec![list_item("p3")];
         assert!(matches!(
             refused(&mut tree, |tree| insert(tree, Position::default(), nested)),
-            OpError::Doc(DocError::DuplicateId { .. })
+            OpError::Doc(BodyError::DuplicateId { .. })
         ));
     }
 

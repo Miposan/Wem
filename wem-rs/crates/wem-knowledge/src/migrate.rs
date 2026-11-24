@@ -17,9 +17,9 @@ use rusqlite::Connection;
 use wem_db::Db;
 use wem_protocol::knowledge::BlockType;
 
-use crate::package::{BlockNode, DocTree, EXTENSION, Package, PackageError, validate};
+use crate::naming::file_name;
 use crate::rules;
-use crate::space::file_name;
+use crate::wemd::{BlockNode, DocTree, EXTENSION, Package, PackageError, validate};
 
 // ─── 结果与错误 ──────────────────────────────────────────────────
 

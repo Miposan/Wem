@@ -11,11 +11,10 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wem_knowledge::index::DocInfo;
+use wem_knowledge::index::DocEntry;
 use wem_knowledge::ops::{self, OpError};
-use wem_knowledge::space::{Opened, Space};
 use wem_protocol::knowledge::{
-    BlockChange, BlockNode, DocTree, DocumentSnapshot, DocumentSummary, Position, SearchHit,
+    BlockChange, BlockNode, DocTree, DocumentSummary, Position, SearchHit,
 };
 use wem_protocol::rpc::methods as m;
 
@@ -121,42 +120,37 @@ pub(super) fn handle_document(
 ) -> Result<Value, AppError> {
     match method {
         m::DOCUMENTS_LIST => {
-            let documents: Vec<DocumentSummary> = knowledge
-                .use_space(Space::list)?
-                .into_iter()
-                .map(summary)
-                .collect();
+            let documents: Vec<DocumentSummary> =
+                knowledge.index().docs()?.into_iter().map(summary).collect();
             to_value(json!({ "documents": documents }))
         }
         m::DOCUMENTS_GET => {
             let p: DocParams = decode(params)?;
-            to_value(snapshot(
-                knowledge.use_space(|space| space.open(&p.doc_id))?,
-            ))
+            to_value(knowledge.with_space(|space| space.open(&p.doc_id))?)
         }
         m::DOCUMENTS_CREATE => {
             let p: CreateDocumentParams = decode(params)?;
-            let opened = knowledge.use_space(|space| space.create(&p.folder, &p.title))?;
-            knowledge.announce(KnowledgeEvent::Changed(opened.tree.id.clone()));
-            to_value(snapshot(opened))
+            let opened = knowledge.with_space(|space| space.create(&p.folder, &p.title))?;
+            knowledge.announce(KnowledgeEvent::Changed(opened.document.id.clone()));
+            to_value(opened)
         }
         m::DOCUMENTS_RENAME => {
             let p: RenameDocumentParams = decode(params)?;
             let opened = knowledge
-                .use_space(|space| space.rename(&p.doc_id, p.version.as_deref(), &p.title))?;
+                .with_space(|space| space.rename(&p.doc_id, p.version.as_deref(), &p.title))?;
             knowledge.announce(KnowledgeEvent::Changed(p.doc_id));
-            to_value(snapshot(opened))
+            to_value(opened)
         }
         m::DOCUMENTS_MOVE => {
             let p: MoveDocumentParams = decode(params)?;
             let opened = knowledge
-                .use_space(|space| space.move_to(&p.doc_id, p.version.as_deref(), &p.folder))?;
+                .with_space(|space| space.move_to(&p.doc_id, p.version.as_deref(), &p.folder))?;
             knowledge.announce(KnowledgeEvent::Changed(p.doc_id));
-            to_value(snapshot(opened))
+            to_value(opened)
         }
         m::DOCUMENTS_DELETE => {
             let p: DeleteDocumentParams = decode(params)?;
-            knowledge.use_space(|space| space.delete(&p.doc_id, p.version.as_deref()))?;
+            knowledge.with_space(|space| space.delete(&p.doc_id, p.version.as_deref()))?;
             knowledge.announce(KnowledgeEvent::Deleted(p.doc_id));
             to_value(json!({ "ok": true }))
         }
@@ -202,7 +196,9 @@ pub(super) fn handle_block(
             let p: SearchParams = decode(params)?;
             let limit = p.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
             let hits: Vec<SearchHit> =
-                knowledge.use_space(|space| space.search(&p.query, p.doc_id.as_deref(), limit))?;
+                knowledge
+                    .index()
+                    .search(&p.query, p.doc_id.as_deref(), limit)?;
             to_value(json!({ "hits": hits }))
         }
         _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
@@ -218,20 +214,13 @@ fn change(
     version: Option<&str>,
     operation: impl FnOnce(&mut DocTree) -> Result<(), OpError>,
 ) -> Result<Value, AppError> {
-    let opened = knowledge.use_space(|space| space.edit(doc_id, version, operation))?;
+    let opened = knowledge.with_space(|space| space.edit(doc_id, version, operation))?;
     knowledge.announce(KnowledgeEvent::Changed(doc_id.to_string()));
-    to_value(snapshot(opened))
-}
-
-fn snapshot(opened: Opened) -> DocumentSnapshot {
-    DocumentSnapshot {
-        document: opened.tree,
-        version: opened.version,
-    }
+    to_value(opened)
 }
 
 /// 索引里的一行，变成列表里的一篇。文件夹是路径去掉文件名那一段。
-fn summary(doc: DocInfo) -> DocumentSummary {
+fn summary(doc: DocEntry) -> DocumentSummary {
     let folder = doc
         .path
         .rsplit_once('/')
@@ -251,7 +240,7 @@ mod tests {
     use std::time::Duration;
 
     use wem_knowledge::index::IndexStore;
-    use wem_knowledge::package::Package;
+    use wem_knowledge::wemd::Package;
 
     use super::*;
 

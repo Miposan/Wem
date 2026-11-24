@@ -51,3 +51,10 @@ impl From<wem_knowledge::space::SpaceError> for AppError {
         }
     }
 }
+
+/// 索引的错误 → 接口错误。索引出错是数据库的事，对调用方都是内部错误。
+impl From<wem_knowledge::index::IndexError> for AppError {
+    fn from(error: wem_knowledge::index::IndexError) -> Self {
+        AppError::Internal(error.to_string())
+    }
+}

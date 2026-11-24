@@ -20,8 +20,7 @@ pub fn new_id() -> String {
     id_at(OffsetDateTime::now_utc())
 }
 
-/// 按给定的时间生成一个 ID。时间由调用方给，测试靠它钉住格式。
-pub fn id_at(at: OffsetDateTime) -> String {
+fn id_at(at: OffsetDateTime) -> String {
     // 取不到系统随机数时没有合理的退路：ID 撞了，后写的内容会静默覆盖先写的
     let mut random = getrandom::u64().expect("系统随机数不可用");
     let tail: String = (0..RANDOM_LEN)

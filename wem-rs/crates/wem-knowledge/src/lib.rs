@@ -2,8 +2,9 @@
 //!
 //! Wem 的知识库。事实是一篇文档一个包，放在空间的文件夹里；索引是从包算出来的。
 //!
-//! - package — 文档包的格式：清单、JSON 块树、资源、块和文档的 ID
+//! - wemd — 文档包的格式：清单、JSON 块树、资源、块和文档的 ID
 //! - index — 索引：从包算出来的行，存进 SQLite，可以随时重建
+//! - naming — 文档的文件名和文件夹规则：文件名用标题，文件夹只接受空间里的相对路径
 //! - space — 空间：装着文档包的文件夹，扫描一遍让索引和磁盘对齐。文档只从这里改
 //! - ops — 块操作：在树上插入、更新、移动、删除
 //! - rules — 块类型的规则：谁能装子块，每种类型的属性和引用长什么样
@@ -17,7 +18,11 @@
 
 pub mod index;
 pub mod migrate;
+mod naming;
 pub mod ops;
-pub mod package;
 pub mod rules;
 pub mod space;
+pub mod wemd;
+
+#[cfg(test)]
+mod space_tests;

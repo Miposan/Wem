@@ -38,7 +38,7 @@ pub enum ArchiveError {
 // ─── 写 ──────────────────────────────────────────────────────────
 
 /// 把一组条目写成一个包。条目给的顺序就是它们在包里的顺序。
-pub fn write(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
+pub(super) fn write(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for entry in entries {
         let method = if entry.compressed {
@@ -61,7 +61,7 @@ pub fn write(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
 /// 把一个包读成一组条目，顺序和包里一致。目录条目跳过。
 ///
 /// 包的目录在文件末尾。文件被截断时找不到目录，整包报错，不会读出半个条目当成完整的。
-pub fn read(bytes: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
+pub(super) fn read(bytes: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     let mut entries = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {

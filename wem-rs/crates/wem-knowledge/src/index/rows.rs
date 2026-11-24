@@ -10,13 +10,13 @@
 use sha2::{Digest, Sha256};
 use wem_protocol::knowledge::BlockType;
 
-use crate::package::{BlockNode, DocError, Package, canonical};
+use crate::wemd::{BlockNode, BodyError, Package, canonical};
 
 // ─── 行 ──────────────────────────────────────────────────────────
 
 /// 一篇文档索引出来的全部行。
 #[derive(Debug, Clone, PartialEq)]
-pub struct IndexedDoc {
+pub struct DocRows {
     pub doc_id: String,
     pub title: String,
     /// 正文规范形式的哈希。扫描空间时靠它判断一篇要不要重建索引。
@@ -79,7 +79,7 @@ pub struct SearchRow {
 // ─── 从包算出行 ──────────────────────────────────────────────────
 
 /// 从一个包算出索引行。包里的树不合法时返回错误，和保存用同一个判据。
-pub fn index(package: &Package) -> Result<IndexedDoc, DocError> {
+pub fn of(package: &Package) -> Result<DocRows, BodyError> {
     let text = canonical(&package.doc)?;
     let mut out = Rows {
         next_df: 0,
@@ -90,7 +90,7 @@ pub fn index(package: &Package) -> Result<IndexedDoc, DocError> {
     for child in &package.doc.children {
         walk(child, None, 0, &mut out);
     }
-    Ok(IndexedDoc {
+    Ok(DocRows {
         doc_id: package.doc.id.clone(),
         title: package.doc.title.clone(),
         content_hash: short_hash(&text),
@@ -204,7 +204,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::package::{Asset, AssetId, parse};
+    use crate::wemd::{Asset, AssetId, parse};
 
     /// 标题、带链接的段落、代码块、两项的列表、图片、文档引用，和一个认不出类型的块
     fn package() -> Package {
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn blocks_are_numbered_in_reading_order_with_their_place_in_the_tree() {
-        let rows = index(&package()).unwrap();
+        let rows = of(&package()).unwrap();
         let places: Vec<(&str, Option<&str>, u32, u16)> = rows
             .blocks
             .iter()
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn references_come_from_the_ref_field_and_from_inline_links() {
         let asset = AssetId::of(b"picture").hex();
-        let rows = index(&package()).unwrap();
+        let rows = of(&package()).unwrap();
         let refs: BTreeSet<(&str, &str, &str)> = rows
             .refs
             .iter()
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn full_text_entries_hold_text_blocks_only() {
-        let rows = index(&package()).unwrap();
+        let rows = of(&package()).unwrap();
         let ids: Vec<&str> = rows
             .search
             .iter()
@@ -305,11 +305,11 @@ mod tests {
     #[test]
     fn the_hash_follows_the_canonical_text() {
         let mut package = package();
-        let before = index(&package).unwrap().content_hash;
+        let before = of(&package).unwrap().content_hash;
         assert_eq!(before.len(), 32);
         assert!(before.bytes().all(|byte| byte.is_ascii_hexdigit()));
         package.doc.children[0].content = Some("改过的标题".to_string());
-        assert_ne!(index(&package).unwrap().content_hash, before);
+        assert_ne!(of(&package).unwrap().content_hash, before);
     }
 
     #[test]
@@ -317,6 +317,6 @@ mod tests {
         let mut package = package();
         let again = package.doc.children[0].clone();
         package.doc.children.push(again);
-        assert!(index(&package).is_err());
+        assert!(of(&package).is_err());
     }
 }

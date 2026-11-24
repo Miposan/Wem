@@ -9,7 +9,7 @@
 
 use wem_protocol::knowledge::BlockType;
 
-use crate::package::{BlockNode, DocTree};
+use crate::wemd::{BlockNode, DocTree};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -95,7 +95,7 @@ fn check_node(node: &BlockNode) -> Result<(), RuleError> {
             block_type: kind.to_string(),
         });
     }
-    if block_type.is_resource_ref() {
+    if block_type.is_reference() {
         if node.reference.as_deref().is_none_or(str::is_empty) {
             return Err(RuleError::MissingReference {
                 id: node.id.clone(),
@@ -162,7 +162,7 @@ fn text(node: &BlockNode, key: &str) -> Result<(), RuleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package::parse;
+    use crate::wemd::parse;
 
     fn tree(children_json: &str) -> DocTree {
         parse(&format!(

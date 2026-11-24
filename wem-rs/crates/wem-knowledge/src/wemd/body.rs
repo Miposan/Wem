@@ -20,13 +20,13 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
-use wem_protocol::knowledge::{BlockNode, BlockProperties, DocTree};
+use wem_protocol::knowledge::{BlockNode, BlockProps, DocTree};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
 /// 正文不合法。
 #[derive(Debug, thiserror::Error)]
-pub enum DocError {
+pub enum BodyError {
     #[error("不是合法的 JSON: {0}")]
     Json(String),
     #[error("块 {id} 的 id 是空的")]
@@ -48,12 +48,12 @@ pub enum DocError {
 // ─── 读 ──────────────────────────────────────────────────────────
 
 /// 把正文读成块树。读完就校验，不合法的树读不出来。
-pub fn parse(text: &str) -> Result<DocTree, DocError> {
+pub fn parse(text: &str) -> Result<DocTree, BodyError> {
     let mut value: Value =
-        serde_json::from_str(text).map_err(|error| DocError::Json(error.to_string()))?;
+        serde_json::from_str(text).map_err(|error| BodyError::Json(error.to_string()))?;
     nest_props(&mut value, true);
     let tree: DocTree =
-        serde_json::from_value(value).map_err(|error| DocError::Json(error.to_string()))?;
+        serde_json::from_value(value).map_err(|error| BodyError::Json(error.to_string()))?;
     validate(&tree)?;
     Ok(tree)
 }
@@ -106,30 +106,30 @@ const ROOT_RESERVED: [&str; 4] = ["id", "type", "title", "children"];
 const RESERVED: [&str; 5] = ["id", "type", "content", "ref", "children"];
 
 /// 校验一棵树：根是文档，id 和类型名不为空，id 在一篇里唯一，正文字段没有出现在属性里。
-pub fn validate(tree: &DocTree) -> Result<(), DocError> {
+pub fn validate(tree: &DocTree) -> Result<(), BodyError> {
     if tree.block_type != DocTree::KIND {
-        return Err(DocError::RootType {
+        return Err(BodyError::RootType {
             found: tree.block_type.clone(),
         });
     }
     if tree.id.trim().is_empty() {
-        return Err(DocError::EmptyId { id: String::new() });
+        return Err(BodyError::EmptyId { id: String::new() });
     }
     check_props(&tree.props, &ROOT_RESERVED, "根块", &tree.id)?;
     let mut ids = BTreeSet::from([tree.id.clone()]);
     for node in tree.blocks() {
         if node.id.trim().is_empty() {
-            return Err(DocError::EmptyId {
+            return Err(BodyError::EmptyId {
                 id: node.id.clone(),
             });
         }
         if node.block_type.trim().is_empty() {
-            return Err(DocError::EmptyType {
+            return Err(BodyError::EmptyType {
                 id: node.id.clone(),
             });
         }
         if !ids.insert(node.id.clone()) {
-            return Err(DocError::DuplicateId {
+            return Err(BodyError::DuplicateId {
                 id: node.id.clone(),
             });
         }
@@ -141,14 +141,14 @@ pub fn validate(tree: &DocTree) -> Result<(), DocError> {
 /// 读的时候正文字段永远不会进属性，所以这一条只会被自己拼出来的树触发：
 /// 属性里藏了一个正文字段的名字，写出来就会和真正的字段重名。
 fn check_props(
-    props: &BlockProperties,
+    props: &BlockProps,
     reserved: &[&str],
     what: &'static str,
     id: &str,
-) -> Result<(), DocError> {
+) -> Result<(), BodyError> {
     for key in props.keys() {
         if reserved.contains(&key.as_str()) {
-            return Err(DocError::ReservedKey {
+            return Err(BodyError::ReservedKey {
                 what,
                 id: id.to_string(),
                 key: key.clone(),
@@ -167,7 +167,7 @@ enum Field<'a> {
 }
 
 /// 按规范形式打印正文。打印前先校验，不合法的树不打印。
-pub fn canonical(tree: &DocTree) -> Result<String, DocError> {
+pub fn canonical(tree: &DocTree) -> Result<String, BodyError> {
     validate(tree)?;
     let mut out = String::new();
     let mut fields: Vec<(&str, Field)> = vec![("title", Field::Text(&tree.title))];
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn duplicate_ids_are_rejected() {
         let text = "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"\",\"children\":[\n  {\"id\":\"p1\",\"type\":\"paragraph\"},\n  {\"id\":\"p1\",\"type\":\"paragraph\"}\n]}\n";
-        assert!(matches!(parse(text), Err(DocError::DuplicateId { .. })));
+        assert!(matches!(parse(text), Err(BodyError::DuplicateId { .. })));
     }
 
     #[test]
@@ -381,7 +381,7 @@ mod tests {
             block_type: "paragraph".to_string(),
             content: None,
             reference: None,
-            props: BlockProperties::new(),
+            props: BlockProps::new(),
             children: Vec::new(),
         };
         block.props.insert(
@@ -391,7 +391,7 @@ mod tests {
         tree.children.push(block);
         assert!(matches!(
             canonical(&tree),
-            Err(DocError::ReservedKey { key, .. }) if key == "content"
+            Err(BodyError::ReservedKey { key, .. }) if key == "content"
         ));
     }
 
@@ -400,26 +400,26 @@ mod tests {
         // 缺字段是 JSON 层面的错，由解析器报
         assert!(matches!(
             parse("{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"\",\"children\":[{\"id\":\"p1\"}]}"),
-            Err(DocError::Json(_))
+            Err(BodyError::Json(_))
         ));
         assert!(matches!(
             parse(
                 "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"\",\"children\":[{\"type\":\"paragraph\"}]}"
             ),
-            Err(DocError::Json(_))
+            Err(BodyError::Json(_))
         ));
         // 有字段但是空的，是校验的错
         assert!(matches!(
             parse(
                 "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"\",\"children\":[{\"id\":\"  \",\"type\":\"paragraph\"}]}"
             ),
-            Err(DocError::EmptyId { .. })
+            Err(BodyError::EmptyId { .. })
         ));
         assert!(matches!(
             parse(
                 "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"\",\"children\":[{\"id\":\"p1\",\"type\":\"\"}]}"
             ),
-            Err(DocError::EmptyType { .. })
+            Err(BodyError::EmptyType { .. })
         ));
     }
 
@@ -427,7 +427,7 @@ mod tests {
     fn the_root_must_be_a_doc() {
         assert!(matches!(
             parse("{\"id\":\"d1\",\"type\":\"paragraph\",\"title\":\"\"}"),
-            Err(DocError::RootType { .. })
+            Err(BodyError::RootType { .. })
         ));
     }
 

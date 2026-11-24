@@ -58,6 +58,8 @@ pub(crate) enum OpenError {
 
 pub(crate) struct Knowledge {
     space: Mutex<Space>,
+    /// 只读的事走它，不进空间的锁。列文档、搜正文都只碰索引。
+    index: IndexStore,
     events: broadcast::Sender<KnowledgeEvent>,
     /// 监听器放手就停。放在这里是为了让它活过整个进程。
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -70,11 +72,12 @@ impl Knowledge {
             path: root.to_path_buf(),
             source,
         })?;
-        let space = Space::new(root, index);
+        let space = Space::new(root, index.clone());
         space.scan()?;
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let knowledge = Arc::new(Self {
             space: Mutex::new(space),
+            index,
             events,
             watcher: Mutex::new(None),
         });
@@ -83,7 +86,7 @@ impl Knowledge {
     }
 
     /// 用一下空间。闭包返回之前不要跨 await 持有它，这把锁是阻塞的。
-    pub(crate) fn use_space<T>(
+    pub(crate) fn with_space<T>(
         &self,
         use_it: impl FnOnce(&Space) -> Result<T, SpaceError>,
     ) -> Result<T, SpaceError> {
@@ -91,6 +94,11 @@ impl Knowledge {
         // 每个方法都是读文件、写文件、动索引，接着用是安全的
         let space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
         use_it(&space)
+    }
+
+    /// 只读索引。列文档、搜正文这些不碰文件夹的事从这里走，不用等空间的锁。
+    pub(crate) fn index(&self) -> &IndexStore {
+        &self.index
     }
 
     /// 订阅变更。收的人慢了会丢掉几条，丢掉的那几条已经过时，重新拉一次就对。
@@ -107,7 +115,7 @@ impl Knowledge {
     /// 重新扫一遍空间，把变化发出去。监听到文件变化时调用；用例也直接调它，
     /// 不去等真实的文件事件。
     pub(crate) fn rescan(&self) {
-        let scan = match self.use_space(Space::scan) {
+        let scan = match self.with_space(Space::scan) {
             Ok(scan) => scan,
             Err(error) => {
                 tracing::warn!(%error, "扫描空间失败，索引可能落后于磁盘");

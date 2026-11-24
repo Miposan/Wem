@@ -8,7 +8,7 @@
 use sha2::{Digest, Sha256};
 
 /// 资源在包里的目录
-pub const DIR: &str = "assets/";
+pub(super) const DIR: &str = "assets/";
 
 // ─── 资源 ID ──────────────────────────────────────────────────────
 
@@ -51,7 +51,7 @@ impl AssetId {
 }
 
 /// 从条目名取出资源 ID 和扩展名。传入的名字不带 assets/ 前缀。
-pub fn parse_entry_name(name: &str) -> Option<(AssetId, String)> {
+pub(super) fn parse_entry_name(name: &str) -> Option<(AssetId, String)> {
     let (id, extension) = name.split_once('.')?;
     if extension.is_empty() || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return None;

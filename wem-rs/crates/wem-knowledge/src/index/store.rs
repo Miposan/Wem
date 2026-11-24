@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use wem_db::{Db, DbInitError, lock_db};
 use wem_protocol::knowledge::SearchHit;
 
-use super::indexer::{IndexedDoc, RefKind};
+use super::rows::{DocRows, RefKind};
 use super::schema;
 
 // ─── 错误 ────────────────────────────────────────────────────────
@@ -38,7 +38,7 @@ pub struct FileFacts {
 
 /// 索引里记着的一篇文档。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocInfo {
+pub struct DocEntry {
     pub doc_id: String,
     pub path: String,
     pub title: String,
@@ -62,6 +62,8 @@ const SEARCH_LIMIT: u32 = 200;
 
 const DOC_COLUMNS: &str = "doc_id, path, title, entry_hash, mtime_ms, size, block_count";
 
+/// 再开一份得到的是同一个数据库连接的另一个句柄，读写仍然在同一个连接上排队。
+#[derive(Clone)]
 pub struct IndexStore {
     db: Db,
 }
@@ -76,7 +78,7 @@ impl IndexStore {
     // ─── 写 ──────────────────────────────────────────────────────
 
     /// 按篇替换索引行，同时记下它在哪个文件里。
-    pub fn replace(&self, doc: &IndexedDoc, path: &str, file: FileFacts) -> Result<(), IndexError> {
+    pub fn replace(&self, doc: &DocRows, path: &str, file: FileFacts) -> Result<(), IndexError> {
         let mut conn = lock_db(&self.db);
         let tx = conn.transaction()?;
         // 这个路径上原来是别的文档：文件被顶替了，那一篇的行一并让位
@@ -169,7 +171,7 @@ impl IndexStore {
 
     // ─── 读 ──────────────────────────────────────────────────────
 
-    pub fn doc_by_path(&self, path: &str) -> Result<Option<DocInfo>, IndexError> {
+    pub fn doc_by_path(&self, path: &str) -> Result<Option<DocEntry>, IndexError> {
         let conn = lock_db(&self.db);
         Ok(conn
             .query_row(
@@ -192,7 +194,7 @@ impl IndexStore {
     }
 
     /// 按文档 ID 找它在哪个文件里。文件改名或移动之后，靠它认出这是原来那一篇。
-    pub fn doc_by_id(&self, doc_id: &str) -> Result<Option<DocInfo>, IndexError> {
+    pub fn doc_by_id(&self, doc_id: &str) -> Result<Option<DocEntry>, IndexError> {
         let conn = lock_db(&self.db);
         Ok(conn
             .query_row(
@@ -204,7 +206,7 @@ impl IndexStore {
     }
 
     /// 空间里的全部文档，按路径排。
-    pub fn docs(&self) -> Result<Vec<DocInfo>, IndexError> {
+    pub fn docs(&self) -> Result<Vec<DocEntry>, IndexError> {
         let conn = lock_db(&self.db);
         let mut stmt = conn.prepare(&format!(
             "SELECT {DOC_COLUMNS} FROM index_docs ORDER BY path"
@@ -277,8 +279,8 @@ fn delete_doc(conn: &Connection, doc_id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn doc_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocInfo> {
-    Ok(DocInfo {
+fn doc_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocEntry> {
+    Ok(DocEntry {
         doc_id: row.get(0)?,
         path: row.get(1)?,
         title: row.get(2)?,
@@ -291,7 +293,7 @@ fn doc_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocInfo> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::indexer::{BlockRow, RefRow, SearchRow};
+    use super::super::rows::{BlockRow, RefRow, SearchRow};
     use super::*;
 
     const FILE: FileFacts = FileFacts {
@@ -305,9 +307,9 @@ mod tests {
 
     /// 一篇文档的索引行：一个标题块、一个段落块；段落指向 target；段落的正文进全文检索。
     /// suffix 用来造出另一组块，模拟同一篇文档改过之后的样子。
-    fn rows(doc_id: &str, title: &str, suffix: &str) -> IndexedDoc {
+    fn rows(doc_id: &str, title: &str, suffix: &str) -> DocRows {
         let body = format!("工具系统的 design 笔记 {suffix}");
-        IndexedDoc {
+        DocRows {
             doc_id: doc_id.to_string(),
             title: title.to_string(),
             content_hash: suffix.repeat(32),
@@ -349,7 +351,7 @@ mod tests {
 
         assert_eq!(
             store.doc_by_path("notes/a.wemd").unwrap(),
-            Some(DocInfo {
+            Some(DocEntry {
                 doc_id: "a".to_string(),
                 path: "notes/a.wemd".to_string(),
                 title: "甲".to_string(),
