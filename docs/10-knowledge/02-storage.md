@@ -1,6 +1,6 @@
 # 存储
 
-块模型定了三份事实：父是谁、排第几、内容是什么。落成表就是七张：两张权威表记事实，五张派生表供查询，索引按查询形态配，旧库的平铺数据还要迁过来一次。建表集中在 wem-core 的 `repo/schema.rs`（`schema::PRAGMAS` 与各 `CREATE_*` 常量），操作分散在 `knowledge/storage/sqlite/` 目录，一概念一文件。
+块模型定了三份事实：父是谁、排第几、内容是什么。落成表就是七张：两张权威表记事实，五张派生表供查询，索引按查询形态配，旧库的平铺数据还要迁过来一次。建表集中在 `wem-knowledge/src/schema.rs`（各 `CREATE_*` 常量），连接与 PRAGMA 在 `wem-db`，操作分散在 `wem-knowledge/src/storage/sqlite/` 目录，一概念一文件。
 
 ## 一、七张表总览
 

@@ -52,7 +52,7 @@ stateDiagram-v2
 | Hibernated | 空闲过久，换出运行时 | 为空         |
 | Released   | 活跃成员身份删除，日志归档 | 为空 |
 
-成员状态和运行状态是两个层次。成员在会话里的生命周期是 `AgentMembershipState`（active / idle / hibernated），落库的 `agents.status` 另有 `interrupted`、`released` 两个终态；一轮执行的进度是 `AgentRunState`（idle / running / waiting_for_user / settled / error）。
+成员有没有执行现场、一轮执行走到哪、落库状态，是三件事。快照里的 `run_state` 为空表示成员在休眠：运行时已释放，身份和历史保留。一轮执行的进度是 `AgentRunState`（idle / running / waiting_for_user / settled / error）。落库的 `agents.status` 另有 `interrupted`、`released` 两个终态。
 
 配置默认值：
 

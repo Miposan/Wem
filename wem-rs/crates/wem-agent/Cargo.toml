@@ -1,14 +1,12 @@
 [package]
-name = "wem-core"
+name = "wem-agent"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-# Loro CRDT 多端同步（当前未启用：SQLite 是唯一存储，多端同步待后续接入）。
-loro = ["dep:loro"]
-
 [dependencies]
 wem-protocol = { path = "../wem-protocol" }
+# 数据库连接、PRAGMA 与建库错误
+wem-db = { path = "../wem-db" }
 
 # 异步运行时
 tokio = { version = "1", features = ["full"] }
@@ -30,7 +28,7 @@ globset = "0.4"
 # 文件遍历（Glob/Grep 工具的 gitignore 感知遍历，ripgrep 内核）
 ignore = "0.4"
 
-# 错误类型定义简写（AppError）
+# 错误类型定义简写（各域的 Error 枚举）
 thiserror = "2"
 
 # 异步 Stream + Future 工具
@@ -79,7 +77,5 @@ regex = "1.12.3"
 # 文本 diff（agent/tools/file_ops 变更预览）
 similar = "2"
 
-# CRDT 协同文档底座（feature = "loro" 时启用，当前未启用）
-loro = { version = "1.13", optional = true }
 htmd = "0.5.5"
 sherpa-onnx = "1.13.7"

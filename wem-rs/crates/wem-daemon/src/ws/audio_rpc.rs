@@ -1,13 +1,13 @@
 //! audio.* — 语音识别 RPC（transcribe + 状态 + 配置读写）
 //!
-//! 薄分发层：解码参数 → 读配置快照 → 调 wem_core::audio 统一接口 →
+//! 薄分发层：解码参数 → 读配置快照 → 调 wem_agent::audio 统一接口 →
 //! 错误映射。选后端 / key 解析 / 大小校验 / wire 路由的策略全部在 core。
 //! config.read/write 与 agent.config.* 同一表单语义：api_key 打码外泄、
 //! 写回时打码值还原旧 key，原子落盘后同步刷新内存快照。
 
 use serde_json::{Value, json};
 
-use wem_core::error::AppError;
+use crate::error::AppError;
 use wem_protocol::audio::{TranscribeParams, TranscribeResponse};
 
 use super::handler::{decode, mask_api_key, restore_api_keys, to_value};
@@ -38,7 +38,7 @@ fn status(state: &DaemonState) -> Result<Value, AppError> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    to_value(wem_core::audio::status(&cfg))
+    to_value(wem_agent::audio::status(&cfg))
 }
 
 // ─── transcribe ───────────────────────────────────────────────
@@ -52,7 +52,7 @@ async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppErr
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let segments = wem_core::audio::transcribe(&cfg, &audio)
+    let segments = wem_agent::audio::transcribe(&cfg, &audio)
         .await
         .map_err(audio_error)?;
     to_value(TranscribeResponse { segments })

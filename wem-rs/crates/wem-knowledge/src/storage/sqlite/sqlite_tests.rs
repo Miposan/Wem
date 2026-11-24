@@ -3,10 +3,15 @@
 use wem_protocol::knowledge::{Block, BlockProperties, BlockType, Document};
 
 use super::SqliteStore;
-use crate::knowledge::storage::{BlockStore, DocumentStore, StoreError};
-use crate::repo::init_memory_db;
+use crate::storage::{BlockStore, DocumentStore, StoreError};
 
 // ─── 测试工厂 ────────────────────────────────────────────────────
+
+/// 测试用的内存存储：表已建好，可直接读写。
+fn open_store() -> SqliteStore {
+    SqliteStore::open(wem_db::open_memory_db())
+        .expect("内存库上执行固定的建表语句，没有磁盘和权限因素")
+}
 
 fn doc(id: &str) -> Document {
     Document {
@@ -100,7 +105,7 @@ fn mid_position_chain_stays_sorted() {
 /// create_block_at：定位创建（after/before）与定位目标校验
 #[test]
 fn create_block_at_positions_and_validates() {
-    let store = SqliteStore::new(init_memory_db());
+    let store = open_store();
     store.create_document(&doc("d1")).unwrap();
 
     store.create_block(&block("b1", "一")).unwrap();
@@ -138,7 +143,7 @@ fn create_block_at_positions_and_validates() {
 /// move_document 防环（#13/#6 修复）
 #[test]
 fn move_document_rejects_cycle() {
-    let store = SqliteStore::new(init_memory_db());
+    let store = open_store();
     let a = doc("a");
     let mut b = doc("b");
     b.parent_doc_id = Some("a".into());

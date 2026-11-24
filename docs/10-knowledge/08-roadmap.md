@@ -23,19 +23,19 @@
 - 通知常量：knowledge.transaction。
 - 这是一切的前提，前后端一批提交。
 
-**2. 表结构与迁移**（wem-core：repo/schema.rs、knowledge/storage/sqlite/）
+**2. 表结构与迁移**（wem-knowledge：schema.rs、storage/sqlite/）
 - knowledge_blocks 新结构（外键、索引）；删 block_tree_index；
 - assets 两张表建好（空表，第三期填功能）；
 - user_version 迁移：拷数据 + indent 栈算法重建父子 + position 重生成 + 派生表全量重算；
 - tree_index.rs 退役（算法迁进迁移代码，表删除）。
 
-**3. 原子操作 + 容器校验**（wem-core：knowledge/storage/sqlite/blocks.rs 重写为 ops.rs）
+**3. 原子操作 + 容器校验**（wem-knowledge：storage/sqlite/blocks.rs 重写为 ops.rs）
 - 四操作的执行语义（编辑管道一篇第三节逐条）；
 - 容器规则表 + 防环校验；
 - 派生表维护点矩阵（存储一篇第五节）；
 - position 生成改造：查询范围从 doc 收窄到 (doc_id, parent)。
 
-**4. 事务管道 + 撤销 + 广播**（wem-core：knowledge/storage/，新增 transaction.rs、undo.rs）
+**4. 事务管道 + 撤销 + 广播**（wem-knowledge：storage/，新增 transaction.rs、undo.rs）
 - 事务执行器（单写者、错误路径矩阵）；
 - 逆操作生成（四规则）；撤销栈（64 条、按文档分栈、跨文档联动、失效规则、ID 复用）；
 - StoreEvent 收敛为 Transaction 变体；daemon broadcaster 转发 knowledge.transaction 通知（排除发起连接）。
@@ -44,7 +44,7 @@
 - 单操作薄包装（create/update/move/delete → 一个操作的事务）；
 - blocks.transaction / undo / redo / undo_state 全量接线。
 
-**6. AI 通道**（wem-core：agent/tools/knowledge_ops.rs 重写）
+**6. AI 通道**（wem-knowledge：tools/，文档工具实现 agent 的工具接口后注册进工具池）
 - 投影（行文法 + 类型标记表）；
 - 七件工具 + document_replace_section + markdown 参数路径（依赖内核 markdown 解析器：第三期那份解析器在第一期先出最小版，只做段落、标题、列表、代码四类，够 AI 写内容用）；
 - 错误码三类与自纠提示。

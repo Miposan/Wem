@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, RwLock};
 
-use wem_core::agent::SessionManager;
-use wem_core::agent::tools::McpManager;
+use wem_agent::agent::SessionManager;
+use wem_agent::agent::tools::McpManager;
 use wem_protocol::audio::AudioConfig;
 
 /// 会话默认值快照（wem.json [agent] 的相关字段；新建会话时填进 AgentConfig）

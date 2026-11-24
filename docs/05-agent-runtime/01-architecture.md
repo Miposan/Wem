@@ -326,11 +326,10 @@ flowchart TB
 
 ### 5.1 三类状态
 
-协议层有三个状态枚举，各自回答不同问题：
+协议层有两个状态枚举，各自回答不同问题：
 
 | 枚举 | 持有者 | 取值 | 用途 |
 | --- | --- | --- | --- |
-| `AgentMembershipState` | 成员投影 | `Active`、`Idle`、`Hibernated` | 表示成员是否运行、保留 Runtime，或仅保留身份和历史 |
 | `AgentRunState` | `AgentRuntime` | `Idle`、`Running`、`WaitingForUser`、`Settled`、`Cancelled`、`Error` | 控制新输入立即执行还是排队 |
 | `Phase` | `AgentLoop` | `Initializing`、`PreparingStep`、`GeneratingModel`、`ExecutingTools`、三个终态 | 向客户端展示当前 Step 的细粒度阶段 |
 
@@ -418,15 +417,15 @@ flowchart TB
 
 | 能力 | 代码符号 | 源文件 |
 | --- | --- | --- |
-| 执行实体 | `AgentRuntime`、`RuntimeDeps`、`Delivery`、`DeliveryTiming` | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs` |
-| Run 循环 | `AgentLoop`、`TurnModel`、`StepInput`、`ModelOutput` | `wem-rs/crates/wem-core/src/agent/runtime/loop_runner.rs` |
-| 工具批次 | `PendingToolCall`、`execute_tools`、`reorder_tool_results` | `wem-rs/crates/wem-core/src/agent/runtime/loop_runner.rs`、`wem-rs/crates/wem-core/src/agent/runtime/tool_executor.rs` |
-| 上下文 | `ContextManager`、`ModelContext`、`ContextEntry` | `wem-rs/crates/wem-core/src/agent/context/` |
-| 成员与会话 | `Session`、`AgentEntry`、`SessionDeps` | `wem-rs/crates/wem-core/src/agent/sessions/` |
-| 消息事实 | `AgentMessageLog`、`Message` | `wem-rs/crates/wem-core/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/message.rs` |
-| 模型接入 | `ModelRegistry`、`Provider` | `wem-rs/crates/wem-core/src/agent/provider/` |
-| 执行资源 | `ExecutionResources`、`BackgroundTaskManager`、`TaskRegistry` | `wem-rs/crates/wem-core/src/agent/runtime/resources.rs`、`wem-rs/crates/wem-core/src/agent/tasks/` |
-| 状态与事件 | `AgentMembershipState`、`AgentRunState`、`Phase`、`AgentEvent` | `wem-rs/crates/wem-protocol/src/event.rs` |
+| 执行实体 | `AgentRuntime`、`RuntimeDeps`、`Delivery`、`DeliveryTiming` | `wem-rs/crates/wem-agent/src/agent/runtime/agent.rs` |
+| Run 循环 | `AgentLoop`、`TurnModel`、`StepInput`、`ModelOutput` | `wem-rs/crates/wem-agent/src/agent/runtime/loop_runner.rs` |
+| 工具批次 | `PendingToolCall`、`execute_tools`、`reorder_tool_results` | `wem-rs/crates/wem-agent/src/agent/runtime/loop_runner.rs`、`wem-rs/crates/wem-agent/src/agent/runtime/tool_executor.rs` |
+| 上下文 | `ContextManager`、`ModelContext`、`ContextEntry` | `wem-rs/crates/wem-agent/src/agent/context/` |
+| 成员与会话 | `Session`、`AgentEntry`、`SessionDeps` | `wem-rs/crates/wem-agent/src/agent/sessions/` |
+| 消息事实 | `AgentMessageLog`、`Message` | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/message.rs` |
+| 模型接入 | `ModelRegistry`、`Provider` | `wem-rs/crates/wem-agent/src/agent/provider/` |
+| 执行资源 | `ExecutionResources`、`BackgroundTaskManager`、`TaskRegistry` | `wem-rs/crates/wem-agent/src/agent/runtime/resources.rs`、`wem-rs/crates/wem-agent/src/agent/tasks/` |
+| 状态与事件 | `AgentRunState`、`Phase`、`AgentEvent` | `wem-rs/crates/wem-protocol/src/event.rs` |
 
 模块职责按执行边界划分：`loop_runner` 编排一次 Run，`tool_executor` 处理工具批次，`context` 负责模型输入，`provider` 负责模型协议，`sessions` 负责成员和会话生命周期，`tasks` 负责跨 Step 的后台对象。AgentLoop 只依赖 `RuntimeDeps` 和当前 Agent 的执行状态，Session 继续管理成员、租约和对外控制面。
 

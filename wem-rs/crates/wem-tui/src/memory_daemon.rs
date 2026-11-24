@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use super::daemon_api::{DaemonApi, StartChatRequest};
-use wem_core::agent::SessionManager;
+use wem_agent::agent::SessionManager;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
@@ -233,8 +233,8 @@ impl DaemonApi for MemoryDaemon {
         let path = std::path::PathBuf::from(dir);
         let (name, (git_branch, git_dirty)) = tokio::task::spawn_blocking(move || {
             (
-                wem_core::project::project_name(&path),
-                wem_core::project::git_status(&path),
+                wem_agent::project::project_name(&path),
+                wem_agent::project::git_status(&path),
             )
         })
         .await

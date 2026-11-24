@@ -1,17 +1,14 @@
-//! SQLite Schema 定义
+//! SQLite Schema 定义：会话与 agent 的表。
 //!
-//! 所有建表 DDL、索引、PRAGMA 配置集中管理。
+//! 建表 DDL 与索引集中在这里。连接和 PRAGMA 在 wem-db，由 repo/init.rs 拿到连接后执行。
+//! 知识库的表在 wem-knowledge 自己的 schema 里，两边互不知道对方有哪些表。
 //!
-//! ## 表结构（Session 会话模型 + knowledge 系统）
+//! ## 表结构（Session 会话模型）
 //!
 //! | 表 | 用途 |
 //! |----|------|
 //! | sessions / agent_messages | 会话：索引 + append-only 消息历史 |
 //! | agents / background_tasks | Agent 当前状态与后台执行登记 |
-//! | knowledge_documents | 知识库文档树（Document 领域实体） |
-//! | knowledge_blocks | 文档内容块（Block，逻辑平铺存储） |
-//! | block_tree_index | 块树派生索引（可重建，非权威） |
-//! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
 //! 会话模型：消息历史只保存消息与投影边界；配置和生命周期走当前状态表。
 //! 旧 agent_sessions 全量重写模式已退役（agent_messages 是现行消息历史表）。
@@ -26,31 +23,11 @@
 //!
 //! | 关系 | 应用层在哪保证 |
 //! |------|----------------|
-//! | knowledge_documents → knowledge_blocks / block_tree_index / knowledge_blocks_fts | knowledge/storage/sqlite/documents.rs 的 delete_document 逐表 DELETE |
 //! | sessions / agents → agent_messages / agent_history_ops / agent_inputs / background_tasks | repo/session_repo.rs 的 delete_session_facts、repo/agent_repo.rs 的 release_agent |
 //!
-//! 补约束的迁移（未做，见 docs/10-knowledge/02-storage.md 第七节）：建带外键的
-//! 新表 → 拷数据（顺带清孤儿行）→ 删旧表 → 改名 → 重建索引，全程一个事务，
-//! 由 PRAGMA user_version 判版本触发——这套版本控制机制在 repo/init.rs 里还没有。
-
-// ─── PRAGMA 配置 ────────────────────────────────────────────────
-
-/// SQLite 连接时执行的 PRAGMA 语句
-///
-/// - journal_mode = WAL：写前日志，支持并发读写
-/// - foreign_keys = ON：启用外键检查。注意本文件的 CREATE TABLE 都还没有
-///   FOREIGN KEY 约束，它当前不约束任何行；级联删除靠应用层（见模块文档
-///   「外键与级联」）
-/// - busy_timeout = 5000：锁等待 5 秒
-/// - cache_size = -64000：64MB 缓存
-/// - synchronous = NORMAL：WAL 模式下足够安全
-pub(crate) const PRAGMAS: &str = r#"
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
-PRAGMA cache_size = -64000;
-PRAGMA synchronous = NORMAL;
-"#;
+//! 补约束的迁移（未做）：建带外键的新表 → 拷数据（顺带清孤儿行）→ 删旧表 →
+//! 改名 → 重建索引，全程一个事务，由 PRAGMA user_version 判版本触发——这套版本
+//! 控制机制在 repo/init.rs 里还没有。
 
 // ─── sessions 表（元数据索引，列表专用）────────────────────────
 
@@ -148,85 +125,6 @@ CREATE TABLE IF NOT EXISTS background_tasks (
 pub(crate) const CREATE_BACKGROUND_TASKS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_background_tasks_session ON background_tasks(origin_session);",
 ];
-
-// ─── knowledge_documents 表 ──────────────────────────────────────
-
-/// 知识库文档索引表（Document 领域实体）
-pub(crate) const CREATE_KNOWLEDGE_DOCUMENTS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS knowledge_documents (
-    doc_id          TEXT PRIMARY KEY,
-    title           TEXT NOT NULL DEFAULT '',
-    icon            TEXT,
-    parent_doc_id   TEXT,
-    file_ids        TEXT NOT NULL DEFAULT '[]',
-    tags            TEXT NOT NULL DEFAULT '[]',
-    created         TEXT NOT NULL,
-    modified        TEXT NOT NULL,
-    author          TEXT NOT NULL DEFAULT 'system',
-    permission      TEXT
-);
-"#;
-
-pub(crate) const CREATE_KNOWLEDGE_DOCUMENTS_INDEXES: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS idx_kdocs_parent ON knowledge_documents(parent_doc_id);",
-    "CREATE INDEX IF NOT EXISTS idx_kdocs_modified ON knowledge_documents(modified DESC);",
-];
-
-// ─── knowledge_blocks 表 ─────────────────────────────────────────
-
-/// 知识库内容块表（Block 领域实体）
-///
-/// 逻辑平铺存储：块按 sort 线性顺序，无物理父子。树关系由派生索引
-/// block_tree_index 表达（标题区间/列表缩进推导，写入时物化，可重建）。
-pub(crate) const CREATE_KNOWLEDGE_BLOCKS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS knowledge_blocks (
-    block_id        TEXT PRIMARY KEY,
-    doc_id          TEXT NOT NULL,
-    block_type      TEXT NOT NULL,
-    content         TEXT,
-    properties      TEXT NOT NULL DEFAULT '{}',
-    ref_id          TEXT,
-    sort            TEXT NOT NULL DEFAULT 'a0',
-    indent          INTEGER NOT NULL DEFAULT 0,
-    created         TEXT NOT NULL,
-    modified        TEXT NOT NULL,
-    author          TEXT NOT NULL DEFAULT 'system'
-);
-"#;
-
-pub(crate) const CREATE_KNOWLEDGE_BLOCKS_INDEXES: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS idx_kblocks_doc ON knowledge_blocks(doc_id);",
-    "CREATE INDEX IF NOT EXISTS idx_kblocks_doc_sort ON knowledge_blocks(doc_id, sort);",
-    "CREATE INDEX IF NOT EXISTS idx_kblocks_type ON knowledge_blocks(doc_id, block_type);",
-    "CREATE INDEX IF NOT EXISTS idx_kblocks_modified ON knowledge_blocks(modified DESC);",
-];
-
-// ─── block_tree_index 派生索引表（树关系，可重建）────────────────
-
-/// 块树派生索引：标题区间/列表缩进推导的父块与层级。
-///
-/// 纯派生：任何时候可从 knowledge_blocks 全量重建，不是权威数据。
-/// 查询树关系（折叠/大纲/子块）走此表；编辑只改 knowledge_blocks。
-pub(crate) const CREATE_BLOCK_TREE_INDEX_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS block_tree_index (
-    block_id  TEXT PRIMARY KEY,
-    doc_id    TEXT NOT NULL,
-    parent_id TEXT,
-    level     INTEGER NOT NULL DEFAULT 0,
-    hpath     TEXT NOT NULL DEFAULT ''
-);
-"#;
-
-pub(crate) const CREATE_BLOCK_TREE_INDEX_INDEXES: &[&str] =
-    &["CREATE INDEX IF NOT EXISTS idx_tree_parent ON block_tree_index(parent_id);"];
-
-/// 知识库全文搜索虚拟表
-pub(crate) const CREATE_KNOWLEDGE_FTS_TABLE: &str = r#"
-CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_blocks_fts USING fts5(
-    block_id, doc_id, content,
-    tokenize='unicode61'
-);
-"#;
 
 // ─── agents 表（主/子 Agent 当前状态）──────────────────────
 

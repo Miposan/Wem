@@ -6,8 +6,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use wem_core::error::AppError;
-use wem_core::knowledge::storage::{BlockStore, DocumentStore};
+use crate::error::AppError;
+use wem_knowledge::storage::{BlockStore, DocumentStore};
 use wem_protocol::knowledge::{Block, BlockProperties, BlockType, Document, MoveTarget};
 
 use super::{WsState, decode, to_value};

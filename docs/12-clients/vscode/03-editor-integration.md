@@ -37,7 +37,7 @@ flowchart TB
 
 **上报时机**：快照一变（防抖之后）就上报，而不是等到发消息的时候才报。为什么这么定？因为环境注入区本来就是为了「变化即时注入、下一轮生效」设计的（环境注入规则表里写着：时效敏感项变化时注入）。这样一来，模型无论什么时候被唤醒（用户发消息、任务通知），看到的都是最新的上下文，而不是「上次发消息时」那份旧快照。每次发的只是几十字节的增量，加上 webview 侧 800ms 的节流（`ChatApp.tsx` 的 `onIdeContext`），这条 RPC 的频率完全可接受。
 
-**daemon 侧**：环境段已经会渲染 `ide_context`（`wem-core` 的 `context/environment.rs` 里 `initial_section` / `update_section`），这条链路是通的。
+**daemon 侧**：环境段已经会渲染 `ide_context`（`wem-agent` 的 `context/environment.rs` 里 `initial_section` / `update_section`），这条链路是通的。
 
 ## 去向二：IPC server（供 TUI 等本地客户端拉取）
 
@@ -78,5 +78,5 @@ flowchart TB
 
 这一节列 daemon 那边与本链路相关的契约，插件侧的设计依赖它们。
 
-1. **环境段渲染 ide_context**：`wem-core` 的 `context/environment.rs` 里，`initial_section` 与 `update_section` 会把 `UserContext.ide_context` 原样放进 `<environment>` 段。渲染成 `<wem_context source="ide">` 标签的活儿在客户端：TUI 由 `ide_context.rs` 实现 `ContextFragment` 完成，插件由 `ChatApp.tsx` 的 `renderIdeContext` 完成。
+1. **环境段渲染 ide_context**：`wem-agent` 的 `context/environment.rs` 里，`initial_section` 与 `update_section` 会把 `UserContext.ide_context` 原样放进 `<environment>` 段。渲染成 `<wem_context source="ide">` 标签的活儿在客户端：TUI 由 `ide_context.rs` 实现 `ContextFragment` 完成，插件由 `ChatApp.tsx` 的 `renderIdeContext` 完成。
 2. **update_context RPC 的字段**：`session.update_context` 的 `UserContext` 里已经含 `ide_context`（TUI 在用），插件不需要新协议。

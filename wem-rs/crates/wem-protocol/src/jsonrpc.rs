@@ -18,10 +18,6 @@ pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
 /// wem 扩展段：请求体引用的资源不存在（会话 id / 文档 id 等）
 pub const NOT_FOUND: i64 = -32001;
-/// wem 扩展段：配置语义冲突（版本不匹配 / 校验失败）
-pub const VERSION_CONFLICT: i64 = -32002;
-/// wem 扩展段：知识块循环引用
-pub const CYCLE_REFERENCE: i64 = -32003;
 
 // ─── 消息形状 ─────────────────────────────────────────────────
 

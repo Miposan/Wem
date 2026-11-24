@@ -1,0 +1,23 @@
+[package]
+name = "wem-knowledge"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Loro CRDT 多端同步（当前未启用：SQLite 是唯一存储，多端同步待后续接入）。
+loro = ["dep:loro"]
+
+[dependencies]
+wem-protocol = { path = "../wem-protocol" }
+# 数据库连接、PRAGMA 与建库错误
+wem-db = { path = "../wem-db" }
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+
+# CRDT 协同文档底座（feature = "loro" 时启用，当前未启用）
+loro = { version = "1.13", optional = true }

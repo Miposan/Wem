@@ -9,7 +9,7 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use serde_json::json;
 
-use wem_core::knowledge::storage::{SqliteStore, StoreEvent};
+use wem_knowledge::storage::{SqliteStore, StoreEvent};
 
 use super::handler::{WsSink, notify};
 

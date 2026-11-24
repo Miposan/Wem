@@ -1,13 +1,15 @@
-//! 统一错误处理
+//! RPC 边界的错误。
 //!
-//! 提供应用级错误枚举 AppError。daemon 经 WS JSON-RPC，错误由
-//! ws.rs 的 app_error_to_response 映射为 JSON-RPC 错误码（不走 HTTP）。
+//! daemon 各 RPC 处理函数统一返回 AppError，由 ws/handler.rs 的
+//! app_error_to_response 翻译成 JSON-RPC 错误码。下层 crate 各有自己的错误类型，
+//! 只在这里翻译一次：rusqlite 的错误和知识库的 StoreError。
 
 // ─── 应用错误枚举 ───────────────────────────────────────────────
 
-/// 所有业务错误的统一枚举
+/// RPC 处理函数统一返回的错误。每个变体都有发出它的地方：搬进 daemon 的私有模块后，
+/// 编译器会检查没有人构造的变体，留着就是死代码。
 #[derive(Debug, thiserror::Error)]
-pub enum AppError {
+pub(crate) enum AppError {
     /// 请求参数错误
     #[error("{0}")]
     BadRequest(String),
@@ -15,14 +17,6 @@ pub enum AppError {
     /// 资源不存在，携带 ID 方便排查
     #[error("Not found: {0}")]
     NotFound(String),
-
-    /// 版本冲突（乐观锁失败：当前版本与期望版本不一致）
-    #[error("Version conflict: {0}")]
-    VersionConflict(String),
-
-    /// 移动操作导致循环引用
-    #[error("Cycle reference detected")]
-    CycleReference,
 
     /// 内部错误（数据库异常等）
     #[error("{0}")]
@@ -45,9 +39,9 @@ impl From<rusqlite::Error> for AppError {
 /// 存储层（knowledge）错误 → 应用错误
 ///
 /// 「找不到」类（document / block / parent）映射为 NotFound，其余映射为 Internal。
-impl From<crate::knowledge::storage::StoreError> for AppError {
-    fn from(e: crate::knowledge::storage::StoreError) -> Self {
-        use crate::knowledge::storage::StoreError as S;
+impl From<wem_knowledge::storage::StoreError> for AppError {
+    fn from(e: wem_knowledge::storage::StoreError) -> Self {
+        use wem_knowledge::storage::StoreError as S;
         match e {
             S::DocumentNotFound(id) | S::BlockNotFound(id) | S::ParentNotFound(id) => {
                 AppError::NotFound(id)

@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use wem_core::agent::hooks::HookEngine;
-use wem_core::agent::provider::ModelRegistry;
-use wem_core::agent::sessions::{SessionManager, SessionManagerConfig};
-use wem_core::agent::tools::ToolRegistry;
-use wem_core::repo::init_memory_db;
+use wem_agent::agent::hooks::HookEngine;
+use wem_agent::agent::provider::ModelRegistry;
+use wem_agent::agent::sessions::{SessionManager, SessionManagerConfig};
+use wem_agent::agent::tools::ToolRegistry;
+use wem_agent::repo::init_memory_db;
 use wem_protocol::event::{QuestionOption, UserQuestion};
 use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
 use wem_protocol::session::{RosterEntry, SessionRoster};
@@ -63,7 +63,7 @@ pub(crate) async fn test_app_with_session_picker() -> App {
 
 async fn test_app_mode(start_in_session_picker: bool) -> App {
     let db = init_memory_db();
-    let provider = wem_core::agent::provider::ProviderConfig {
+    let provider = wem_agent::agent::provider::ProviderConfig {
         wire: WireApi::Chat,
         api_key: "k".into(),
         base_url: "http://localhost".into(),

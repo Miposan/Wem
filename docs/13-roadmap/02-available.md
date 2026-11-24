@@ -68,7 +68,7 @@
 
 **落点。** context 域（新增 project_doc 装载器，加上 system 组装这边的接线）。
 
-**验收。** 项目里放一份写明「测试跑 cargo test -p wem-core」的 AGENTS.md：新会话首轮的 system 里包含这段内容；层级合并顺序（深覆盖浅）有单测。
+**验收。** 项目里放一份写明「测试跑 cargo test -p wem-agent」的 AGENTS.md：新会话首轮的 system 里包含这段内容；层级合并顺序（深覆盖浅）有单测。
 
 ### 1.6 行为框架（提示词重写）
 

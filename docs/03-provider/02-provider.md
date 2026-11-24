@@ -155,7 +155,7 @@ TUI、网页桌面端和 VSCode 插件不直接读 `wem.json`。它们通过 dae
 `agent::endpoints::build_registry` 是产品配置进入 Provider 模块的装配入口：
 
 ```rust
-let registry = wem_core::agent::endpoints::build_registry(&config.agent)?;
+let registry = wem_agent::agent::endpoints::build_registry(&config.agent)?;
 ```
 
 这个函数完成两件事：

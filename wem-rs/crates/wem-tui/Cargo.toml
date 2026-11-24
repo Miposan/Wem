@@ -46,4 +46,4 @@ similar = "2"
 
 [dev-dependencies]
 # 测试替身：MemoryDaemon（内存实现）复用内核运行时（AgentRuntimeHub + SqliteStore）
-wem-core = { path = "../wem-core" }
+wem-agent = { path = "../wem-agent" }

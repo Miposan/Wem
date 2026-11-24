@@ -28,7 +28,7 @@ pub(crate) fn handle(
     method: &str,
     params: &Value,
     state: &SettingsState,
-) -> Result<Value, wem_core::error::AppError> {
+) -> Result<Value, crate::error::AppError> {
     use wem_protocol::rpc::methods as m;
     // 与其它组一致：dispatch 传全名，臂直接比常量（改名由编译器兜底）
     match method {
@@ -39,10 +39,10 @@ pub(crate) fn handle(
                 settings: Value,
             }
             let p: SetParams = crate::ws::decode(params)?;
-            set(state, p.settings).map_err(wem_core::error::AppError::BadRequest)?;
+            set(state, p.settings).map_err(crate::error::AppError::BadRequest)?;
             Ok(serde_json::json!({ "ok": true }))
         }
-        _ => Err(wem_core::error::AppError::MethodNotFound(format!(
+        _ => Err(crate::error::AppError::MethodNotFound(format!(
             "未知 method: {method}"
         ))),
     }

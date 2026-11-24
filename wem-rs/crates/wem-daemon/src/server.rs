@@ -77,7 +77,7 @@ pub(crate) async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std
 /// 避免在任务执行中直接结束进程。
 async fn retirement_watchdog(
     connections: Arc<DashMap<usize, WsSink>>,
-    sessions: Arc<wem_core::agent::SessionManager>,
+    sessions: Arc<wem_agent::agent::SessionManager>,
     shutdown: tokio::sync::oneshot::Sender<()>,
 ) {
     let mut clock = RetirementClock::new(RETIRE_GRACE);

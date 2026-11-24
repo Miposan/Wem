@@ -31,7 +31,9 @@ mod tree_index;
 
 use rusqlite::Connection;
 
-use crate::repo::init::Db;
+use wem_db::{Db, DbInitError};
+
+use crate::schema;
 
 use super::StoreEvent;
 
@@ -43,12 +45,15 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
-    pub fn new(db: Db) -> Self {
+    /// 打开存储：先建好知识库的表（都是 IF NOT EXISTS，重复执行没有副作用），
+    /// 再补齐派生索引。
+    pub fn open(db: Db) -> Result<Self, DbInitError> {
         let (events, _) = tokio::sync::broadcast::channel(256);
         let store = Self { db, events };
+        schema::ensure_schema(&store.conn())?;
         // 惰性全量重建派生索引：有块但索引表为空（新库/迁移后）时一次补齐
         store.ensure_tree_indexes();
-        store
+        Ok(store)
     }
 
     /// 订阅变更事件（daemon 转发给前端 / 未来 LoroSync 派生 update）
@@ -63,7 +68,7 @@ impl SqliteStore {
 
     /// 获取连接锁（自动恢复毒化 Mutex；所有写操作经此串行化）
     pub(super) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        crate::repo::init::lock_db(&self.db)
+        wem_db::lock_db(&self.db)
     }
 }
 

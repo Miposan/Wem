@@ -1,0 +1,14 @@
+[package]
+name = "wem-db"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# SQLite。版本与特性要和会话库、知识库两边的直接依赖一致，否则会链接两份
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# 错误类型定义简写（DbInitError）
+thiserror = "2"
+
+# 日志
+tracing = "0.1"

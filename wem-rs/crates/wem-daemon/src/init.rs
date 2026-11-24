@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use wem_core::agent::hooks::HookEngine;
-use wem_core::agent::provider::ModelRegistry;
-use wem_core::agent::tools::{McpManager, ToolRegistry};
-use wem_core::agent::{SessionManager, SessionManagerConfig};
-use wem_core::config::Config;
-use wem_core::repo::Db;
-use wem_core::knowledge::storage::SqliteStore;
+use wem_agent::agent::hooks::HookEngine;
+use wem_agent::agent::provider::ModelRegistry;
+use wem_agent::agent::tools::{McpManager, ToolRegistry};
+use wem_agent::agent::{SessionManager, SessionManagerConfig};
+use wem_agent::config::Config;
+use wem_agent::repo::Db;
+use wem_knowledge::storage::SqliteStore;
 
 use crate::DaemonState;
 
@@ -26,13 +26,16 @@ pub(crate) async fn init() -> DaemonContext {
     let cfg = crate::config_file::load();
     // 生产目录骨架（会话/日志/本地模型）一次建好：用户看得见东西都在哪
     wem_protocol::paths::ensure_layout();
-    let db = wem_core::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
+    let db = wem_agent::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
         tracing::error!("数据库初始化失败: {e}");
         std::process::exit(1);
     });
 
     let model_registry = build_model_registry(&cfg);
-    let store = Arc::new(SqliteStore::new(db.clone()));
+    let store = Arc::new(SqliteStore::open(db.clone()).unwrap_or_else(|e| {
+        tracing::error!("知识库建表失败: {e}");
+        std::process::exit(1);
+    }));
     let tools = build_tools(&cfg);
     recover_interrupted_tasks(&db);
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
@@ -41,7 +44,7 @@ pub(crate) async fn init() -> DaemonContext {
     crate::config_file::sync_mcp(&mcp, &cfg, &hub.tool_registry()).await;
     mcp.clone().spawn_refresh(hub.tool_registry());
     // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
-    wem_core::agent::sessions::watchers::MaintenanceScheduler::new(
+    wem_agent::agent::sessions::watchers::MaintenanceScheduler::new(
         hub.sessions_map(),
         hub.sub_agent_idle_timeout(),
     )
@@ -58,7 +61,7 @@ pub(crate) async fn init() -> DaemonContext {
 }
 
 fn build_model_registry(cfg: &Config) -> ModelRegistry {
-    match wem_core::agent::endpoints::build_registry(&cfg.agent) {
+    match wem_agent::agent::endpoints::build_registry(&cfg.agent) {
         Ok(registry) => registry,
         Err(e) => {
             // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，
@@ -72,7 +75,7 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
 
 fn build_tools(cfg: &Config) -> ToolRegistry {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
-    wem_core::agent::shell::set_shell_override(cfg.agent.shell.clone());
+    wem_agent::agent::shell::set_shell_override(cfg.agent.shell.clone());
     let registry = ToolRegistry::new();
     if let Some(ws) = &cfg.agent.web_search {
         registry.set_web_search_config(ws.clone());
@@ -80,10 +83,10 @@ fn build_tools(cfg: &Config) -> ToolRegistry {
     registry
 }
 
-fn recover_interrupted_tasks(db: &wem_core::repo::Db) {
+fn recover_interrupted_tasks(db: &wem_agent::repo::Db) {
     // daemon 重启后，旧进程已经不存在，遗留 running 行统一标成 interrupted。
-    let recovered = wem_core::repo::background_repo::recover_interrupted(db)
-        + wem_core::repo::agent_repo::recover_interrupted(db);
+    let recovered = wem_agent::repo::background_repo::recover_interrupted(db)
+        + wem_agent::repo::agent_repo::recover_interrupted(db);
     if recovered > 0 {
         tracing::info!("后台任务恢复：{recovered} 个进行中任务标记为 interrupted");
     }

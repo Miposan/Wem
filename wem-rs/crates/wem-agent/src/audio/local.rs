@@ -284,7 +284,7 @@ mod tests {
     }
 
     /// 端到端：真实中文语音（Windows TTS 生成 16k mono wav）→ VAD → SenseVoice。
-    /// 需要本地模型就位，默认忽略：cargo test -p wem-core --lib -- --ignored audio
+    /// 需要本地模型就位，默认忽略：cargo test -p wem-agent --lib -- --ignored audio
     #[tokio::test]
     #[ignore = "需要本地模型（~/.wem/models/asr/sense-voice + vad）"]
     async fn 本地转写_真实语音端到端() {

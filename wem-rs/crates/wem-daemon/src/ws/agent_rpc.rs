@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::handler::{mask_api_key, restore_api_keys};
 
-use wem_core::error::AppError;
+use crate::error::AppError;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{CreateSessionRequest, UserContext};
 
@@ -283,7 +283,7 @@ pub(super) async fn handle(
             }
             let p: ProbeParams = decode(params)?;
             let info = resolve_probe_provider(&p.provider, &saved_provider_infos());
-            let models = wem_core::agent::provider::discovery::fetch_model_list(&info)
+            let models = wem_agent::agent::provider::discovery::fetch_model_list(&info)
                 .await
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "models": models }))
@@ -359,8 +359,8 @@ pub(super) async fn handle(
             // git 是子进程调用：挪到阻塞线程，不占 runtime
             let (name, (branch, dirty)) = tokio::task::spawn_blocking(move || {
                 (
-                    wem_core::project::project_name(&path),
-                    wem_core::project::git_status(&path),
+                    wem_agent::project::project_name(&path),
+                    wem_agent::project::git_status(&path),
                 )
             })
             .await

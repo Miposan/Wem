@@ -130,7 +130,7 @@ pub enum HistoryAction {
 }
 ```
 
-`Compact` 的摘要本身仍是一条 `Message`；边界（`replaced_through_seq`，取代到哪一条为止）属于 `HistoryAction`。Message 列表保存内容，历史操作只改变读取这份列表的方式。这组类型定义在 `wem-rs/crates/wem-core/src/agent/sessions/history.rs`。
+`Compact` 的摘要本身仍是一条 `Message`；边界（`replaced_through_seq`，取代到哪一条为止）属于 `HistoryAction`。Message 列表保存内容，历史操作只改变读取这份列表的方式。这组类型定义在 `wem-rs/crates/wem-agent/src/agent/sessions/history.rs`。
 
 ## 发送者扩展
 

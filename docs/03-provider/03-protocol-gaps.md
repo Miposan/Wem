@@ -63,14 +63,14 @@
 
 | 文件 | 改什么 |
 |---|---|
-| wem-core/src/agent/provider/types.rs | ProviderConfig 加 `cache_key` |
+| wem-agent/src/agent/provider/types.rs | ProviderConfig 加 `cache_key` |
 | wem-protocol/src/provider.rs | ProviderInfo 加 `thinking_field`（serde default） |
 | wem-protocol/src/event.rs | Usage 事件加 `cached_input_tokens` / `cache_creation_input_tokens`（serde default） |
-| wem-core provider/types.rs | TokenUsage 加两字段 |
-| wem-core provider/chat_client.rs | delta 三 key 探测；回传 thinking_field；usage 解析 cached 双形态；发 prompt_cache_key |
-| wem-core provider/responses_client.rs | usage 解析 cached_tokens；发 prompt_cache_key |
-| wem-core provider/anthropic_client.rs | usage 解析 cache_read / cache_creation |
-| wem-core agent/runtime/loop_runner.rs | 请求带会话 id 当 cache_key；calibrate 按总输入 |
+| wem-agent provider/types.rs | TokenUsage 加两字段 |
+| wem-agent provider/chat_client.rs | delta 三 key 探测；回传 thinking_field；usage 解析 cached 双形态；发 prompt_cache_key |
+| wem-agent provider/responses_client.rs | usage 解析 cached_tokens；发 prompt_cache_key |
+| wem-agent provider/anthropic_client.rs | usage 解析 cache_read / cache_creation |
+| wem-agent agent/runtime/loop_runner.rs | 请求带会话 id 当 cache_key；calibrate 按总输入 |
 | wem-tui | token 累计（env 缓存命中字段）+ 状态栏 `cache N%` 芯片 + `/status` 命中明细 |
 | daemon 配置文档 | providers 可选字段表补 `thinking_field` 一行 |
 

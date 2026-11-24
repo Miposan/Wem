@@ -20,10 +20,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use wem_core::agent::SessionManager;
-use wem_core::agent::sessions::SnapshotError;
-use wem_core::error::AppError;
-use wem_core::knowledge::storage::SqliteStore;
+use crate::error::AppError;
+use wem_agent::agent::SessionManager;
+use wem_agent::agent::sessions::SnapshotError;
+use wem_knowledge::storage::SqliteStore;
 use wem_protocol::session::AgentStreamEvent;
 
 use super::{agent_rpc, audio_rpc, knowledge_rpc};
@@ -642,14 +642,6 @@ fn app_error_to_response(id: Id, e: AppError) -> Response {
     let (code, msg) = match &e {
         AppError::BadRequest(m) => (wem_protocol::jsonrpc::INVALID_PARAMS, m.clone()),
         AppError::NotFound(m) => (wem_protocol::jsonrpc::NOT_FOUND, format!("未找到: {m}")),
-        AppError::VersionConflict(m) => (
-            wem_protocol::jsonrpc::VERSION_CONFLICT,
-            format!("版本冲突: {m}"),
-        ),
-        AppError::CycleReference => (
-            wem_protocol::jsonrpc::CYCLE_REFERENCE,
-            "循环引用".to_string(),
-        ),
         AppError::MethodNotFound(m) => (wem_protocol::jsonrpc::METHOD_NOT_FOUND, m.clone()),
         AppError::Internal(m) => (wem_protocol::jsonrpc::INTERNAL_ERROR, m.clone()),
     };
@@ -717,16 +709,16 @@ pub(crate) async fn push_chat(
     {
         // 面向用户的整句文案（不把内部枚举名甩出去）
         let msg = match e {
-            wem_core::agent::sessions::StartChatError::SessionNotFound => {
+            wem_agent::agent::sessions::StartChatError::SessionNotFound => {
                 "会话不存在（可能已被删除）".to_string()
             }
-            wem_core::agent::sessions::StartChatError::SessionBusy => {
+            wem_agent::agent::sessions::StartChatError::SessionBusy => {
                 "上一轮还在执行，请等它结束或按 Ctrl+C 中断".to_string()
             }
-            wem_core::agent::sessions::StartChatError::DuplicateRequestId => {
+            wem_agent::agent::sessions::StartChatError::DuplicateRequestId => {
                 "重复的请求（相同 request_id 已处理）".to_string()
             }
-            wem_core::agent::sessions::StartChatError::EventLog(error) => {
+            wem_agent::agent::sessions::StartChatError::EventLog(error) => {
                 format!("对话记录写入失败：{error}")
             }
         };
@@ -746,7 +738,7 @@ mod tests {
     };
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
-    use wem_core::agent::SessionManager;
+    use wem_agent::agent::SessionManager;
     use wem_protocol::event::AgentEvent;
     use wem_protocol::session::AgentStreamEvent;
 

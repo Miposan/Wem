@@ -55,7 +55,7 @@ callout(warning)               > [!WARNING]
 
 ### 解析器只有一份，住在内核
 
-markdown → 块的解析逻辑写一份、放内核（wem-core），三个消费方共用：
+markdown → 块的解析逻辑写一份、放知识库 crate（`wem-knowledge`），三个消费方共用：
 
 - **粘贴 markdown 片段**：编辑器把片段发给内核（blocks.parse RPC），返回块序列，前端再逐块插入（或一个事务）；
 - **导入文件**：documents.import_md RPC，整篇解析成「插全部」一个事务；

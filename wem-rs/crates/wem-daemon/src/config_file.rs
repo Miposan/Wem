@@ -97,7 +97,7 @@ pub(crate) fn commit_config(cfg: Arc<Config>) {
 pub(crate) async fn apply(
     state: &DaemonState,
     cfg: Arc<Config>,
-) -> Result<wem_core::agent::sessions::ReloadSummary, String> {
+) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
     let summary = state.session_manager.reload_config(&cfg)?;
     sync_mcp(&state.mcp, &cfg, &state.session_manager.tool_registry()).await;
     state
@@ -112,9 +112,9 @@ pub(crate) async fn apply(
 /// 让 MCP 连接与配置对齐。连不上的 server 记 warn 跳过，不影响其余配置生效，
 /// 与 daemon 启动时同一口径
 pub(crate) async fn sync_mcp(
-    mcp: &wem_core::agent::tools::mcp::McpManager,
+    mcp: &wem_agent::agent::tools::mcp::McpManager,
     cfg: &Config,
-    registry: &wem_core::agent::tools::ToolRegistry,
+    registry: &wem_agent::agent::tools::ToolRegistry,
 ) {
     for (server, reason) in mcp.sync(&cfg.agent.mcp_servers, registry).await {
         tracing::warn!("MCP server '{server}' 未连上，跳过: {reason}");
@@ -133,7 +133,7 @@ pub(crate) async fn edit_section<F>(
     state: &DaemonState,
     section: &str,
     edit: F,
-) -> Result<(Arc<Config>, wem_core::agent::sessions::ReloadSummary), String>
+) -> Result<(Arc<Config>, wem_agent::agent::sessions::ReloadSummary), String>
 where
     F: FnOnce(&serde_json::Value, &mut serde_json::Value),
 {
