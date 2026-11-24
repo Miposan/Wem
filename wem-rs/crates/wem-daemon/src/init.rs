@@ -10,14 +10,15 @@ use wem_agent::agent::tools::{McpManager, ToolRegistry};
 use wem_agent::agent::{SessionManager, SessionManagerConfig};
 use wem_agent::config::Config;
 use wem_agent::repo::Db;
-use wem_knowledge::storage::SqliteStore;
+use wem_knowledge::index::IndexStore;
 
 use crate::DaemonState;
+use crate::knowledge::Knowledge;
 
 /// 初始化的全部产物，供 daemon 启动使用
 pub(crate) struct DaemonContext {
     pub daemon_state: Arc<DaemonState>,
-    pub store: Arc<SqliteStore>,
+    pub knowledge: Arc<Knowledge>,
     pub asset_data_root: String,
 }
 
@@ -32,13 +33,9 @@ pub(crate) async fn init() -> DaemonContext {
     });
 
     let model_registry = build_model_registry(&cfg);
-    let store = Arc::new(SqliteStore::open(db.clone()).unwrap_or_else(|e| {
-        tracing::error!("知识库建表失败: {e}");
-        std::process::exit(1);
-    }));
     let tools = build_tools(&cfg);
     recover_interrupted_tasks(&db);
-    let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
+    let hub = build_runtime(&cfg, db.clone(), model_registry.clone(), tools);
     // 启动与配置热重载走同一个对齐入口：连不上的 server 记 warn 跳过
     let mcp = Arc::new(McpManager::new());
     crate::config_file::sync_mcp(&mcp, &cfg, &hub.tool_registry()).await;
@@ -52,12 +49,52 @@ pub(crate) async fn init() -> DaemonContext {
     let daemon_state = build_daemon_state(hub, &cfg, mcp);
 
     let asset_data_root = derive_asset_root(&cfg.database.path);
+    let knowledge = open_knowledge(&db, &asset_data_root);
 
     DaemonContext {
         daemon_state,
-        store,
+        knowledge,
         asset_data_root,
     }
+}
+
+/// 打开知识库：数据目录下的 notes 文件夹。
+///
+/// 旧库还在的话，先把里面的文档导出成包。每一篇都导出成功才删旧表；有一篇导不出来，
+/// 旧表原样留着，那是它唯一的一份。
+fn open_knowledge(db: &Db, data_root: &str) -> Arc<Knowledge> {
+    let notes = std::path::Path::new(data_root).join("notes");
+    let failed = |what: &str, error: String| -> ! {
+        tracing::error!("{what}: {error}");
+        std::process::exit(1);
+    };
+    if wem_knowledge::migrate::has_legacy(db)
+        .unwrap_or_else(|error| failed("读旧库失败", error.to_string()))
+    {
+        let import = wem_knowledge::migrate::import_legacy(db, &notes)
+            .unwrap_or_else(|error| failed("导出旧库失败", error.to_string()));
+        if import.skipped.is_empty() {
+            wem_knowledge::migrate::drop_legacy_tables(db)
+                .unwrap_or_else(|error| failed("删旧表失败", error.to_string()));
+            tracing::info!(
+                count = import.documents.len(),
+                "旧库里的文档已经导出成文档包，旧表已删除"
+            );
+        } else {
+            for skipped in &import.skipped {
+                tracing::warn!(
+                    doc_id = %skipped.doc_id,
+                    title = %skipped.title,
+                    reason = %skipped.reason,
+                    "旧库里的这一篇导不出来，旧表原样留着"
+                );
+            }
+        }
+    }
+    let index = IndexStore::open(db.clone())
+        .unwrap_or_else(|error| failed("知识库建索引表失败", error.to_string()));
+    Knowledge::open(&notes, index)
+        .unwrap_or_else(|error| failed("打开知识库失败", error.to_string()))
 }
 
 fn build_model_registry(cfg: &Config) -> ModelRegistry {

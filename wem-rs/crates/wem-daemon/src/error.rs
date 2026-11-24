@@ -2,7 +2,7 @@
 //!
 //! daemon 各 RPC 处理函数统一返回 AppError，由 ws/handler.rs 的
 //! app_error_to_response 翻译成 JSON-RPC 错误码。下层 crate 各有自己的错误类型，
-//! 只在这里翻译一次：rusqlite 的错误和知识库的 StoreError。
+//! 只在这里翻译一次。
 
 // ─── 应用错误枚举 ───────────────────────────────────────────────
 
@@ -18,6 +18,11 @@ pub(crate) enum AppError {
     #[error("Not found: {0}")]
     NotFound(String),
 
+    /// 调用方读到的版本已经旧了，它要改的东西在它读过之后被别人改过。
+    /// 客户端凭这个错误码决定重读，不是当成失败放弃
+    #[error("{0} 在你读过之后被别人改过了")]
+    VersionConflict(String),
+
     /// 内部错误（数据库异常等）
     #[error("{0}")]
     Internal(String),
@@ -27,26 +32,22 @@ pub(crate) enum AppError {
     MethodNotFound(String),
 }
 
-// ─── 第三方错误自动转换 ─────────────────────────────────────────
+// ─── 下层错误的转换 ─────────────────────────────────────────────
 
-/// rusqlite 的错误自动转为 Internal 错误（数据库操作时可直接用 ?）
-impl From<rusqlite::Error> for AppError {
-    fn from(e: rusqlite::Error) -> Self {
-        AppError::Internal(e.to_string())
-    }
-}
-
-/// 存储层（knowledge）错误 → 应用错误
+/// 空间的错误 → 接口错误。
 ///
-/// 「找不到」类（document / block / parent）映射为 NotFound，其余映射为 Internal。
-impl From<wem_knowledge::storage::StoreError> for AppError {
-    fn from(e: wem_knowledge::storage::StoreError) -> Self {
-        use wem_knowledge::storage::StoreError as S;
-        match e {
-            S::DocumentNotFound(id) | S::BlockNotFound(id) | S::ParentNotFound(id) => {
-                AppError::NotFound(id)
-            }
-            other => AppError::Internal(other.to_string()),
+/// 「找不到」和「版本旧了」各映射成自己的错误码，客户端凭错误码决定是重读还是放弃。
+/// 文件夹不合法、块操作不成立，是调用方给错了参数。其余是内部错误。
+/// 这里不写兜底分支：空间多出一种错误时，编译器会逼着在这里给它归类。
+impl From<wem_knowledge::space::SpaceError> for AppError {
+    fn from(error: wem_knowledge::space::SpaceError) -> Self {
+        use wem_knowledge::space::SpaceError as S;
+        let text = error.to_string();
+        match error {
+            S::UnknownDoc(id) => AppError::NotFound(id),
+            S::Stale { doc_id } => AppError::VersionConflict(doc_id),
+            S::BadFolder { .. } | S::Op { .. } => AppError::BadRequest(text),
+            S::Walk { .. } | S::Package { .. } | S::Index(_) => AppError::Internal(text),
         }
     }
 }

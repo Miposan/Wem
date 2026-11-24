@@ -18,15 +18,15 @@ const RETIRE_GRACE: Duration = Duration::from_secs(10);
 const RETIRE_TICK: Duration = Duration::from_secs(2);
 
 /// 构建 Axum 应用（路由 + 状态 + 中间件）。connections 由 run_server 创建
-/// 传入（store 变更广播 + ws_handler 共享）。
+/// 传入（知识库变更广播 + ws_handler 共享）。
 pub(crate) fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> Router {
-    ws::spawn_store_broadcaster(ctx.store.clone(), connections.clone());
+    ws::spawn_knowledge_broadcaster(ctx.knowledge.clone(), connections.clone());
 
     let ws_routes = Router::new()
         .route("/ws", get(ws::ws_handler))
         .with_state(ws::WsState {
             daemon: ctx.daemon_state.clone(),
-            store: ctx.store.clone(),
+            knowledge: ctx.knowledge.clone(),
             connections,
             next_conn_id: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             settings: settings::SettingsState {
@@ -52,7 +52,7 @@ async fn health() -> Json<serde_json::Value> {
 /// 启动 daemon 服务。生命周期由客户端驱动：无客户端连接且无活干连续
 /// 宽限时长后优雅退出（见 retirement_watchdog），不独立存在
 pub(crate) async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std::io::Error> {
-    // WS 连接注册表（store 变更广播 + ws_handler 共享）
+    // WS 连接注册表（知识库变更广播 + ws_handler 共享）
     let connections: Arc<DashMap<usize, WsSink>> = Arc::new(DashMap::new());
     let app = build_app(&ctx, connections.clone());
     println!("Wem daemon serving on {addr}");

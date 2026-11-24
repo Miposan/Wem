@@ -35,7 +35,7 @@ pub use context::{
 pub use event::{AgentEvent, AgentRunState, Phase};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};
-pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};
+pub use knowledge::{BlockProperties, BlockType};
 pub use message::{ContentBlock, Message, MessageKind, MessageSender, Role, ToolArtifactRef};
 pub use permission::{
     ApprovalDecision, Behavior, Decision, DecisionReason, PermissionRule, RuleSource, RuleUpdate,

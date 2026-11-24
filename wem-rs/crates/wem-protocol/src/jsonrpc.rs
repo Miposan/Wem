@@ -18,6 +18,9 @@ pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
 /// wem 扩展段：请求体引用的资源不存在（会话 id / 文档 id 等）
 pub const NOT_FOUND: i64 = -32001;
+/// wem 扩展段：调用方读到的版本已经旧了，它要改的东西在它读过之后被别人改过。
+/// 重读之后再改
+pub const VERSION_CONFLICT: i64 = -32002;
 
 // ─── 消息形状 ─────────────────────────────────────────────────
 

@@ -2,10 +2,13 @@
 //!
 //! 每个客户端保留自己的生成副本；运行时仍由各客户端独立实现。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ts_rs::TS;
 use wem_protocol::context::ContextSnapshot;
+use wem_protocol::knowledge::{
+    BlockChange, DocumentSnapshot, DocumentSummary, Position, SearchHit,
+};
 use wem_protocol::rpc::{methods, notifications};
 use wem_protocol::session::{
     AgentStreamEvent, PluginManifest, SessionMetadataNotification, SessionSnapshot,
@@ -22,45 +25,17 @@ fn main() {
     dirs.extend(args.map(PathBuf::from));
 
     for dir in dirs {
-        if let Err(error) = SessionSnapshot::export_all_to(&dir) {
-            eprintln!("generate {} failed: {error}", dir.display());
-            std::process::exit(1);
-        }
-        if let Err(error) = AgentStreamEvent::export_all_to(&dir) {
-            eprintln!(
-                "generate AgentStreamEvent to {} failed: {error}",
-                dir.display()
-            );
-            std::process::exit(1);
-        }
-        if let Err(error) = SessionMetadataNotification::export_all_to(&dir) {
-            eprintln!(
-                "generate SessionMetadataNotification to {} failed: {error}",
-                dir.display()
-            );
-            std::process::exit(1);
-        }
-        if let Err(error) = PluginManifest::export_all_to(&dir) {
-            eprintln!(
-                "generate PluginManifest to {} failed: {error}",
-                dir.display()
-            );
-            std::process::exit(1);
-        }
-        if let Err(error) = TaskOutputResult::export_all_to(&dir) {
-            eprintln!(
-                "generate TaskOutputResult to {} failed: {error}",
-                dir.display()
-            );
-            std::process::exit(1);
-        }
-        if let Err(error) = ContextSnapshot::export_all_to(&dir) {
-            eprintln!(
-                "generate ContextSnapshot to {} failed: {error}",
-                dir.display()
-            );
-            std::process::exit(1);
-        }
+        export::<SessionSnapshot>(&dir);
+        export::<AgentStreamEvent>(&dir);
+        export::<SessionMetadataNotification>(&dir);
+        export::<PluginManifest>(&dir);
+        export::<TaskOutputResult>(&dir);
+        export::<ContextSnapshot>(&dir);
+        export::<DocumentSnapshot>(&dir);
+        export::<DocumentSummary>(&dir);
+        export::<SearchHit>(&dir);
+        export::<Position>(&dir);
+        export::<BlockChange>(&dir);
         let method_entries = methods::ALL
             .iter()
             .map(|value| format!("  {}: {:?},", ts_ident(value), value))
@@ -87,6 +62,18 @@ fn main() {
             );
             std::process::exit(1);
         }
+    }
+}
+
+/// 导出一个类型，连同它依赖的类型。失败就带着类型名退出。
+fn export<T: TS + 'static>(dir: &Path) {
+    if let Err(error) = T::export_all_to(dir) {
+        eprintln!(
+            "generate {} to {} failed: {error}",
+            T::name(),
+            dir.display()
+        );
+        std::process::exit(1);
     }
 }
 

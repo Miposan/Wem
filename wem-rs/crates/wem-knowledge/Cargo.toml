@@ -3,21 +3,29 @@ name = "wem-knowledge"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-# Loro CRDT 多端同步（当前未启用：SQLite 是唯一存储，多端同步待后续接入）。
-loro = ["dep:loro"]
-
 [dependencies]
 wem-protocol = { path = "../wem-protocol" }
 # 数据库连接、PRAGMA 与建库错误
 wem-db = { path = "../wem-db" }
 
 rusqlite = { version = "0.32", features = ["bundled"] }
-tokio = { version = "1", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 
-# CRDT 协同文档底座（feature = "loro" 时启用，当前未启用）
-loro = { version = "1.13", optional = true }
+# 文档包的资源 ID：内容 SHA-256 的前 128 位
+sha2 = "0.10"
+# 文档包的外壳是标准的 zip。只开 deflate，其余压缩后端用不上
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# 索引从行内 Markdown 里抽链接，和 TUI 用同一个解析器
+pulldown-cmark = "0.11"
+
+# 块 ID 的时间部分：从时间戳取出年月日时分秒。不开格式化和解析
+time = { version = "0.3", default-features = false, features = ["std"] }
+# 块 ID 的随机部分
+getrandom = "0.3"
+
+[dev-dependencies]
+# 测试里用临时目录验证存盘和改名
+tempfile = "3"

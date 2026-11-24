@@ -26,9 +26,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 
-# RPC 边界的 AppError：定义用它简写，并把 rusqlite 的错误翻译成响应
+# RPC 边界的 AppError：定义用它简写
 thiserror = "2"
-rusqlite = { version = "0.32", features = ["bundled"] }
 
 # 并发安全 HashMap（WS 连接注册表：每连接一个 writer 通道）
 dashmap = "6"
@@ -57,3 +56,5 @@ windows-sys = { version = "0.61", features = [
 # WS 集成验证 client
 tokio-tungstenite = "0.26"
 futures-util = "0.3"
+# 知识库接口的用例用临时目录当空间
+tempfile = "3"

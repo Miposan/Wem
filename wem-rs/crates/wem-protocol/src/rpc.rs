@@ -68,21 +68,19 @@ pub mod methods {
     pub const AGENT_PROVIDER_MODELS: &str = "agent.provider.models";
 
     // ─── 知识库（documents.* / blocks.*）─────────────────────────
+    // 一篇文档是一棵块树。打开它拿整棵树；改它用下面四个操作，做完把新的树交回来。
 
     pub const DOCUMENTS_LIST: &str = "documents.list";
     pub const DOCUMENTS_GET: &str = "documents.get";
     pub const DOCUMENTS_CREATE: &str = "documents.create";
-    pub const DOCUMENTS_DELETE: &str = "documents.delete";
     pub const DOCUMENTS_RENAME: &str = "documents.rename";
     pub const DOCUMENTS_MOVE: &str = "documents.move";
+    pub const DOCUMENTS_DELETE: &str = "documents.delete";
 
-    pub const BLOCKS_LIST: &str = "blocks.list";
-    pub const BLOCKS_GET: &str = "blocks.get";
-    pub const BLOCKS_CREATE: &str = "blocks.create";
+    pub const BLOCKS_INSERT: &str = "blocks.insert";
     pub const BLOCKS_UPDATE: &str = "blocks.update";
-    pub const BLOCKS_UPDATE_CONTENT: &str = "blocks.update_content";
-    pub const BLOCKS_DELETE: &str = "blocks.delete";
     pub const BLOCKS_MOVE: &str = "blocks.move";
+    pub const BLOCKS_DELETE: &str = "blocks.delete";
     pub const BLOCKS_SEARCH: &str = "blocks.search";
 
     // ─── 设置与语音（settings.* / audio.*）──────────────────────
@@ -147,16 +145,13 @@ pub mod methods {
         DOCUMENTS_LIST,
         DOCUMENTS_GET,
         DOCUMENTS_CREATE,
-        DOCUMENTS_DELETE,
         DOCUMENTS_RENAME,
         DOCUMENTS_MOVE,
-        BLOCKS_LIST,
-        BLOCKS_GET,
-        BLOCKS_CREATE,
+        DOCUMENTS_DELETE,
+        BLOCKS_INSERT,
         BLOCKS_UPDATE,
-        BLOCKS_UPDATE_CONTENT,
-        BLOCKS_DELETE,
         BLOCKS_MOVE,
+        BLOCKS_DELETE,
         BLOCKS_SEARCH,
         SETTINGS_GET,
         SETTINGS_SET,
@@ -179,25 +174,20 @@ pub mod notifications {
     pub const AGENT_ERROR: &str = "agent.error";
     /// Session 元数据推送（roster、队列、工具面代际）
     pub const SESSION_METADATA: &str = "session.metadata";
-    /// 知识库变更（文档 / 块）
-    pub const DOCUMENT_CREATED: &str = "document.created";
-    pub const DOCUMENT_UPDATED: &str = "document.updated";
+    /// 知识库变更。一篇文档变了（新建、改标题、换文件夹、改内容），或者被删了。
+    ///
+    /// 只带文档 ID，不带操作。树不大，收到通知的界面重新拉这一篇。在通知里带操作，
+    /// 协议里要再定义一套能序列化的操作，每个界面还要写一遍怎么应用它，两边迟早对不上。
+    pub const DOCUMENT_CHANGED: &str = "document.changed";
     pub const DOCUMENT_DELETED: &str = "document.deleted";
-    pub const BLOCK_CREATED: &str = "block.created";
-    pub const BLOCK_UPDATED: &str = "block.updated";
-    pub const BLOCK_DELETED: &str = "block.deleted";
 
     /// 全部通知名（一致性测试用）
     pub const ALL: &[&str] = &[
         AGENT_EVENT,
         AGENT_ERROR,
         SESSION_METADATA,
-        DOCUMENT_CREATED,
-        DOCUMENT_UPDATED,
+        DOCUMENT_CHANGED,
         DOCUMENT_DELETED,
-        BLOCK_CREATED,
-        BLOCK_UPDATED,
-        BLOCK_DELETED,
     ];
 }
 

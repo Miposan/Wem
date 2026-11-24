@@ -21,9 +21,9 @@ use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppError;
+use crate::knowledge::Knowledge;
 use wem_agent::agent::SessionManager;
 use wem_agent::agent::sessions::SnapshotError;
-use wem_knowledge::storage::SqliteStore;
 use wem_protocol::session::AgentStreamEvent;
 
 use super::{agent_rpc, audio_rpc, knowledge_rpc};
@@ -67,12 +67,12 @@ impl ConnectionSubscriptions {
     }
 }
 
-/// /ws 共享状态：agent runtime + knowledge 主存储（SQLite）+ 活跃连接注册表
+/// /ws 共享状态：agent runtime + 知识库 + 活跃连接注册表
 #[derive(Clone)]
 pub(crate) struct WsState {
     pub daemon: Arc<DaemonState>,
-    /// 知识库主存储（SQLite，权威数据源）
-    pub store: Arc<SqliteStore>,
+    /// 知识库：一个空间和盯着它的监听，文档从这里读写
+    pub knowledge: Arc<Knowledge>,
     pub connections: Arc<DashMap<usize, WsSink>>,
     pub next_conn_id: Arc<AtomicUsize>,
     /// 用户设置持久化（settings.get/set RPC；settings.json 在数据目录）
@@ -566,8 +566,11 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
         Some("settings") => crate::settings::handle(&req.method, &req.params, &state.settings),
         Some("audio") => audio_rpc::handle(&req.method, &req.params, &state.daemon).await,
         Some("agent") => agent_rpc::handle(&req.method, &req.params, state, sink).await,
-        Some("documents") => knowledge_rpc::handle_document(&req.method, &req.params, state).await,
-        Some("blocks") => knowledge_rpc::handle_block(&req.method, &req.params, state).await,
+        // 这两组里面没有要等的事，是同步的
+        Some("documents") => {
+            knowledge_rpc::handle_document(&req.method, &req.params, &state.knowledge)
+        }
+        Some("blocks") => knowledge_rpc::handle_block(&req.method, &req.params, &state.knowledge),
         _ => Err(AppError::MethodNotFound(format!(
             "未知 method: {}",
             req.method
@@ -642,6 +645,10 @@ fn app_error_to_response(id: Id, e: AppError) -> Response {
     let (code, msg) = match &e {
         AppError::BadRequest(m) => (wem_protocol::jsonrpc::INVALID_PARAMS, m.clone()),
         AppError::NotFound(m) => (wem_protocol::jsonrpc::NOT_FOUND, format!("未找到: {m}")),
+        AppError::VersionConflict(m) => (
+            wem_protocol::jsonrpc::VERSION_CONFLICT,
+            format!("{m} 在你读过之后被别人改过了，重读之后再改"),
+        ),
         AppError::MethodNotFound(m) => (wem_protocol::jsonrpc::METHOD_NOT_FOUND, m.clone()),
         AppError::Internal(m) => (wem_protocol::jsonrpc::INTERNAL_ERROR, m.clone()),
     };
