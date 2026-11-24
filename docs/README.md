@@ -125,7 +125,6 @@ flowchart TB
 |---|---|---|
 | [08-agent-tools/01-architecture.md](08-agent-tools/01-architecture.md) | 工具系统总览：来源与 operation、SourceView 查询、历史检索、ToolSpec、AgentToolSet、渐进披露、执行链和 TaskRegistry | 已实施 |
 | [08-agent-tools/02-code-editing.md](08-agent-tools/02-code-editing.md) | 代码编辑策略：改动怎么做才算稳 | 定稿 |
-| [08-agent-tools/03-sandbox.md](08-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
 | [08-agent-tools/04-tools-and-permissions.md](08-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 与正常用户输入的 UserPromptSubmit 未接通） |
 | [08-agent-tools/05-edit-trust.md](08-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
 | [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | 工具扩展与插件协议：语义端口、ToolRegistry、PluginHost、Shell 后端、MCP 与外部来源后续 | 已实施 |
@@ -141,14 +140,15 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [10-knowledge/01-block-model.md](10-knowledge/01-block-model.md) | 块模型：邻接树、容器块与叶子块、类型参数、容器规则、标题大纲、字段、位置键 | 设计稿 |
-| [10-knowledge/02-storage.md](10-knowledge/02-storage.md) | 存储：权威表与派生表、索引与外键、schema 版本与迁移、思源反面参照 | 设计稿 |
-| [10-knowledge/03-editing.md](10-knowledge/03-editing.md) | 编辑管道：四个原子操作、容器校验、事务执行、内核撤销、事务级广播 | 设计稿 |
-| [10-knowledge/04-refs-and-search.md](10-knowledge/04-refs-and-search.md) | 引用与搜索：引用语法与解析、反链与失效、FTS 现状与分词升级、属性查询 | 设计稿 |
-| [10-knowledge/05-assets-and-history.md](10-knowledge/05-assets-and-history.md) | 资源与历史：内容寻址、上传与清理、文档级快照与恢复 | 设计稿 |
-| [10-knowledge/06-markdown.md](10-knowledge/06-markdown.md) | Markdown 互操作：导出映射、导入规则、单一解析器、边界上丢什么 | 设计稿 |
-| [10-knowledge/07-ai-channel.md](10-knowledge/07-ai-channel.md) | AI 协同写作通道：共视共改、文档投影、锚点操作、子树替换、编辑器接入 | 设计稿 |
-| [10-knowledge/08-roadmap.md](10-knowledge/08-roadmap.md) | 路线图：四期范围与验收、与思源功能面对照、实施依赖顺序 | 设计稿 |
+| [10-knowledge/01-block-model.md](10-knowledge/01-block-model.md) | 块模型：邻接树、容器块与叶子块、类型参数、容器规则、标题大纲、字段、位置键 | 待按 08 重写 |
+| [10-knowledge/02-storage.md](10-knowledge/02-storage.md) | 存储：权威表与派生表、索引与外键、schema 版本与迁移、思源反面参照 | 待按 08 重写 |
+| [10-knowledge/03-editing.md](10-knowledge/03-editing.md) | 编辑管道：四个原子操作、容器校验、事务执行、内核撤销、事务级广播 | 待按 08 重写 |
+| [10-knowledge/04-refs-and-search.md](10-knowledge/04-refs-and-search.md) | 引用与搜索：引用语法与解析、反链与失效、FTS 现状与分词升级、属性查询 | 待按 08 重写 |
+| [10-knowledge/05-assets-and-history.md](10-knowledge/05-assets-and-history.md) | 资源与历史：内容寻址、上传与清理、文档级快照与恢复 | 待按 08 重写 |
+| [10-knowledge/06-markdown.md](10-knowledge/06-markdown.md) | Markdown 互操作：导出映射、导入规则、单一解析器、边界上丢什么 | 待按 08 重写 |
+| [10-knowledge/07-ai-channel.md](10-knowledge/07-ai-channel.md) | AI 协同写作通道：共视共改、文档投影、锚点操作、子树替换、编辑器接入 | 待按 08 重写 |
+| [10-knowledge/08-roadmap.md](10-knowledge/08-roadmap.md) | 知识库路线图：换掉的原因、做完之后的功能、各部分的分工、落地顺序、已定的决定 | 实施蓝图 |
+| [10-knowledge/09-document-package.md](10-knowledge/09-document-package.md) | 文档包：一篇文档一个 zip，清单、JSON 块树正文、行内格式、资源、规范形式、读写路径 | 已实施 |
 
 ### 11 daemon
 

@@ -59,10 +59,11 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 | `-32602` | 参数错——字段缺失、类型不对、取值非法         |
 | `-32603` | 服务端内部错误                                 |
 | `-32001` | 引用的东西不存在（会话 id、文档 id、块 id 等） |
+| `-32002` | 要改的东西在调用方读过之后被别人改过。重读之后再改              |
 
 ### 两条容易搞错的规矩
 
-**一、实时数据必须显式订阅。** 客户端先订阅 Session 元数据，再分别订阅需要的 Agent 流；daemon 不会把其他会话或其他 Agent 的事件广播给这条连接。请求应答以及 `document.*` / `block.*` 广播仍按各自通道送达。
+**一、实时数据必须显式订阅。** 客户端先订阅 Session 元数据，再分别订阅需要的 Agent 流；daemon 不会把其他会话或其他 Agent 的事件广播给这条连接。请求应答以及 `document.*` 通知仍按各自通道送达。
 
 **二、发出消息不等于拿到结果。** 下面的 `session.send` 只回一句「收到了」，真正的回复内容通过 `agent.event` 通知推回来。这是异步的：一次回复可能持续几秒到几分钟，中间会夹杂工具调用、审批请求等等。
 
@@ -618,120 +619,133 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 ## 知识库 — `documents.*` / `blocks.*`
 
-这一组管知识库的内容。知识库是「文档 → 块」两层：文档是容器，块是它里面的段落 / 标题 / 代码块等等。文档的编辑、以及 `blocks.search`，都在这里。
+这一组管知识库的文档。一篇文档是一棵块树：段落、标题、列表、代码块都是树上的块，列表项挂在列表下面。打开一篇文档，一次拿回整棵树。改它有四个操作，每个操作做完，把新的树和新的版本号一起交回来，客户端不用自己算改动落在了哪里。
+
+文档靠文件夹分层。文件夹是相对空间根的路径，用斜杠分隔，根上的文档在空串里。客户端不需要知道文件名。文件名由标题决定，改标题时 daemon 自己改文件名。
+
+### 改动可以带版本号
+
+会改动文档的请求都可以带 `version`，是调用方上一次拿到的版本号。带了它，而文档在此之后被别人改过，请求被拒绝，回 `-32002`。客户端收到它就重新打开这篇文档，再决定要不要重做。
+
+人的操作不带它，按锚点生效：锚点还在就做成，锚点没了回 `-32602`。AI 的操作应该带它。
+
+### 树和它的类型
+
+块树、位置、改动这几种形状从协议类型生成到前端的 `generated/` 目录，字段以那里为准。下面用到三个：
+
+- `DocTree`：一篇文档。`id`、`type`（恒为 `doc`）、`title`、`props`、`children`。
+- `BlockNode`：一个块。`id`、`type`、`content`、`ref`、`props`、`children`。`type` 的取值是 snake_case，和块模型里的类型名一致。
+- `Position`：把一个块放到哪里。`parent` 是要挂进去的父块，不给就是文档根。`after` 和 `before` 是同一层里的锚点，都不给就排到最后。
+
+每次打开或改完拿回的是 `DocumentSnapshot`：`{ "document": DocTree, "version": "…" }`。
 
 ### `documents.list` — 列全部文档
 
-**请求参数**：`{}` · **返回体**：`{ "documents": [ /* Document[] */ ] }`
+**请求参数**：`{}`
 
-### `documents.get` — 读一个文档
+**返回体**
 
-**请求参数**：`{ "id": "doc-1" }` · **返回体**：`{ "document": { /* Document */ } }`（不存在返回 `null`）
+```json
+{ "documents": [ { "doc_id": "…", "title": "工具系统笔记", "folder": "资料/读书" } ] }
+```
+
+按路径排。
+
+### `documents.get` — 打开一篇文档
+
+**请求参数**：`{ "doc_id": "…" }` · **返回体**：`DocumentSnapshot`
 
 ### `documents.create` — 新建文档
 
-**请求参数**
+**请求参数**：`{ "title": "标题", "folder": "资料" }`（`folder` 可选，不给就是根）
 
-```json
-{ "doc_id": "doc-1", "title": "标题", "parent": null, "icon": "📄" }
-// doc_id 由前端生成稳定 uuid；parent（父文档 id）和 icon 可选
-```
+**返回体**：新建文档的 `DocumentSnapshot`。文档的 ID 由 daemon 生成，形如 `20261123120000-k3v9q2m`。
 
-**返回体**：新建的 `Document` 实体。
+**错误**：`-32602` 文件夹不能用，比如往上报、绝对路径、空间保留的三个目录。
 
-### `documents.rename` — 重命名
+### `documents.rename` — 改标题
 
-**请求参数**：`{ "id": "doc-1", "title": "新标题" }` · **返回体**：`{ "ok": true }`
+**请求参数**：`{ "doc_id": "…", "title": "新标题" }` · **返回体**：`DocumentSnapshot`
 
-### `documents.move` — 移动（改父文档）
+文件名跟着标题走。文档的 ID 不变，指向它的引用不断。
 
-**请求参数**：`{ "id": "doc-1", "parent": "doc-root" }`（parent 可选，null = 移到顶层） · **返回体**：`{ "ok": true }`
+### `documents.move` — 换文件夹
+
+**请求参数**：`{ "doc_id": "…", "folder": "资料/读书" }` · **返回体**：`DocumentSnapshot`
 
 ### `documents.delete` — 删除文档
 
-**请求参数**：`{ "id": "doc-1" }` · **返回体**：`{ "ok": true }`
+**请求参数**：`{ "doc_id": "…" }` · **返回体**：`{ "ok": true }`
 
-### `blocks.list` — 列某文档的全部块
+删掉的文件不进回收站。历史和撤销做好之前，删了就是删了。
 
-**请求参数**：`{ "doc_id": "doc-1" }` · **返回体**：`{ "blocks": [ /* Block[] */ ] }`
+### `blocks.insert` — 插入一个块
 
-### `blocks.get` — 读一个块
-
-**请求参数**：`{ "doc_id": "doc-1", "block_id": "b1" }` · **返回体**：`{ "block": { /* Block */ } }`（不存在返回 `null`）
-
-### `blocks.create` — 新建块
+连同它的子树一起插进去。
 
 **请求参数**
 
 ```json
 {
-  "doc_id": "doc-1",
-  "block_id": "b1",              // 必填：块 id（前端生成）
-  "block_type": "paragraph",     // string，可选，缺省 paragraph
-  "content": "正文",              // string，可选
-  "properties": {},              // 类型相关属性（标题层级 heading.level、代码语言 code_block.language…），可选
-  "indent": 0,                   // u32，可选：列表缩进级别
-  "after": "b0",                 // string，可选：插到这个兄弟块之后（优先于 before）
-  "before": null                 // string，可选：插到这个兄弟块之前
+  "doc_id": "…",
+  "block": { "id": "…", "type": "paragraph", "content": "正文" },
+  "at": { "parent": null, "after": "b0", "before": null }
 }
-// after / before 都不传 = 追加到文档末尾
+// at 可选，不给就是文档根的末尾
 ```
 
-**返回体**：新建的 `Block` 实体。
-**错误**：`-32602` 未知的 `block_type`。
+**返回体**：`DocumentSnapshot`
+**错误**：`-32602` 锚点不是那个父块的孩子、块的类型不认识、ID 和文档里已有的块重复、这种类型的块不能装子块。
 
-### `blocks.update` — 组合更新块
+### `blocks.update` — 改一个块
 
-一次原子提交，可以同时改类型、正文、属性（做类型转换时用）。
+类型、正文、引用、属性可以一起改。没给的不动。
 
 **请求参数**
 
 ```json
 {
-  "doc_id": "doc-1", "block_id": "b1",
-  "block_type": "heading",          // 三者都可选，按「给了就改」应用
-  "content": "…",
-  "properties": { "level": 2 }
+  "doc_id": "…", "block_id": "b1",
+  "change": {
+    "block_type": "heading",
+    "content": "标题",
+    "set_props": { "level": 2 },
+    "remove_props": ["language"]
+  }
 }
 ```
 
-**返回体**：`{ "ok": true }`
+`content` 和 `reference` 有三种情况：键不出现是不动，给字符串是设成它，给 `null` 是清掉。
 
-### `blocks.update_content` — 只改正文
+**返回体**：`DocumentSnapshot`
 
-输入、拖动时最常用的那条路径（只动 content，最快）。
+### `blocks.move` — 移动一个块
 
-**请求参数**：`{ "doc_id": "doc-1", "block_id": "b1", "content": "新正文" }` · **返回体**：`{ "ok": true }`
+连同子树一起挪。
 
-### `blocks.move` — 移动块 / 调缩进
+**请求参数**：`{ "doc_id": "…", "block_id": "b1", "to": { "parent": "l1", "after": "i0" } }`
 
-重排块在文档里的线性位置；列表的嵌套是靠 `indent` 表达的（不是树）。
+**返回体**：`DocumentSnapshot`
+**错误**：`-32602` 把块放到了自己或自己的子块下面。
 
-**请求参数**
+### `blocks.delete` — 删除一个块
 
-```json
-{ "doc_id": "doc-1", "block_id": "b1", "after": "b0", "before": null, "indent": 1 }
-// after 或 before 至少给一个（决定移到哪）；indent 可选（重排的同时调缩进）
-```
-
-**返回体**：`{ "ok": true }`
-**错误**：`-32602` after 和 before 都没给。
-
-### `blocks.delete` — 删块
-
-**请求参数**：`{ "doc_id": "doc-1", "block_id": "b1" }` · **返回体**：`{ "ok": true }`
+**请求参数**：`{ "doc_id": "…", "block_id": "b1" }` · **返回体**：`DocumentSnapshot`
 
 ### `blocks.search` — 全文搜索
 
 **请求参数**
 
 ```json
-{ "query": "关键词", "doc_id": "doc-1", "limit": 50 }
-// doc_id 可选：限定在某文档内搜；省略 = 跨整个知识库
-// limit 可选，缺省 50
+{ "query": "关键词", "doc_id": "…", "limit": 50 }
+// doc_id 可选：只搜这一篇；limit 可选，缺省 50，最多 200
 ```
 
-**返回体**：`{ "blocks": [ /* 命中的 Block[] */ ] }`
+**返回体**
+
+```json
+{ "hits": [ { "doc_id": "…", "block_id": "b1", "body": "命中的那一段正文" } ] }
+```
 
 ---
 
@@ -824,10 +838,8 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 | `agent.event`                             | `{ "session_id":"s1", "agent_id":"helper", "epoch":"…", "seq":43, "event": {…} }` | 已订阅 Agent 的过程流：正文流、工具进度、状态、审批/提问请求。序号不连续时重取快照 |
 | `agent.error`                             | `{ "session_id":"s1", "error":"…" }`                       | 会话级错误（比如 chat 启动失败）。**必须消费**，否则客户端会一直等下去              |
 | `session.metadata`                        | `{ "session_id":"s1", "roster": {…}, "queued_inputs": [], "tools_generation": 1 }` | Session 元数据；收到就整体替换本地快照                                              |
-| `document.created`                        | `{ "document": {…} }`                                      | 文档新增                                                                                  |
-| `document.updated` / `document.deleted` | `{ "doc_id":"doc-1" }`                                      | 文档改了 / 删了                                                                           |
-| `block.created`                           | `{ "block": {…} }`                                         | 块新增                                                                                    |
-| `block.updated` / `block.deleted`       | `{ "doc_id":"doc-1", "block_id":"b1" }`                     | 块改了 / 删了                                                                             |
+| `document.changed`                        | `{ "doc_id":"doc-1" }`                                      | 一篇文档变了：新建、改标题、换文件夹、改内容。列表刷新，开着它的界面重新拉这一篇         |
+| `document.deleted`                        | `{ "doc_id":"doc-1" }`                                      | 一篇文档被删了                                                                            |
 
 ### `agent.event` 里的 `event`
 
