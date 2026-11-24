@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use wem_protocol::stats::{StatsSnapshot, ToolStat};
+pub use wem_protocol::agent::stats::{StatsSnapshot, ToolStat};
 
 /// 全局 agent 统计（跨 session 累计）
 pub struct AgentStats {

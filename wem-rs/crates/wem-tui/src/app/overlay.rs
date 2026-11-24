@@ -1,6 +1,6 @@
 //! 居中浮层状态。浮层只描述当前打开的内容，不承载独立页面的数据。
 
-use wem_protocol::session::RewindPoint;
+use wem_protocol::agent::rewind::RewindPoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayKind {

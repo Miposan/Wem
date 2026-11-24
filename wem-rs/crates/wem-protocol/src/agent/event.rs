@@ -31,8 +31,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::permission::{DecisionReason, RuleUpdate};
-use crate::session::{DeliveryMode, InboundSource, RunOutcome};
+use crate::agent::permission::{DecisionReason, RuleUpdate};
+use crate::agent::run::{DeliveryMode, InboundSource, RunOutcome};
 
 /// 一个 Agent 当前 Run 的执行状态。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -85,6 +85,17 @@ impl std::fmt::Display for Phase {
             Phase::Failed => "failed",
         })
     }
+}
+
+/// 显式 Agent 订阅事件。seq 只在同一 epoch 内单调。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AgentStreamEvent {
+    pub session_id: String,
+    pub agent_id: String,
+    pub epoch: String,
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub event: AgentEvent,
 }
 
 #[cfg(test)]
@@ -259,9 +270,9 @@ pub enum AgentEvent {
         context_used: u32,
         context_max: u32,
         #[serde(default)]
-        compact: crate::context::CompactStatus,
+        compact: crate::agent::context::CompactStatus,
         #[serde(default)]
-        by_kind: Vec<(crate::message::MessageKind, u32)>,
+        by_kind: Vec<(crate::agent::message::MessageKind, u32)>,
     },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice {

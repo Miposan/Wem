@@ -5,10 +5,10 @@
 
 use rusqlite::{Connection, params};
 
-use wem_protocol::message::{ContentBlock, Message, MessageKind};
-use wem_protocol::session::{
-    AgentHistoryEntry, AgentHistoryPage, RewindPoint, RewindPointKind, SessionSummary,
-};
+use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
+use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
+use wem_protocol::agent::session::SessionSummary;
+use wem_protocol::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
 
 use crate::agent::sessions::history::{HistoryAction, HistoryActionRow, HistoryWrite};
 use crate::agent::sessions::input_commands::InputCommand;
@@ -991,8 +991,8 @@ pub fn delete_session_facts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::message::MessageSender;
-    use wem_protocol::session::AgentConfig;
+    use wem_protocol::agent::config::AgentConfig;
+    use wem_protocol::agent::message::MessageSender;
 
     fn empty_notice() -> Message {
         Message::from_parts(
@@ -1190,7 +1190,7 @@ mod tests {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::session::AgentHistoryEntry::Message { message, .. } => {
+                wem_protocol::agent::snapshot::AgentHistoryEntry::Message { message, .. } => {
                     message.text_content()
                 }
                 _ => None,
@@ -1204,7 +1204,7 @@ mod tests {
         assert!(
             page.entries.iter().any(|entry| matches!(
                 entry,
-                wem_protocol::session::AgentHistoryEntry::CompactBoundary { .. }
+                wem_protocol::agent::snapshot::AgentHistoryEntry::CompactBoundary { .. }
             )),
             "压缩处要留一个边界标记"
         );
@@ -1234,8 +1234,8 @@ mod tests {
                 "s1",
                 Some("s1"),
                 &HistoryWrite::RunEnded {
-                    run: wem_protocol::session::RunEnded {
-                        outcome: wem_protocol::session::RunOutcome::Completed,
+                    run: wem_protocol::agent::run::RunEnded {
+                        outcome: wem_protocol::agent::run::RunOutcome::Completed,
                         error: None,
                         at: "t".into(),
                     },
@@ -1250,7 +1250,7 @@ mod tests {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::session::AgentHistoryEntry::Message { message, .. } => {
+                wem_protocol::agent::snapshot::AgentHistoryEntry::Message { message, .. } => {
                     message.text_content().map(str::to_string)
                 }
                 _ => None,
@@ -1369,7 +1369,7 @@ mod tests {
         let conn = crate::repo::init::lock_db(&db);
         let queued = |id: &str, text: &str| InputCommand::Enqueue {
             id: id.into(),
-            delivery: wem_protocol::session::DeliveryMode::FollowUp,
+            delivery: wem_protocol::agent::run::DeliveryMode::FollowUp,
             message: Message::user(text),
         };
         write_input(&conn, "s1", &queued("q1", "hello"), "t").unwrap();
@@ -1411,7 +1411,7 @@ mod tests {
                 "s1",
                 &InputCommand::Enqueue {
                     id: id.into(),
-                    delivery: wem_protocol::session::DeliveryMode::FollowUp,
+                    delivery: wem_protocol::agent::run::DeliveryMode::FollowUp,
                     message: Message::user(text),
                 },
                 "t",

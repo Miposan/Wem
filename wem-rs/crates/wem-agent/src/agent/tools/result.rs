@@ -1,7 +1,7 @@
 //! Result — 工具的结果与落点（ToolResult + Outcome + 摘要/落盘 helper）
 
 use serde::{Deserialize, Serialize};
-use wem_protocol::message::ToolArtifactRef;
+use wem_protocol::agent::message::ToolArtifactRef;
 
 /// 工具结果的两种落点（02 阶段五）。
 ///
@@ -128,9 +128,9 @@ impl ToolResult {
     }
 }
 
-impl From<wem_protocol::session::PluginResult> for ToolResult {
-    fn from(result: wem_protocol::session::PluginResult) -> Self {
-        use wem_protocol::session::PluginResultOutcome;
+impl From<wem_protocol::plugin::PluginResult> for ToolResult {
+    fn from(result: wem_protocol::plugin::PluginResult) -> Self {
+        use wem_protocol::plugin::PluginResultOutcome;
         let outcome = match result.outcome {
             PluginResultOutcome::Ok => Outcome::Done { bad: false },
             PluginResultOutcome::Error => Outcome::Fault,
@@ -221,7 +221,7 @@ fn truncate_preview(content: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::ToolResult;
-    use wem_protocol::message::ToolArtifactRef;
+    use wem_protocol::agent::message::ToolArtifactRef;
 
     #[tokio::test]
     async fn spill_returns_a_structured_artifact_reference() {

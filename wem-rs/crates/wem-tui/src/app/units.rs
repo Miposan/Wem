@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
-use wem_protocol::session::{SessionRoster, TaskOutputResult};
+use wem_protocol::agent::session::SessionRoster;
+use wem_protocol::agent::snapshot::TaskOutputResult;
 
 use super::{ChatView, ScrollState};
 
@@ -225,7 +226,7 @@ impl UnitsState {
     /// 当前观察的子 agent 行（roster 快照里的它）：header 的 model 芯片与
     /// 模型选择浮层的「当前项」标记都读它。主视图 / 任务视图 / 尚未拿到
     /// 名册时是 None
-    pub fn observed_sub_entry(&self) -> Option<&wem_protocol::session::RosterEntry> {
+    pub fn observed_sub_entry(&self) -> Option<&wem_protocol::agent::session::RosterEntry> {
         let ObserveTarget::Sub(id) = &self.observe else {
             return None;
         };
@@ -247,7 +248,7 @@ impl UnitsState {
 
     /// 当前观察的单元是否运行中（观察视图的活动指示与任务 tail 续读用）
     pub fn observed_running(&self) -> bool {
-        let hit = |list: &[wem_protocol::session::RosterEntry], id: &str| {
+        let hit = |list: &[wem_protocol::agent::session::RosterEntry], id: &str| {
             list.iter()
                 .any(|e| e.id == id && EntityStatus::parse(&e.status).is_running())
         };
@@ -435,7 +436,7 @@ impl App {
     pub(crate) fn apply_agent_archive(
         &mut self,
         agent_id: String,
-        result: Result<wem_protocol::session::AgentHistoryPage, String>,
+        result: Result<wem_protocol::agent::snapshot::AgentHistoryPage, String>,
     ) {
         let page = match result {
             Ok(page) => page,
@@ -455,9 +456,9 @@ impl App {
                 .entries
                 .into_iter()
                 .filter_map(|entry| match entry {
-                    wem_protocol::session::AgentHistoryEntry::Message { message, .. } => {
-                        Some(message)
-                    }
+                    wem_protocol::agent::snapshot::AgentHistoryEntry::Message {
+                        message, ..
+                    } => Some(message),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -777,11 +778,11 @@ mod tests {
         assert_eq!(view.chat.entries.len(), 1, "空视图由存档填充");
     }
 
-    fn archive_page(text: &str) -> wem_protocol::session::AgentHistoryPage {
-        wem_protocol::session::AgentHistoryPage {
-            entries: vec![wem_protocol::session::AgentHistoryEntry::Message {
+    fn archive_page(text: &str) -> wem_protocol::agent::snapshot::AgentHistoryPage {
+        wem_protocol::agent::snapshot::AgentHistoryPage {
+            entries: vec![wem_protocol::agent::snapshot::AgentHistoryEntry::Message {
                 seq: 1,
-                message: wem_protocol::message::Message::user(text),
+                message: wem_protocol::agent::message::Message::user(text),
             }],
             next_cursor: None,
         }

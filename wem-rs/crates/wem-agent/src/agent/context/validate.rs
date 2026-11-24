@@ -8,7 +8,7 @@
 //! tool_use↔tool_result 配对，并删除修复后变空的消息。模型请求和
 //! fork 上下文转交分别复用这两个清洗阶段。
 
-use wem_protocol::message::{ContentBlock, Message, MessageKind};
+use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
 /// Tool result 截断阈值（**字节**）：随上下文预算分档（预算大小的派生函数，
 /// 不暴露配置）。注意单位是字节——早先这里与调用侧的口径都含糊，实际
@@ -273,8 +273,8 @@ mod tests {
 
     fn tool_use_msg(ids: &[&str]) -> Message {
         Message::from_parts(
-            wem_protocol::message::MessageSender::new(
-                wem_protocol::message::MessageSender::ASSISTANT,
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::ASSISTANT,
             ),
             MessageKind::Assistant,
             ids.iter()
@@ -289,7 +289,9 @@ mod tests {
 
     fn tool_result_msg(ids: &[&str]) -> Message {
         Message::from_parts(
-            wem_protocol::message::MessageSender::new(wem_protocol::message::MessageSender::TOOL),
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::TOOL,
+            ),
             MessageKind::ToolResult,
             ids.iter()
                 .map(|id| ContentBlock::ToolResult {
@@ -377,7 +379,9 @@ mod tests {
     fn constrain_caps_long_text_and_marks() {
         // 超阈值截断并标注，Image 子块不动；只动 ToolResult 来源（按身份截断）
         let long_result = Message::from_parts(
-            wem_protocol::message::MessageSender::new(wem_protocol::message::MessageSender::TOOL),
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::TOOL,
+            ),
             MessageKind::ToolResult,
             vec![ContentBlock::ToolResult {
                 tool_use_id: "t1".into(),
@@ -418,7 +422,9 @@ mod tests {
     #[test]
     fn constrain_fairly_shares_budget_across_parallel_results() {
         let result = Message::from_parts(
-            wem_protocol::message::MessageSender::new(wem_protocol::message::MessageSender::TOOL),
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::TOOL,
+            ),
             MessageKind::ToolResult,
             vec![
                 tool_result_block("t1", "a".repeat(10_000)),

@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::message::{Message, MessageKind};
+use crate::agent::message::{Message, MessageKind};
 
 /// 主 Agent 与子 Agent 可使用的上下文额度。
 ///
@@ -183,4 +183,12 @@ pub enum CompactStatus {
     Running,
     /// 摘要完成，等待下一个 step 边界应用
     Pending,
+}
+
+/// 前端传递的用户当前状态，注入到 system prompt
+#[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
+pub struct UserContext {
+    /// IDE 集成上下文（客户端采集的原始终端/编辑器状态文本，进环境层）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ide_context: Option<String>,
 }

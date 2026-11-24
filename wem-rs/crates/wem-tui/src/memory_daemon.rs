@@ -10,13 +10,15 @@ use tokio::sync::broadcast;
 
 use super::daemon_api::{DaemonApi, StartChatRequest};
 use wem_agent::agent::SessionManager;
-use wem_protocol::event::AgentEvent;
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{
-    AgentHistoryPage, CreateSessionRequest, RewindPoint, SessionRoster, SessionSnapshot,
-    SessionSummary, TaskOutputResult,
+use wem_protocol::agent::event::AgentEvent;
+use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::agent::rewind::RewindPoint;
+use wem_protocol::agent::session::{
+    CreateSessionRequest, SessionRoster, SessionSnapshot, SessionSummary,
 };
-use wem_protocol::stats::StatsSnapshot;
+use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+
+use wem_protocol::agent::stats::StatsSnapshot;
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存库）
 pub struct MemoryDaemon {
@@ -75,7 +77,7 @@ impl DaemonApi for MemoryDaemon {
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::event::QuestionReply,
+        reply: wem_protocol::agent::event::QuestionReply,
     ) -> Result<(), String> {
         self.runtime
             .resolve_question(session_id, reply)
@@ -191,7 +193,7 @@ impl DaemonApi for MemoryDaemon {
         &self,
         session_id: &str,
         agent_id: &str,
-    ) -> Result<wem_protocol::context::ContextSnapshot, String> {
+    ) -> Result<wem_protocol::agent::context::ContextSnapshot, String> {
         self.runtime
             .get_session(session_id)
             .ok_or_else(|| format!("session {session_id} 不存在"))?
@@ -202,7 +204,7 @@ impl DaemonApi for MemoryDaemon {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::session::UserContext,
+        context: &wem_protocol::agent::context::UserContext,
     ) -> Result<(), String> {
         self.runtime
             .update_user_context(session_id, context.clone())
@@ -249,7 +251,7 @@ impl DaemonApi for MemoryDaemon {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::permission::PermissionSnapshot, String> {
+    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String> {
         self.runtime.list_permissions(session_id).await
     }
 

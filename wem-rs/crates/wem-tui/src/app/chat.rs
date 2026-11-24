@@ -11,7 +11,7 @@ use ratatui::text::Line;
 use crate::ui::markdown::ParsedMarkdown;
 
 use super::StreamPacer;
-use wem_protocol::event::AgentEvent;
+use wem_protocol::agent::event::AgentEvent;
 
 use super::scroll::ScrollState;
 use super::tool_display::{is_edit_tool, key_arg};

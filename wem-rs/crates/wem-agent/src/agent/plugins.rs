@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use wem_protocol::session::{
+use wem_protocol::plugin::{
     PluginEvent, PluginId, PluginInvokeOutcome, PluginManifest, PluginState,
 };
 

@@ -29,10 +29,10 @@ use crate::agent::sessions::input_commands::InputCommand;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::HistoryQuerySource;
 use crate::agent::tools::ToolRegistry;
-use wem_protocol::context::{ContextLimits, ContextPolicy};
-use wem_protocol::event::{AgentEvent, AgentRunState};
-use wem_protocol::message::Message;
-use wem_protocol::session::{AgentConfig, AgentKind};
+use wem_protocol::agent::config::{AgentConfig, AgentKind};
+use wem_protocol::agent::context::{ContextLimits, ContextPolicy};
+use wem_protocol::agent::event::{AgentEvent, AgentRunState};
+use wem_protocol::agent::message::Message;
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
 
@@ -43,16 +43,16 @@ pub struct PendingApproval {
     pub tool_name: String,
     pub args: serde_json::Value,
     pub message: String,
-    pub reason: wem_protocol::permission::DecisionReason,
-    pub suggestions: Vec<wem_protocol::permission::RuleUpdate>,
-    pub tx: tokio::sync::oneshot::Sender<wem_protocol::permission::ApprovalDecision>,
+    pub reason: wem_protocol::agent::permission::DecisionReason,
+    pub suggestions: Vec<wem_protocol::agent::permission::RuleUpdate>,
+    pub tx: tokio::sync::oneshot::Sender<wem_protocol::agent::permission::ApprovalDecision>,
 }
 
 /// 等待用户回答的提问（ask_user；与审批并列的交互槽，同一时刻至多一个挂起）
 pub struct PendingQuestion {
     /// 回执 = 每问的答案（按 id 映射；选中索引 + 「其它」自由文本）+ 结束原因
-    pub tx: tokio::sync::oneshot::Sender<wem_protocol::event::QuestionReply>,
-    pub questions: Vec<wem_protocol::event::UserQuestion>,
+    pub tx: tokio::sync::oneshot::Sender<wem_protocol::agent::event::QuestionReply>,
+    pub questions: Vec<wem_protocol::agent::event::UserQuestion>,
     pub auto_resolution_ms: Option<u64>,
 }
 
@@ -73,21 +73,21 @@ pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
     pub id: String,
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: wem_protocol::message::Message,
+    pub message: wem_protocol::agent::message::Message,
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
     /// 来源：排序权重与界面渲染都看它
-    pub source: wem_protocol::session::InboundSource,
+    pub source: wem_protocol::agent::run::InboundSource,
 }
 
 /// 一次投递请求：要投的消息 + 它的投递参数
 pub struct Delivery {
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: wem_protocol::message::Message,
+    pub message: wem_protocol::agent::message::Message,
     /// 来源：谁发的（排序与渲染依据）
-    pub source: wem_protocol::session::InboundSource,
+    pub source: wem_protocol::agent::run::InboundSource,
     /// 投递档位：并入当前轮 / 等本轮结束
-    pub mode: wem_protocol::session::DeliveryMode,
+    pub mode: wem_protocol::agent::run::DeliveryMode,
     /// 用户请求的幂等键（仅用户消息带；起轮时记账用）
     pub request_id: Option<String>,
     /// 起轮后的完成回调（子 agent 回待机用；主 agent 无）
@@ -124,11 +124,11 @@ pub enum DeliveryTiming {
     NextTurn,
 }
 
-impl From<wem_protocol::session::DeliveryMode> for DeliveryTiming {
-    fn from(mode: wem_protocol::session::DeliveryMode) -> Self {
+impl From<wem_protocol::agent::run::DeliveryMode> for DeliveryTiming {
+    fn from(mode: wem_protocol::agent::run::DeliveryMode) -> Self {
         match mode {
-            wem_protocol::session::DeliveryMode::Steer => Self::NextStep,
-            wem_protocol::session::DeliveryMode::FollowUp => Self::NextTurn,
+            wem_protocol::agent::run::DeliveryMode::Steer => Self::NextStep,
+            wem_protocol::agent::run::DeliveryMode::FollowUp => Self::NextTurn,
         }
     }
 }
@@ -651,8 +651,8 @@ impl AgentRuntime {
         &mut self,
         timing: DeliveryTiming,
         id: String,
-        message: wem_protocol::message::Message,
-        source: wem_protocol::session::InboundSource,
+        message: wem_protocol::agent::message::Message,
+        source: wem_protocol::agent::run::InboundSource,
     ) -> usize {
         // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
         // 甩到后面，也不必等它们先清空——同一边界内只是先后顺序
@@ -785,7 +785,7 @@ mod tests {
             timing,
             id.to_string(),
             Message::user(id),
-            wem_protocol::session::InboundSource::User,
+            wem_protocol::agent::run::InboundSource::User,
         );
     }
 
@@ -850,7 +850,7 @@ mod tests {
     ///（它们是模型正在等的答案），同类之间保持先来先到
     #[test]
     fn enqueue_orders_by_source_priority() {
-        use wem_protocol::session::InboundSource;
+        use wem_protocol::agent::run::InboundSource;
         fn put(rt: &mut AgentRuntime, id: &str, source: InboundSource) {
             rt.enqueue(
                 DeliveryTiming::NextStep,
@@ -877,7 +877,7 @@ mod tests {
     /// 忙态由测试直接置上——真起一轮要 provider 与工具执行，这里只验判定本身
     #[tokio::test]
     async fn deliver_dedups_the_same_request_id_in_the_enqueue_critical_section() {
-        use wem_protocol::session::{DeliveryMode, InboundSource};
+        use wem_protocol::agent::run::{DeliveryMode, InboundSource};
 
         let delivery = |text: &str, request_id: Option<&str>| Delivery {
             message: Message::user(text),

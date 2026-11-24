@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::hooks::HookConfig;
-use crate::provider::ProviderInfo;
+use crate::agent::hooks::HookConfig;
+use crate::agent::provider::ProviderInfo;
 
 /// 连接端口的协议常量（两端默认一致）。改端口需要 daemon 和客户端同时改：
 /// daemon 侧在 `wem daemon --port` 参数，客户端侧在 WEM_PORT 环境变量
@@ -35,7 +35,7 @@ pub struct Config {
     pub database: DatabaseConfig,
     pub agent: AgentSettings,
     /// 语音识别（ASR）provider 配置（audio 段；缺省无语音能力）
-    pub audio: crate::audio::AudioConfig,
+    pub audio: crate::agent::audio::AudioConfig,
 }
 
 /// 服务端监听配置
@@ -137,10 +137,10 @@ pub struct AgentSettings {
     pub providers: Vec<ProviderInfo>,
     /// 主/子 Agent 的上下文额度；未设置时跟随模型窗口。
     #[serde(default)]
-    pub context_limits: crate::context::ContextLimits,
+    pub context_limits: crate::agent::context::ContextLimits,
     /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
     #[serde(default)]
-    pub context_policy: crate::context::ContextPolicy,
+    pub context_policy: crate::agent::context::ContextPolicy,
     /// web_search 配置（None = 不注册）
     #[serde(default)]
     pub web_search: Option<WebSearchConfig>,
@@ -186,8 +186,8 @@ impl Default for AgentSettings {
             mcp_servers: Vec::new(),
             hooks: Vec::new(),
             providers: Vec::new(),
-            context_limits: crate::context::ContextLimits::default(),
-            context_policy: crate::context::ContextPolicy::default(),
+            context_limits: crate::agent::context::ContextLimits::default(),
+            context_policy: crate::agent::context::ContextPolicy::default(),
             web_search: None,
         }
     }

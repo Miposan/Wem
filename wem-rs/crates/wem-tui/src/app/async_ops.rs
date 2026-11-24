@@ -13,13 +13,13 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Duration;
 
-use wem_protocol::event::{QuestionReply, QuestionResolution};
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{
-    AgentHistoryPage, CreateSessionRequest, RewindPoint, SessionSnapshot, SessionSummary,
-    TaskOutputResult,
-};
-use wem_protocol::stats::StatsSnapshot;
+use wem_protocol::agent::event::{QuestionReply, QuestionResolution};
+use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::agent::rewind::RewindPoint;
+use wem_protocol::agent::session::{CreateSessionRequest, SessionSnapshot, SessionSummary};
+use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+
+use wem_protocol::agent::stats::StatsSnapshot;
 
 use crate::app::{App, AppPhase, ChatEntry, ObserveTarget, session_ops};
 use crate::daemon_api::DaemonApi;
@@ -407,7 +407,7 @@ pub(crate) enum CommandOutcome {
     RewindPointsLoaded(Result<Vec<RewindPoint>, String>),
     RewindApplied(Result<(), String>),
     StatsLoaded(Result<StatsSnapshot, String>),
-    PermissionsLoaded(Result<wem_protocol::permission::PermissionSnapshot, String>),
+    PermissionsLoaded(Result<wem_protocol::agent::permission::PermissionSnapshot, String>),
     CompactionFinished(Result<(), String>),
     DiffFinished(Option<String>),
     AgentConfigLoaded(Result<serde_json::Value, String>),
@@ -423,7 +423,7 @@ pub(crate) enum CommandOutcome {
         result: Result<AgentHistoryPage, String>,
     },
     OlderHistoryLoaded(Result<AgentHistoryPage, String>),
-    ContextSnapshotLoaded(Result<wem_protocol::context::ContextSnapshot, String>),
+    ContextSnapshotLoaded(Result<wem_protocol::agent::context::ContextSnapshot, String>),
     TaskOutputLoaded {
         task_id: String,
         result: Result<TaskOutputResult, String>,
@@ -1065,7 +1065,7 @@ impl App {
     fn restore_usage_after_load(
         &mut self,
         switched: bool,
-        usage: wem_protocol::session::AgentUsageSnapshot,
+        usage: wem_protocol::agent::snapshot::AgentUsageSnapshot,
     ) {
         if switched {
             self.env.reset_usage();
@@ -1081,8 +1081,11 @@ impl App {
     /// 这两样平时只由事件流推进，事件一丢（滞后 / 断线 / TUI 重启）本地就停在
     /// 旧样子：模型在等审批、界面却没有卡片，按键无处可送；或者反过来说「在跑」
     /// 而服务端早就收工了。快照是唯一带得回它们的来源，重建时一律以它为准。
-    pub(crate) fn restore_live_state(&mut self, agent: &wem_protocol::session::AgentSnapshot) {
-        use wem_protocol::event::AgentRunState;
+    pub(crate) fn restore_live_state(
+        &mut self,
+        agent: &wem_protocol::agent::snapshot::AgentSnapshot,
+    ) {
+        use wem_protocol::agent::event::AgentRunState;
 
         self.agent.pending_permission_ctx = agent.pending_approval.as_ref().map(|pending| {
             super::PendingPermissionCtx::with_approval_id(
@@ -1435,11 +1438,11 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             let ide_context =
                 crate::ide_context::fetch_ide_context(&working_dir.to_string_lossy()).await;
             if let Some(ide) = ide_context {
-                use wem_protocol::injection::ContextFragment as _;
+                use wem_protocol::agent::injection::ContextFragment as _;
                 let _ = client
                     .update_context(
                         &session_id,
-                        &wem_protocol::session::UserContext {
+                        &wem_protocol::agent::context::UserContext {
                             ide_context: Some(ide.render()),
                         },
                     )
@@ -1454,7 +1457,7 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
                     crate::daemon_api::StartChatRequest {
                         message: text,
                         request_id,
-                        delivery: wem_protocol::session::DeliveryMode::Steer,
+                        delivery: wem_protocol::agent::run::DeliveryMode::Steer,
                         attachments,
                     },
                 )
@@ -1740,12 +1743,12 @@ fn observe_target_key(target: &ObserveTarget) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::event::AgentRunState;
+    use wem_protocol::agent::event::AgentRunState;
 
     /// 会话快照夹具：主 agent 取给定运行状态，名册里有一个子 agent sub1，
     /// 其余字段留空默认（重建只读它用到的那些）
     fn snapshot_fixture(session_id: &str, run_state: AgentRunState) -> SessionSnapshot {
-        let entry = |id: &str, status: &str| wem_protocol::session::RosterEntry {
+        let entry = |id: &str, status: &str| wem_protocol::agent::session::RosterEntry {
             id: id.to_string(),
             agent_id: Some(id.to_string()),
             name: String::new(),
@@ -1757,17 +1760,17 @@ mod tests {
         SessionSnapshot {
             session_id: session_id.to_string(),
             workspace: None,
-            roster: wem_protocol::session::SessionRoster {
-                main_agent: entry(wem_protocol::session::MAIN_AGENT_ID, "idle"),
+            roster: wem_protocol::agent::session::SessionRoster {
+                main_agent: entry(wem_protocol::agent::config::MAIN_AGENT_ID, "idle"),
                 sub_agents: vec![entry("sub1", "idle")],
                 tasks: Vec::new(),
             },
             queued_inputs: Vec::new(),
             tools_generation: 0,
-            main_agent: wem_protocol::session::AgentSnapshot {
+            main_agent: wem_protocol::agent::snapshot::AgentSnapshot {
                 session_id: session_id.to_string(),
-                agent_id: wem_protocol::session::MAIN_AGENT_ID.to_string(),
-                kind: wem_protocol::session::AgentKind::Main,
+                agent_id: wem_protocol::agent::config::MAIN_AGENT_ID.to_string(),
+                kind: wem_protocol::agent::config::AgentKind::Main,
                 parent: None,
                 name: String::new(),
                 summary: String::new(),
@@ -1915,7 +1918,7 @@ mod tests {
         // 同会话 + 快照有新观测：按快照刷新
         app.restore_usage_after_load(
             false,
-            wem_protocol::session::AgentUsageSnapshot {
+            wem_protocol::agent::snapshot::AgentUsageSnapshot {
                 context_used: 60_000,
                 context_max: 200_000,
                 ..Default::default()
@@ -1939,8 +1942,8 @@ mod tests {
             .push(crate::app::agent_comm::QueuedInput {
                 id: "q1".into(),
                 text: "排队中".into(),
-                source: wem_protocol::session::InboundSource::User,
-                delivery: wem_protocol::session::DeliveryMode::Steer,
+                source: wem_protocol::agent::run::InboundSource::User,
+                delivery: wem_protocol::agent::run::DeliveryMode::Steer,
             });
         app.units.set_observe(ObserveTarget::Sub("sub1".into()));
         app.units
@@ -1989,12 +1992,12 @@ mod tests {
 
         let mut waiting = snapshot_fixture(&session_id, AgentRunState::WaitingForUser);
         waiting.main_agent.pending_approval =
-            Some(wem_protocol::session::PendingApprovalSnapshot {
+            Some(wem_protocol::agent::pending::PendingApprovalSnapshot {
                 approval_id: "ap1".into(),
                 tool_name: "shell".into(),
                 args: serde_json::json!({ "command": "rm -rf build" }),
                 message: "要执行命令".into(),
-                reason: wem_protocol::permission::DecisionReason::Default,
+                reason: wem_protocol::agent::permission::DecisionReason::Default,
                 suggestions: Vec::new(),
             });
         app.apply_loaded_session(session_id.clone(), Ok(Box::new(waiting)));

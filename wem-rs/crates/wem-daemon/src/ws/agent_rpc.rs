@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use super::handler::{mask_api_key, restore_api_keys};
 
 use crate::error::AppError;
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{CreateSessionRequest, UserContext};
+use wem_protocol::agent::context::UserContext;
+use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::agent::session::CreateSessionRequest;
 
 use super::{WsSink, WsState, decode, push_chat, to_value};
 
@@ -22,7 +23,7 @@ struct ChatParams {
     request_id: Option<String>,
     /// 忙时投递模式（缺省 follow_up）；空闲时忽略
     #[serde(default)]
-    delivery: Option<wem_protocol::session::DeliveryMode>,
+    delivery: Option<wem_protocol::agent::run::DeliveryMode>,
     /// 图片附件路径（多模态输入；daemon 物化进会话数据目录）
     #[serde(default)]
     attachments: Vec<String>,
@@ -49,7 +50,7 @@ struct ResolveQuestionParams {
     session_id: String,
     /// 提问回执：每问的答案（按 id 映射：选中索引 + 「其它」自由文本）
     /// 加上结束原因（用户作答 / 超时自动继续 / 用户放弃）
-    reply: wem_protocol::event::QuestionReply,
+    reply: wem_protocol::agent::event::QuestionReply,
 }
 
 #[derive(Deserialize)]
@@ -154,14 +155,14 @@ struct ListSessionsParams {
 #[derive(Deserialize)]
 struct ProbeProvider {
     id: String,
-    wire: wem_protocol::provider::WireApi,
+    wire: wem_protocol::agent::provider::WireApi,
     base_url: String,
     #[serde(default)]
     api_key: Option<String>,
 }
 
 /// 已保存的 providers（读 wem.json；读不到按空列表处理）
-fn saved_provider_infos() -> Vec<wem_protocol::provider::ProviderInfo> {
+fn saved_provider_infos() -> Vec<wem_protocol::agent::provider::ProviderInfo> {
     let Ok(cfg) = crate::config_file::read_config_value() else {
         return Vec::new();
     };
@@ -177,13 +178,13 @@ fn saved_provider_infos() -> Vec<wem_protocol::provider::ProviderInfo> {
 /// 新 key；自定义 headers 一律用基底的（表单不管 headers）。
 fn resolve_probe_provider(
     form: &ProbeProvider,
-    saved: &[wem_protocol::provider::ProviderInfo],
-) -> wem_protocol::provider::ProviderInfo {
+    saved: &[wem_protocol::agent::provider::ProviderInfo],
+) -> wem_protocol::agent::provider::ProviderInfo {
     let mut info = saved
         .iter()
         .find(|i| i.id == form.id)
         .cloned()
-        .unwrap_or_else(|| wem_protocol::provider::ProviderInfo::blank(&form.id));
+        .unwrap_or_else(|| wem_protocol::agent::provider::ProviderInfo::blank(&form.id));
     info.id = form.id.clone();
     info.base_url = form.base_url.clone();
     info.wire = form.wire;
@@ -382,7 +383,7 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
     match method {
         wem_protocol::rpc::methods::SESSIONS_CREATE => {
             let r: CreateSessionRequest = decode(params)?;
-            let mut config: wem_protocol::session::AgentConfig = r.into();
+            let mut config: wem_protocol::agent::config::AgentConfig = r.into();
             // 会话默认值（wem.json [agent] 启动快照；会话级未显式指定时填）
             {
                 let defaults = state
@@ -542,7 +543,7 @@ async fn handle_session(
                 .list_rewind_points(&p.session_id)
                 .await
                 .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
-            to_value(wem_protocol::session::RewindPointsResponse { points })
+            to_value(wem_protocol::agent::rewind::RewindPointsResponse { points })
         }
         // 对话回退；snapshot_point 存在时同一事务序列里恢复文件
         wem_protocol::rpc::methods::SESSION_REWIND_CONVERSATION => {
@@ -720,7 +721,7 @@ mod tests {
 
     #[test]
     fn resolve_probe_provider_merges_form_and_saved() {
-        use wem_protocol::provider::ProviderInfo;
+        use wem_protocol::agent::provider::ProviderInfo;
         let saved = vec![ProviderInfo {
             base_url: "https://saved.example.com".into(),
             api_key: Some("sk-real".into()),

@@ -7,9 +7,10 @@
 
 use std::sync::Arc;
 
-use wem_protocol::event::AgentEvent;
-use wem_protocol::message::{Message, MessageKind, MessageSender};
-use wem_protocol::session::{QueuedInput, main_agent_key};
+use wem_protocol::agent::config::main_agent_key;
+use wem_protocol::agent::event::AgentEvent;
+use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
+use wem_protocol::agent::run::QueuedInput;
 
 use crate::agent::runtime::loop_runner::InputPersistFn;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
@@ -30,7 +31,7 @@ impl Session {
         &self,
         user_msg: String,
         request_id: Option<String>,
-        delivery: Option<wem_protocol::session::DeliveryMode>,
+        delivery: Option<wem_protocol::agent::run::DeliveryMode>,
         attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
         let run_lease = self.work_lease().await.ok_or(StartChatError::SessionBusy)?;
@@ -51,7 +52,7 @@ impl Session {
             &self.id,
             Delivery {
                 message,
-                source: wem_protocol::session::InboundSource::User,
+                source: wem_protocol::agent::run::InboundSource::User,
                 mode,
                 request_id: normalized_request_id,
                 on_done: None,
@@ -127,12 +128,12 @@ impl Session {
             return (!user_msg.trim().is_empty()).then_some(Message::user(user_msg));
         }
         let paths = self.materialize_uploads(attachments).await;
-        let mut content: Vec<wem_protocol::message::ContentBlock> = Vec::new();
+        let mut content: Vec<wem_protocol::agent::message::ContentBlock> = Vec::new();
         if !user_msg.trim().is_empty() {
-            content.push(wem_protocol::message::ContentBlock::Text { text: user_msg });
+            content.push(wem_protocol::agent::message::ContentBlock::Text { text: user_msg });
         }
         for p in paths {
-            content.push(wem_protocol::message::ContentBlock::Image { path: p });
+            content.push(wem_protocol::agent::message::ContentBlock::Image { path: p });
         }
         (!content.is_empty()).then_some(Message::from_parts(
             MessageSender::new(MessageSender::USER),
@@ -160,7 +161,7 @@ impl Session {
             else {
                 continue;
             };
-            if wem_protocol::message::ContentBlock::image_media_type(&src.to_string_lossy())
+            if wem_protocol::agent::message::ContentBlock::image_media_type(&src.to_string_lossy())
                 .is_none()
             {
                 continue;
@@ -202,7 +203,7 @@ impl Session {
     /// 完成、子 agent 交回都是**模型正在等的答案**——等整轮结束意味着本轮内
     /// 看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
     pub async fn inject_and_start(&self, notice: Notice) -> Result<(), String> {
-        use wem_protocol::session::DeliveryMode;
+        use wem_protocol::agent::run::DeliveryMode;
         let run_lease = self
             .work_lease()
             .await

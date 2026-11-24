@@ -24,7 +24,7 @@ use crate::error::AppError;
 use crate::knowledge::Knowledge;
 use wem_agent::agent::SessionManager;
 use wem_agent::agent::sessions::SnapshotError;
-use wem_protocol::session::AgentStreamEvent;
+use wem_protocol::agent::event::AgentStreamEvent;
 
 use super::{agent_rpc, audio_rpc, knowledge_rpc};
 use crate::DaemonState;
@@ -328,7 +328,7 @@ async fn handle_text(
                 let Some(events) = state
                     .daemon
                     .session_manager
-                    .subscribe_agent_events(session_id, wem_protocol::session::MAIN_AGENT_ID)
+                    .subscribe_agent_events(session_id, wem_protocol::agent::config::MAIN_AGENT_ID)
                     .await
                 else {
                     return reply(
@@ -370,7 +370,7 @@ async fn handle_text(
                     .replace(
                         format!(
                             "agent:{session_id}:{}",
-                            wem_protocol::session::MAIN_AGENT_ID
+                            wem_protocol::agent::config::MAIN_AGENT_ID
                         ),
                         events_token.clone(),
                     )
@@ -386,7 +386,7 @@ async fn handle_text(
                     events,
                     watermark,
                     session_id.to_string(),
-                    wem_protocol::session::MAIN_AGENT_ID.to_string(),
+                    wem_protocol::agent::config::MAIN_AGENT_ID.to_string(),
                     sink.clone(),
                     events_token,
                 ));
@@ -413,7 +413,7 @@ async fn handle_text(
                 let agent_cancelled = subscriptions
                     .cancel(&format!(
                         "agent:{session_id}:{}",
-                        wem_protocol::session::MAIN_AGENT_ID
+                        wem_protocol::agent::config::MAIN_AGENT_ID
                     ))
                     .await;
                 Response::success(
@@ -706,7 +706,7 @@ pub(crate) async fn push_chat(
     session_id: &str,
     message: String,
     request_id: Option<String>,
-    delivery: Option<wem_protocol::session::DeliveryMode>,
+    delivery: Option<wem_protocol::agent::run::DeliveryMode>,
     attachments: Vec<String>,
     sink: WsSink,
 ) {
@@ -746,8 +746,8 @@ mod tests {
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
     use wem_agent::agent::SessionManager;
-    use wem_protocol::event::AgentEvent;
-    use wem_protocol::session::AgentStreamEvent;
+    use wem_protocol::agent::event::AgentEvent;
+    use wem_protocol::agent::event::AgentStreamEvent;
 
     fn stream_event(epoch: &str, seq: u64) -> AgentStreamEvent {
         AgentStreamEvent {
@@ -852,7 +852,7 @@ mod tests {
     async fn metadata_push_is_full_projection() {
         let sessions = SessionManager::new();
         let session_id = sessions
-            .create_session(wem_protocol::session::AgentConfig::default())
+            .create_session(wem_protocol::agent::config::AgentConfig::default())
             .expect("建会话");
         let (sink, mut outbox) = mpsc::channel(4);
         assert!(
@@ -870,7 +870,7 @@ mod tests {
             value["method"],
             wem_protocol::rpc::notifications::SESSION_METADATA
         );
-        let notification: wem_protocol::session::SessionMetadataNotification =
+        let notification: wem_protocol::agent::session::SessionMetadataNotification =
             serde_json::from_value(value["params"].clone()).expect("元数据可解码");
         assert_eq!(notification.session_id, session_id);
         assert!(

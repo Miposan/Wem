@@ -55,14 +55,14 @@ fn hint_row2(
 /// 漂移——服务端的安全检查客户端看不到，客户端只能看参数名，猜出来的标注与
 /// 引擎判定相反时，用户按标注做判断就是被误导
 fn risk_of(
-    reason: &wem_protocol::permission::DecisionReason,
+    reason: &wem_protocol::agent::permission::DecisionReason,
 ) -> (
     ratatui::style::Color,
     &'static str,
     ratatui::style::Color,
     String,
 ) {
-    use wem_protocol::permission::DecisionReason;
+    use wem_protocol::agent::permission::DecisionReason;
     match reason {
         DecisionReason::SafetyCheck { reason } => {
             (theme::error(), "⚠ 高危", theme::error(), reason.clone())

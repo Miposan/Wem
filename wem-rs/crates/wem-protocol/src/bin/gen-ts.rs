@@ -5,15 +5,16 @@
 use std::path::{Path, PathBuf};
 
 use ts_rs::TS;
-use wem_protocol::context::ContextSnapshot;
+use wem_protocol::agent::context::ContextSnapshot;
+use wem_protocol::agent::event::AgentStreamEvent;
+use wem_protocol::agent::session::{SessionMetadataNotification, SessionSnapshot};
+use wem_protocol::agent::snapshot::TaskOutputResult;
+use wem_protocol::plugin::PluginManifest;
+
 use wem_protocol::knowledge::{
     BlockChange, DocumentSnapshot, DocumentSummary, Position, SearchHit,
 };
 use wem_protocol::rpc::{methods, notifications};
-use wem_protocol::session::{
-    AgentStreamEvent, PluginManifest, SessionMetadataNotification, SessionSnapshot,
-    TaskOutputResult,
-};
 
 fn main() {
     let mut args = std::env::args_os().skip(1);

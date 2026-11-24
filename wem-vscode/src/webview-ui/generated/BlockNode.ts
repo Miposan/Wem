@@ -3,23 +3,23 @@
 /**
  * 树里的一个块。
  *
- * 键名和字段名不一致的有两处：block_type 的键是 type，reference 的键是 ref。
- * 没有正文、没有引用的时候，这两个键不出现。
+ * 键名和字段名不一致的有两处：block_type 的键是 type，reference 的键是 ref，
+ * 因为这两个词在 Rust 里是关键字。没有正文、没有引用的时候，这两个键不出现。
  *
  * 改名和可省在 serde 和 ts-rs 两边各写一遍，不是重复。ts-rs 只认得一部分 serde 属性，
  * 碰到不认识的会把那个字段上的 serde 属性整条丢掉，所以不能指望它自己跟过来。
  */
 export type BlockNode = { id: string,
 /**
- * 类型名，和 BlockType 一致，是 snake_case。
+ * 类型名，和 BlockType 的名字一致，是 snake_case。
  */
 type: string,
 /**
- * 文本内容。文本块里是行内 Markdown，代码块、公式块和渲染块里是源码。
+ * 正文。文本块里是行内 Markdown，代码块、公式块里是源码。
  */
 content?: string,
 /**
- * 指向资源或别的块，用在图片、音视频这类引用块上。
+ * 指向资源、别的块或别的文档，用在引用块上。
  */
 ref?: string,
 /**

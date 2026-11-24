@@ -58,7 +58,7 @@ fn option_style(at_cursor: bool) -> Style {
 
 /// detail 行是否真的会渲染（空白串不占行）——布局与渲染共用同一判据，否则
 /// 布局会为一个不渲染的 detail 预留行，面板底部多出一条空行
-fn has_detail(q: &wem_protocol::event::UserQuestion) -> bool {
+fn has_detail(q: &wem_protocol::agent::event::UserQuestion) -> bool {
     q.detail.as_ref().is_some_and(|d| !d.trim().is_empty())
 }
 
@@ -89,7 +89,10 @@ fn compute_layout(area_h: u16, n_opts: usize, other_lines: usize, has_detail: bo
 
 /// 当前题的面板尺寸（height 与 render 同源）。area 的高度按**整屏**算——布局
 /// 拿面板自身高度去算会把选项预算压成 0、只剩问题行（曾因此看不到选项）
-fn panel_metrics(app: &App, area: Rect) -> Option<(Panel, &wem_protocol::event::UserQuestion)> {
+fn panel_metrics(
+    app: &App,
+    area: Rect,
+) -> Option<(Panel, &wem_protocol::agent::event::UserQuestion)> {
     let q = app.agent.pending_question.as_ref()?;
     let question = q.questions.get(q.current)?;
     let other_lines = if q.typing {
@@ -532,17 +535,17 @@ mod tests {
         use crate::app::agent_comm::PendingQuestionCtx;
         let mut app = crate::test_support::test_app().await;
         app.agent.pending_question = Some(PendingQuestionCtx {
-            questions: vec![wem_protocol::event::UserQuestion {
+            questions: vec![wem_protocol::agent::event::UserQuestion {
                 id: "q1".into(),
                 header: "发布".into(),
                 question: "提交范围？".into(),
                 detail: None,
                 options: vec![
-                    wem_protocol::event::QuestionOption {
+                    wem_protocol::agent::event::QuestionOption {
                         label: "全部".into(),
                         description: "含测试".into(),
                     },
-                    wem_protocol::event::QuestionOption {
+                    wem_protocol::agent::event::QuestionOption {
                         label: "只 TUI".into(),
                         description: String::new(),
                     },

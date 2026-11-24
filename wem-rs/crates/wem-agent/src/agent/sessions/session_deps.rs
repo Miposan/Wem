@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use wem_protocol::context::{ContextLimits, ContextPolicy};
+use wem_protocol::agent::context::{ContextLimits, ContextPolicy};
 
 use crate::agent::hooks::HookEngine;
 use crate::agent::provider::ModelRegistry;
@@ -35,7 +35,7 @@ struct SessionHistoryQuery {
 impl HistoryQuerySource for SessionHistoryQuery {
     fn search(&self, query: HistoryQuery) -> Result<Vec<ToolHistorySearchHit>, String> {
         let log_key = if query.agent_id == super::MAIN_ACTOR {
-            wem_protocol::session::main_agent_key(&query.session_id)
+            wem_protocol::agent::config::main_agent_key(&query.session_id)
         } else {
             query.agent_id
         };
@@ -167,13 +167,13 @@ impl SessionDeps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::message::Message;
+    use wem_protocol::agent::message::Message;
 
     #[test]
     fn history_query_resolves_the_log_by_agent_id() {
         let db = crate::repo::init_memory_db();
         AgentMessageLog::new(
-            wem_protocol::session::main_agent_key("session-1"),
+            wem_protocol::agent::config::main_agent_key("session-1"),
             Some(db.clone()),
         )
         .append(&Message::user("main-only-needle"))

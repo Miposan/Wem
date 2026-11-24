@@ -9,13 +9,16 @@
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use wem_protocol::event::AgentEvent;
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{
-    AgentHistoryPage, CreateSessionRequest, DeliveryMode, RewindPoint, SessionRoster,
-    SessionSnapshot, SessionSummary, TaskOutputResult,
+use wem_protocol::agent::event::AgentEvent;
+use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::agent::rewind::RewindPoint;
+use wem_protocol::agent::run::DeliveryMode;
+use wem_protocol::agent::session::{
+    CreateSessionRequest, SessionRoster, SessionSnapshot, SessionSummary,
 };
-use wem_protocol::stats::StatsSnapshot;
+use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+
+use wem_protocol::agent::stats::StatsSnapshot;
 
 /// 发一条用户消息。delivery 决定**忙时**的投递时机（空闲时直接开工，
 /// 两档无差别）：steer = 下一个 step 边界并入当前轮；follow_up = 等本轮结束
@@ -77,7 +80,7 @@ pub trait DaemonApi: Send + Sync {
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::event::QuestionReply,
+        reply: wem_protocol::agent::event::QuestionReply,
     ) -> Result<(), String>;
 
     /// 统一回退点：有效消息边界 + 可选编辑快照
@@ -135,7 +138,7 @@ pub trait DaemonApi: Send + Sync {
         &self,
         session_id: &str,
         agent_id: &str,
-    ) -> Result<wem_protocol::context::ContextSnapshot, String>;
+    ) -> Result<wem_protocol::agent::context::ContextSnapshot, String>;
 
     /// 切换模型。agent_id = None 是主 agent；Some(子 agent id) 只换那个子
     /// agent 的模型（下一轮生效，不打断它正在跑的一轮）
@@ -150,7 +153,7 @@ pub trait DaemonApi: Send + Sync {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::session::UserContext,
+        context: &wem_protocol::agent::context::UserContext,
     ) -> Result<(), String>;
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
@@ -191,7 +194,7 @@ pub trait DaemonApi: Send + Sync {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::permission::PermissionSnapshot, String>;
+    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String>;
 
     /// 清空会话对话（/clear）：服务端落清空边界 + 清上下文，客户端清本地条目。
     /// 只清本地会让「界面空了、恢复后又全回来」，服务端不清则这一轮请求仍带着

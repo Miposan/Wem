@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use wem_protocol::message::{ContentBlock, Message};
+use wem_protocol::agent::message::{ContentBlock, Message};
 
 /// 允许折叠的只读检视类工具。
 ///
@@ -138,7 +138,7 @@ fn stub() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::message::{MessageKind, MessageSender};
+    use wem_protocol::agent::message::{MessageKind, MessageSender};
 
     /// 一次模型调用的集合：calls = (tool_use_id, 工具名, 参数)
     fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> Message {

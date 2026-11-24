@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
-use wem_protocol::event::{QuestionOption, QuestionReply, QuestionResolution, UserQuestion};
+use wem_protocol::agent::event::{QuestionOption, QuestionReply, QuestionResolution, UserQuestion};
 
 /// auto_resolution_ms 的合法区间（与 Codex 对齐：1-4 分钟）
 const AUTO_RESOLUTION_MIN_MS: u64 = 60_000;
@@ -211,7 +211,7 @@ fn encode_answers(questions: &[UserQuestion], reply: &QuestionReply) -> String {
 mod tests {
     use super::*;
     use crate::agent::tools::test_support;
-    use wem_protocol::event::QuestionAnswer;
+    use wem_protocol::agent::event::QuestionAnswer;
 
     /// 校验：问题数 / 选项数 / id 越界被拒；合法提问走到 sink 并回填答案文案
     #[tokio::test]

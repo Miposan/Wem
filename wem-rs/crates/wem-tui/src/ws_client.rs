@@ -25,13 +25,17 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::daemon_api::DaemonApi;
-use wem_protocol::event::AgentEvent;
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{
-    AgentHistoryPage, AgentStreamEvent, CreateSessionRequest, RewindPointsResponse,
-    SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary, TaskOutputResult,
+use wem_protocol::agent::event::AgentEvent;
+use wem_protocol::agent::event::AgentStreamEvent;
+use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::agent::rewind::RewindPointsResponse;
+use wem_protocol::agent::session::{
+    CreateSessionRequest, SessionMetadataNotification, SessionRoster, SessionSnapshot,
+    SessionSummary,
 };
-use wem_protocol::stats::StatsSnapshot;
+use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+
+use wem_protocol::agent::stats::StatsSnapshot;
 
 /// 写端类型（split 出的 sink 半边，Mutex 共享给并发 rpc）。
 type WsWrite = futures_util::stream::SplitSink<
@@ -323,7 +327,7 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
             {
                 // 显式订阅已经把流隔开；这里仍按 agent_id 分流，主对话
                 // 不可能收到子 Agent 事件。
-                if n.agent_id == wem_protocol::session::MAIN_AGENT_ID {
+                if n.agent_id == wem_protocol::agent::config::MAIN_AGENT_ID {
                     let _ = state.events_tx.send(n.event);
                 } else {
                     let _ = state.sub_events_tx.send((n.agent_id, n.event));
@@ -479,7 +483,7 @@ impl DaemonApi for AgentClient {
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::event::QuestionReply,
+        reply: wem_protocol::agent::event::QuestionReply,
     ) -> Result<(), String> {
         self.rpc::<Value>(
             wem_protocol::rpc::methods::SESSION_RESOLVE_QUESTION,
@@ -492,7 +496,7 @@ impl DaemonApi for AgentClient {
     async fn list_rewind_points(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::session::RewindPoint>, String> {
+    ) -> Result<Vec<wem_protocol::agent::rewind::RewindPoint>, String> {
         let response = self
             .rpc::<RewindPointsResponse>(
                 wem_protocol::rpc::methods::SESSION_REWIND_POINTS,
@@ -667,7 +671,7 @@ impl DaemonApi for AgentClient {
         &self,
         session_id: &str,
         agent_id: &str,
-    ) -> Result<wem_protocol::context::ContextSnapshot, String> {
+    ) -> Result<wem_protocol::agent::context::ContextSnapshot, String> {
         let r = self
             .rpc::<Value>(
                 wem_protocol::rpc::methods::AGENT_CONTEXT,
@@ -680,7 +684,7 @@ impl DaemonApi for AgentClient {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::session::UserContext,
+        context: &wem_protocol::agent::context::UserContext,
     ) -> Result<(), String> {
         self.rpc::<Value>(
             wem_protocol::rpc::methods::SESSION_UPDATE_CONTEXT,
@@ -769,7 +773,7 @@ impl DaemonApi for AgentClient {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::permission::PermissionSnapshot, String> {
+    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String> {
         // RPC 直接回 PermissionSnapshot（bypass + rules 一份快照）
         self.rpc(
             wem_protocol::rpc::methods::SESSION_PERMISSIONS,

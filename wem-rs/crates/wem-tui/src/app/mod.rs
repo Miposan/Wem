@@ -269,7 +269,7 @@ impl App {
             }
             None if start_in_session_picker => (
                 String::new(),
-                wem_protocol::session::AgentHistoryPage::default(),
+                wem_protocol::agent::snapshot::AgentHistoryPage::default(),
                 model.clone(),
                 None,
             ),
@@ -277,12 +277,12 @@ impl App {
             // 由下面的首次引导把用户送进设置界面
             None if models_missing => (
                 String::new(),
-                wem_protocol::session::AgentHistoryPage::default(),
+                wem_protocol::agent::snapshot::AgentHistoryPage::default(),
                 model.clone(),
                 None,
             ),
             None => {
-                let opts = wem_protocol::session::CreateSessionRequest {
+                let opts = wem_protocol::agent::session::CreateSessionRequest {
                     model: Some(model.clone()),
                     working_dir: Some(ws_str.clone()),
                     ..Default::default()
@@ -301,7 +301,7 @@ impl App {
                 );
                 (
                     id,
-                    wem_protocol::session::AgentHistoryPage::default(),
+                    wem_protocol::agent::snapshot::AgentHistoryPage::default(),
                     model.clone(),
                     None,
                 )
@@ -427,7 +427,7 @@ pub fn split_image_refs(text: &str, working_dir: &std::path::Path) -> (String, V
                     working_dir.join(p)
                 };
                 let s = path.to_string_lossy();
-                if wem_protocol::message::ContentBlock::image_media_type(&s).is_some()
+                if wem_protocol::agent::message::ContentBlock::image_media_type(&s).is_some()
                     && path.is_file()
                 {
                     attachments.push(s.into_owned());

@@ -5,9 +5,10 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use wem_protocol::message::MessageKind;
-use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::{AgentHistoryEntry, AgentHistoryPage, SessionSnapshot};
+use wem_protocol::agent::message::MessageKind;
+use wem_protocol::agent::message::{ContentBlock, Message};
+use wem_protocol::agent::session::SessionSnapshot;
+use wem_protocol::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
 
 use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState, project_message};
@@ -50,7 +51,7 @@ impl App {
         }
         let _ = self.request_backend(BackendCommand::OlderHistory {
             session_id: self.agent.session_id.clone(),
-            agent_id: wem_protocol::session::MAIN_AGENT_ID.to_string(),
+            agent_id: wem_protocol::agent::config::MAIN_AGENT_ID.to_string(),
             cursor,
         });
     }
@@ -218,7 +219,7 @@ impl App {
     }
 
     pub(crate) fn request_new_session(&mut self) {
-        let request = wem_protocol::session::CreateSessionRequest {
+        let request = wem_protocol::agent::session::CreateSessionRequest {
             model: Some(self.env.model.clone()),
             working_dir: Some(self.env.working_dir.to_string_lossy().into_owned()),
             ..Default::default()
@@ -236,7 +237,9 @@ impl App {
             return;
         }
         let agent_id = match &self.units.observe {
-            crate::app::ObserveTarget::Main => wem_protocol::session::MAIN_AGENT_ID.to_string(),
+            crate::app::ObserveTarget::Main => {
+                wem_protocol::agent::config::MAIN_AGENT_ID.to_string()
+            }
             crate::app::ObserveTarget::Sub(agent_id) => agent_id.clone(),
             crate::app::ObserveTarget::Task(_) => {
                 self.toast = Some((
@@ -254,7 +257,7 @@ impl App {
 
     pub(crate) fn apply_stats_result(
         &mut self,
-        result: Result<wem_protocol::stats::StatsSnapshot, String>,
+        result: Result<wem_protocol::agent::stats::StatsSnapshot, String>,
     ) {
         match result {
             Ok(stats) => {
@@ -597,7 +600,7 @@ impl App {
 
     pub(crate) fn apply_permissions_result(
         &mut self,
-        result: Result<wem_protocol::permission::PermissionSnapshot, String>,
+        result: Result<wem_protocol::agent::permission::PermissionSnapshot, String>,
     ) {
         match result {
             Ok(snapshot) => {
@@ -615,14 +618,14 @@ impl App {
                 }
                 for rule in rules {
                     let behavior = match rule.behavior {
-                        wem_protocol::permission::Behavior::Deny => "deny",
-                        wem_protocol::permission::Behavior::Ask => "ask",
-                        wem_protocol::permission::Behavior::Allow => "allow",
+                        wem_protocol::agent::permission::Behavior::Deny => "deny",
+                        wem_protocol::agent::permission::Behavior::Ask => "ask",
+                        wem_protocol::agent::permission::Behavior::Allow => "allow",
                     };
                     let source = match rule.source {
-                        wem_protocol::permission::RuleSource::Global => "global",
-                        wem_protocol::permission::RuleSource::Project => "project",
-                        wem_protocol::permission::RuleSource::Session => "session",
+                        wem_protocol::agent::permission::RuleSource::Global => "global",
+                        wem_protocol::agent::permission::RuleSource::Project => "project",
+                        wem_protocol::agent::permission::RuleSource::Session => "session",
                     };
                     let content = rule
                         .value
@@ -671,8 +674,8 @@ mod tests {
     use crate::app::ObserveTarget;
     use crate::app::async_ops::BackendCommand;
     use crate::test_support::test_app;
-    use wem_protocol::message::Message;
-    use wem_protocol::session::CreateSessionRequest;
+    use wem_protocol::agent::message::Message;
+    use wem_protocol::agent::session::CreateSessionRequest;
 
     #[tokio::test]
     async fn context_request_uses_the_observed_agent() {
@@ -723,7 +726,7 @@ mod tests {
                 .snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.agent_id.as_str()),
-            Some(wem_protocol::session::MAIN_AGENT_ID)
+            Some(wem_protocol::agent::config::MAIN_AGENT_ID)
         );
     }
 

@@ -8,7 +8,7 @@ use super::{
     HistoryQuery, HistoryRecord, HistorySearchHit, Tool, ToolContext, ToolResult, parse_tool_args,
     schema_for,
 };
-use wem_protocol::message::{ContentBlock, Message};
+use wem_protocol::agent::message::{ContentBlock, Message};
 
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 30;

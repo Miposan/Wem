@@ -60,7 +60,7 @@ impl Provider for MockProvider {
     async fn stream_generation(
         &self,
         _system: &str,
-        messages: &[wem_protocol::message::ProviderMessage],
+        messages: &[wem_protocol::agent::message::ProviderMessage],
         _tools: &[crate::agent::provider::ToolDef],
     ) -> Result<GenerationEventStream, ProviderError> {
         self.call_log.lock().unwrap().push(messages.len());
@@ -125,7 +125,7 @@ impl Provider for MockProvider {
     async fn complete_generation(
         &self,
         _system: &str,
-        _messages: &[wem_protocol::message::ProviderMessage],
+        _messages: &[wem_protocol::agent::message::ProviderMessage],
         _tools: &[crate::agent::provider::ToolDef],
     ) -> Result<String, ProviderError> {
         // 压缩摘要的 mock 产出
@@ -146,7 +146,7 @@ fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<Sess
 fn build_hub_with_limits(
     provider: Arc<MockProvider>,
     ctx: Option<u32>,
-    limits: wem_protocol::context::ContextLimits,
+    limits: wem_protocol::agent::context::ContextLimits,
 ) -> Arc<SessionManager> {
     build_hub_with_models(provider, &["mock-1"], ctx, limits)
 }
@@ -156,12 +156,12 @@ fn build_hub_with_models(
     provider: Arc<MockProvider>,
     models: &[&str],
     ctx: Option<u32>,
-    limits: wem_protocol::context::ContextLimits,
+    limits: wem_protocol::agent::context::ContextLimits,
 ) -> Arc<SessionManager> {
-    let mut info = wem_protocol::provider::ProviderInfo::blank("mock");
+    let mut info = wem_protocol::agent::provider::ProviderInfo::blank("mock");
     info.models = models
         .iter()
-        .map(|id| wem_protocol::provider::ModelInfo::Detailed {
+        .map(|id| wem_protocol::agent::provider::ModelInfo::Detailed {
             id: (*id).to_string(),
             vision: false,
             ctx,
@@ -191,7 +191,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
     let hub = build_hub_with_limits(
         provider,
         Some(200_000),
-        wem_protocol::context::ContextLimits {
+        wem_protocol::agent::context::ContextLimits {
             main_max_tokens: Some(120_000),
             sub_agent_max_tokens: Some(60_000),
         },
@@ -302,17 +302,17 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
         };
         let event = event.expect("event channel open");
         match event.event {
-            wem_protocol::event::AgentEvent::SystemNotice { text } => {
+            wem_protocol::agent::event::AgentEvent::SystemNotice { text } => {
                 assert!(!text.contains(&report), "汇报不应再经 SystemNotice 双显");
                 assert!(
                     !text.contains("完成，转入待机"),
                     "no synthetic completion notice"
                 );
             }
-            wem_protocol::event::AgentEvent::InputQueued { text, source, .. }
+            wem_protocol::agent::event::AgentEvent::InputQueued { text, source, .. }
                 if matches!(
                     source,
-                    wem_protocol::session::InboundSource::SubAgent { .. }
+                    wem_protocol::agent::run::InboundSource::SubAgent { .. }
                 ) && text.contains(&report) =>
             {
                 saw_complete_report = true;
@@ -364,7 +364,7 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
     let hub = build_hub(provider.clone());
     // 老会话的白名单：改名前的写法
     let id = hub
-        .create_session(wem_protocol::session::AgentConfig {
+        .create_session(wem_protocol::agent::config::AgentConfig {
             model: "mock-1".to_string(),
             working_dir: dir.clone(),
             allowed_tools: vec!["file_read".to_string()],
@@ -390,7 +390,7 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
         let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
             break;
         };
-        if let wem_protocol::event::AgentEvent::ToolCallEnd { is_error, .. } =
+        if let wem_protocol::agent::event::AgentEvent::ToolCallEnd { is_error, .. } =
             event.expect("event channel open").event
         {
             assert!(!is_error, "旧白名单下 read_file 应可执行，而不是回错误结果");
@@ -433,10 +433,10 @@ async fn failed_sub_agent_notifies_main() {
         };
         let event = event.expect("event channel open");
         match event.event {
-            wem_protocol::event::AgentEvent::InputQueued { text, source, .. }
+            wem_protocol::agent::event::AgentEvent::InputQueued { text, source, .. }
                 if matches!(
                     source,
-                    wem_protocol::session::InboundSource::SubAgent { .. }
+                    wem_protocol::agent::run::InboundSource::SubAgent { .. }
                 ) && text.contains("run 失败，任务未完成") =>
             {
                 saw_failure_notice = true;
@@ -458,7 +458,7 @@ fn work_dir(tag: &str) -> std::path::PathBuf {
 }
 
 fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
-    hub.create_session(wem_protocol::session::AgentConfig {
+    hub.create_session(wem_protocol::agent::config::AgentConfig {
         model: "mock-1".to_string(),
         working_dir: dir.to_path_buf(),
         ..Default::default()
@@ -469,7 +469,7 @@ fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
 /// 收事件直到收口信号 RunSettled（失败路径同样发它，Error 只带原因）；
 /// 返回 (是否见工具完成, 全文, 是否见错误)
 async fn drain_until_settled(
-    events: &mut tokio::sync::broadcast::Receiver<wem_protocol::session::AgentStreamEvent>,
+    events: &mut tokio::sync::broadcast::Receiver<wem_protocol::agent::event::AgentStreamEvent>,
     timeout_secs: u64,
 ) -> (bool, String, Option<String>) {
     let mut tool_done = false;
@@ -481,10 +481,10 @@ async fn drain_until_settled(
             .expect("事件通道超时（应为 RunSettled 收口）")
             .expect("广播通道关闭");
         match ev.event {
-            wem_protocol::event::AgentEvent::ToolCallEnd { .. } => tool_done = true,
-            wem_protocol::event::AgentEvent::TextDelta { text: t } => text.push_str(&t),
-            wem_protocol::event::AgentEvent::RunSettled { .. } => break,
-            wem_protocol::event::AgentEvent::Error { message } => {
+            wem_protocol::agent::event::AgentEvent::ToolCallEnd { .. } => tool_done = true,
+            wem_protocol::agent::event::AgentEvent::TextDelta { text: t } => text.push_str(&t),
+            wem_protocol::agent::event::AgentEvent::RunSettled { .. } => break,
+            wem_protocol::agent::event::AgentEvent::Error { message } => {
                 // Error 只是原因：收口信号随后就到，继续读到 RunSettled
                 error = Some(message);
             }
@@ -514,7 +514,7 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
 
     session
         .agent_message_log()
-        .append(&wem_protocol::message::Message::user(
+        .append(&wem_protocol::agent::message::Message::user(
             "恢复后应立即计入上下文用量",
         ))
         .unwrap();
@@ -592,11 +592,11 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
             .expect("事件通道超时")
             .expect("广播通道关闭");
         match ev.event {
-            wem_protocol::event::AgentEvent::ToolCallEnd { result_summary, .. } => {
+            wem_protocol::agent::event::AgentEvent::ToolCallEnd { result_summary, .. } => {
                 result.push_str(&result_summary)
             }
-            wem_protocol::event::AgentEvent::RunSettled { .. } => break,
-            wem_protocol::event::AgentEvent::Error { message } => {
+            wem_protocol::agent::event::AgentEvent::RunSettled { .. } => break,
+            wem_protocol::agent::event::AgentEvent::Error { message } => {
                 panic!("不应有错误: {message}")
             }
             _ => {}
@@ -643,11 +643,11 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
             .expect("事件通道超时")
             .expect("广播通道关闭");
         match ev.event {
-            wem_protocol::event::AgentEvent::ToolCallEnd { result_summary, .. } => {
+            wem_protocol::agent::event::AgentEvent::ToolCallEnd { result_summary, .. } => {
                 result.push_str(&result_summary)
             }
-            wem_protocol::event::AgentEvent::RunSettled { .. } => break,
-            wem_protocol::event::AgentEvent::Error { message } => {
+            wem_protocol::agent::event::AgentEvent::RunSettled { .. } => break,
+            wem_protocol::agent::event::AgentEvent::Error { message } => {
                 panic!("别名调用不应失败: {message}")
             }
             _ => {}
@@ -804,7 +804,7 @@ async fn budget_stops_the_run() {
     ]));
     let hub = build_hub(provider.clone());
     let id = hub
-        .create_session(wem_protocol::session::AgentConfig {
+        .create_session(wem_protocol::agent::config::AgentConfig {
             model: "mock-1".to_string(),
             working_dir: dir.clone(),
             budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即超
@@ -860,7 +860,7 @@ async fn snapshot_carries_context_usage() {
 /// 收尾后还能再起一轮）。
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_request_id_is_delivered_once() {
-    use wem_protocol::message::MessageKind;
+    use wem_protocol::agent::message::MessageKind;
 
     let dir = work_dir("duplicate_request");
     let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
@@ -907,7 +907,7 @@ async fn duplicate_request_id_is_delivered_once() {
         .entries
         .iter()
         .filter(|entry| match entry {
-            wem_protocol::session::AgentHistoryEntry::Message { message, .. } => {
+            wem_protocol::agent::snapshot::AgentHistoryEntry::Message { message, .. } => {
                 message.kind == MessageKind::User && message.text_content() == Some("只处理一次")
             }
             _ => false,

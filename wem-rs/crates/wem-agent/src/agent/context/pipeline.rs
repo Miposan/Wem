@@ -10,7 +10,7 @@
 //! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
 //! Provider 客户端只消费这份冻结产物。
 
-use wem_protocol::message::{Message, MessageKind, MessageSender};
+use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
 
 use super::compact::CompactOutcome;
 use super::composer::{self, CompositionInput};
@@ -45,7 +45,7 @@ pub(super) async fn preview(
                 inject.push(Message::from_parts(
                     MessageSender::new(MessageSender::ENVIRONMENT),
                     MessageKind::Environment,
-                    vec![wem_protocol::message::ContentBlock::Text { text: update }],
+                    vec![wem_protocol::agent::message::ContentBlock::Text { text: update }],
                 ));
             }
             super::EnvironmentDelta::Unchanged => {}
@@ -152,7 +152,7 @@ pub(crate) async fn assemble(
                 inject.push(Message::from_parts(
                     MessageSender::new(MessageSender::ENVIRONMENT),
                     MessageKind::Environment,
-                    vec![wem_protocol::message::ContentBlock::Text { text: update }],
+                    vec![wem_protocol::agent::message::ContentBlock::Text { text: update }],
                 ));
             }
             super::EnvironmentDelta::Unchanged => {}
@@ -340,9 +340,10 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use wem_protocol::context::ContextPolicy;
-    use wem_protocol::message::{ContentBlock, ProviderMessage};
-    use wem_protocol::session::{AgentConfig, UserContext};
+    use wem_protocol::agent::config::AgentConfig;
+    use wem_protocol::agent::context::ContextPolicy;
+    use wem_protocol::agent::context::UserContext;
+    use wem_protocol::agent::message::{ContentBlock, ProviderMessage};
 
     use super::*;
     use crate::agent::context::unit::{compact_line_tokens, hot_window_tokens};

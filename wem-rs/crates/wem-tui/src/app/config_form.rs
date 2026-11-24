@@ -22,7 +22,10 @@ use crate::app::App;
 /// 加了新协议没人提醒，表单里永远切不到
 pub fn wires() -> [&'static str; 3] {
     let mut out = [""; 3];
-    for (i, w) in wem_protocol::provider::WireApi::ALL.into_iter().enumerate() {
+    for (i, w) in wem_protocol::agent::provider::WireApi::ALL
+        .into_iter()
+        .enumerate()
+    {
         out[i] = w.as_str();
     }
     out

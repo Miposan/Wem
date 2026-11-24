@@ -86,7 +86,7 @@ impl Tool for Timer {
         }
 
         // 主 agent 用 None（通知循环按 MAIN_AGENT_ID 路由），子 agent 投给自己
-        let target = (ctx.ident.agent_id != wem_protocol::session::MAIN_AGENT_ID)
+        let target = (ctx.ident.agent_id != wem_protocol::agent::config::MAIN_AGENT_ID)
             .then(|| ctx.ident.agent_id.clone());
         let tasks = ctx.resources.tasks.clone();
         let cancel = ctx.env.session_cancel.clone();

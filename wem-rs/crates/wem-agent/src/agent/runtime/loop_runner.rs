@@ -52,14 +52,15 @@ use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
 use crate::agent::permission::PermissionEngine;
-use wem_protocol::message::{MessageKind, MessageSender};
-use wem_protocol::session::{AgentKind, RunEnded, RunOutcome};
+use wem_protocol::agent::config::AgentKind;
+use wem_protocol::agent::message::{MessageKind, MessageSender};
+use wem_protocol::agent::run::{RunEnded, RunOutcome};
 
 use crate::agent::provider::retry::{self, RetryPolicy};
 use crate::agent::provider::{ContentBlock, GenerationEvent, Message, ProviderError, TokenUsage};
 use crate::agent::sessions::history::HistoryWrite;
 use crate::agent::sessions::input_commands::InputCommand;
-use wem_protocol::event::{AgentEvent, AgentRunState, Phase};
+use wem_protocol::agent::event::{AgentEvent, AgentRunState, Phase};
 
 use super::agent::RuntimeDeps;
 use super::tool_executor::ToolCallOutcome;
@@ -208,7 +209,7 @@ struct TurnModel {
     model: String,
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
     context_budget: u32,
-    agent_config: wem_protocol::session::AgentConfig,
+    agent_config: wem_protocol::agent::config::AgentConfig,
 }
 
 /// LLM 单次响应的解析结果
@@ -936,7 +937,7 @@ impl AgentLoop {
     async fn maybe_schedule_compact(
         &self,
         provider: &Option<Arc<dyn crate::agent::provider::Provider>>,
-        agent_config: &wem_protocol::session::AgentConfig,
+        agent_config: &wem_protocol::agent::config::AgentConfig,
     ) {
         let Some(session_provider) = provider.clone() else {
             return;
@@ -1493,7 +1494,7 @@ mod tests {
     #[test]
     fn tool_result_event_includes_artifact_reference() {
         let mut result = ToolResult::ok("preview");
-        result.artifact = Some(wem_protocol::message::ToolArtifactRef {
+        result.artifact = Some(wem_protocol::agent::message::ToolArtifactRef {
             path: "/tmp/tool-result.txt".into(),
             original_bytes: 42_000,
         });

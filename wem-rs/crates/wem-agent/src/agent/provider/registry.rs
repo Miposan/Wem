@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{Provider, ProviderConfig, build_provider};
-use wem_protocol::provider::{ProviderInfo, normalize_model};
-use wem_protocol::session::AgentConfig;
+use wem_protocol::agent::config::AgentConfig;
+use wem_protocol::agent::provider::{ProviderInfo, normalize_model};
 
 /// 一个已注册模型对应的端点配置模板
 #[derive(Clone)]
@@ -208,7 +208,7 @@ impl ModelRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::provider::ModelInfo;
+    use wem_protocol::agent::provider::ModelInfo;
 
     fn config() -> ProviderConfig {
         ProviderConfig::default()

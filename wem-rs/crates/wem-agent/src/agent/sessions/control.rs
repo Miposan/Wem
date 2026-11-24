@@ -93,7 +93,7 @@ impl super::agent_tools::AgentControl for SessionControl {
     async fn list_agents(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::session::RosterEntry>, String> {
+    ) -> Result<Vec<wem_protocol::agent::session::RosterEntry>, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         Ok(s.roster().await.sub_agents)
     }

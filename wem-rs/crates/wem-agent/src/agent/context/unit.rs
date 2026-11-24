@@ -4,7 +4,7 @@
 //! 工具调用和它的结果必须一起保留或一起折叠，否则 Provider 会收到孤儿
 //! tool_use/tool_result。这里把有效消息派生成原子工作单元，压缩只落在单元间。
 
-use wem_protocol::message::{ContentBlock, Message, MessageKind};
+use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContextUnit {
@@ -120,8 +120,8 @@ mod tests {
 
     fn assistant_tool_call(id: &str) -> Message {
         Message::from_parts(
-            wem_protocol::message::MessageSender::new(
-                wem_protocol::message::MessageSender::ASSISTANT,
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::ASSISTANT,
             ),
             MessageKind::Assistant,
             vec![ContentBlock::ToolUse {
@@ -134,7 +134,9 @@ mod tests {
 
     fn tool_result(id: &str) -> Message {
         Message::from_parts(
-            wem_protocol::message::MessageSender::new(wem_protocol::message::MessageSender::TOOL),
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::TOOL,
+            ),
             MessageKind::ToolResult,
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),

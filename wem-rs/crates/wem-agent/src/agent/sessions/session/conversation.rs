@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use wem_protocol::event::{AgentEvent, AgentRunState};
-use wem_protocol::message::{Message, MessageKind, MessageSender};
-use wem_protocol::session::{RewindPoint, RewindPointKind, main_agent_key};
+use wem_protocol::agent::config::main_agent_key;
+use wem_protocol::agent::event::{AgentEvent, AgentRunState};
+use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
+use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
 
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::loop_runner::PersistFn;
@@ -223,7 +224,7 @@ impl Session {
         let msg = Message::from_parts(
             MessageSender::new(MessageSender::SYSTEM),
             MessageKind::Notice,
-            vec![wem_protocol::message::ContentBlock::Text {
+            vec![wem_protocol::agent::message::ContentBlock::Text {
                 text: notice.clone(),
             }],
         );
@@ -320,7 +321,7 @@ impl Session {
         let notice = Message::from_parts(
             MessageSender::new(MessageSender::SYSTEM),
             MessageKind::Notice,
-            vec![wem_protocol::message::ContentBlock::Text {
+            vec![wem_protocol::agent::message::ContentBlock::Text {
                 text: if restored_files == 0 {
                     "对话已回退到指定位置，后续内容不再作为上下文。".to_string()
                 } else {

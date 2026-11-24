@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use crate::agent::tasks::{BackgroundTaskManager, TaskRegistry};
 use tokio_util::sync::CancellationToken;
-use wem_protocol::event::AgentEvent;
-use wem_protocol::message::Message;
+use wem_protocol::agent::event::AgentEvent;
+use wem_protocol::agent::message::Message;
 
 use super::{SourceView, file_tracker::FileReadTracker};
 
@@ -46,9 +46,9 @@ pub struct ToolEnv {
 pub trait AskSink: Send + Sync {
     async fn ask(
         &self,
-        questions: Vec<wem_protocol::event::UserQuestion>,
+        questions: Vec<wem_protocol::agent::event::UserQuestion>,
         auto_resolution_ms: Option<u64>,
-    ) -> wem_protocol::event::QuestionReply;
+    ) -> wem_protocol::agent::event::QuestionReply;
 }
 
 /// 快照出口（编辑工具落盘前调用）：把目标文件原文存入本轮编辑快照点

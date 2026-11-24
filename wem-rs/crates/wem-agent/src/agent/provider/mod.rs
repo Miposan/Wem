@@ -30,4 +30,4 @@ pub use registry::ModelRegistry;
 // normalize_model 定义在 wem-protocol::provider（模型名规范跟着模型条目定义走），
 // re-export 保持各 wire 实现的 super::normalize_model 引用不变
 pub use types::*;
-pub use wem_protocol::provider::normalize_model;
+pub use wem_protocol::agent::provider::normalize_model;

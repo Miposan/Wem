@@ -499,7 +499,8 @@ mod tests {
     #[tokio::test]
     async fn click_unit_bar_after_real_render_switches_observe() {
         use crate::app::ObserveTarget;
-        use wem_protocol::session::{RosterEntry, SessionRoster};
+        use wem_protocol::agent::session::{RosterEntry, SessionRoster};
+
         let mut app = test_app().await;
         let e = |id: &str, status: &str| RosterEntry {
             id: id.into(),

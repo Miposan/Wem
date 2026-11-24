@@ -1,5 +1,5 @@
-use wem_protocol::context::{ContextLimits, DEFAULT_MAX_CONTEXT_TOKENS};
-use wem_protocol::session::AgentKind;
+use wem_protocol::agent::config::AgentKind;
+use wem_protocol::agent::context::{ContextLimits, DEFAULT_MAX_CONTEXT_TOKENS};
 
 /// 计算一个 Agent 当前 Step 可以使用的上下文额度。
 ///
@@ -23,8 +23,8 @@ pub(crate) fn effective_context_budget(
 #[cfg(test)]
 mod tests {
     use super::effective_context_budget;
-    use wem_protocol::context::ContextLimits;
-    use wem_protocol::session::AgentKind;
+    use wem_protocol::agent::config::AgentKind;
+    use wem_protocol::agent::context::ContextLimits;
 
     #[test]
     fn role_limits_are_independent_and_clamped_to_the_model_window() {
@@ -68,7 +68,7 @@ mod tests {
         let limits = ContextLimits::default();
         assert_eq!(
             effective_context_budget(AgentKind::Main, None, &limits),
-            wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS
+            wem_protocol::agent::context::DEFAULT_MAX_CONTEXT_TOKENS
         );
     }
 }

@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use wem_protocol::context::CompactStatus;
+use wem_protocol::agent::context::CompactStatus;
 
 use crate::app::App;
 use crate::app::units::EntityStatus;
@@ -79,8 +79,8 @@ impl App {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use wem_protocol::context::CompactStatus;
-    use wem_protocol::session::{RosterEntry, SessionRoster};
+    use wem_protocol::agent::context::CompactStatus;
+    use wem_protocol::agent::session::{RosterEntry, SessionRoster};
 
     use super::STALL_AFTER;
     use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};

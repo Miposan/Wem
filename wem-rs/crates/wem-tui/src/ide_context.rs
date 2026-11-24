@@ -70,7 +70,7 @@ const MAX_OPEN_TABS: usize = 100;
 
 /// IdeContext 实现 ContextFragment：来源 "ide"，正文 = 当前文件/选区/打开的标签。
 /// 对标 Codex ContextualUserFragment——XML 标签自描述，消息流可区分、可裁剪。
-impl wem_protocol::injection::ContextFragment for IdeContext {
+impl wem_protocol::agent::injection::ContextFragment for IdeContext {
     fn source(&self) -> &'static str {
         "ide"
     }
@@ -284,7 +284,7 @@ async fn fetch_inner(path: &str, workspace_root: &str) -> Option<IdeContext> {
 mod tests {
     use super::*;
     // .render() 来自 ContextFragment trait（实现处用全路径，测试经 trait 调用）
-    use wem_protocol::injection::ContextFragment;
+    use wem_protocol::agent::injection::ContextFragment;
 
     #[test]
     fn render_includes_active_file_and_request() {

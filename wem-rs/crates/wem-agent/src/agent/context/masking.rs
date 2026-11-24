@@ -12,7 +12,7 @@
 //! 让模型知道「这些不在上下文里，要细节就去检索」。原文不动账本、也不动
 //! 历史：需要时用 history_search 检索。
 
-use wem_protocol::message::{ContentBlock, Message, MessageKind};
+use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
 /// 一次机械压缩的产物
 pub(crate) struct FoldPlan {
@@ -153,7 +153,7 @@ fn source_label(kind: MessageKind) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wem_protocol::message::MessageSender;
+    use wem_protocol::agent::message::MessageSender;
 
     fn tool_result(id: &str, text: &str, is_error: bool) -> Message {
         Message::from_parts(

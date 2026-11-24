@@ -13,9 +13,9 @@ use wem_agent::agent::provider::ModelRegistry;
 use wem_agent::agent::sessions::{SessionManager, SessionManagerConfig};
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
-use wem_protocol::event::{QuestionOption, UserQuestion};
-use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
-use wem_protocol::session::{RosterEntry, SessionRoster};
+use wem_protocol::agent::event::{QuestionOption, UserQuestion};
+use wem_protocol::agent::provider::{ModelInfo, ProviderInfo, WireApi};
+use wem_protocol::agent::session::{RosterEntry, SessionRoster};
 
 use crate::app::App;
 use crate::app::agent_comm::PendingQuestionCtx;

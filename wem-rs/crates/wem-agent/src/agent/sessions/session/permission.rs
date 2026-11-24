@@ -3,9 +3,9 @@
 //! 变化的理由：人机协作的交互形态会变（审批、提问、环境上下文）。挂起者可能
 //! 是主 agent，也可能是任一子 agent——approval_id 是唯一路由键。
 
-use wem_protocol::event::{AgentRunState, QuestionResolution};
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::UserContext;
+use wem_protocol::agent::context::UserContext;
+use wem_protocol::agent::event::{AgentRunState, QuestionResolution};
+use wem_protocol::agent::permission::ApprovalDecision;
 
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::sessions::types::{
@@ -17,7 +17,7 @@ use super::state::Session;
 impl Session {
     /// 会话权限快照（/permissions 命令用）：规则（deny 组在前、组内按来源
     /// 优先级）+ 免打扰开关
-    pub async fn list_permissions(&self) -> wem_protocol::permission::PermissionSnapshot {
+    pub async fn list_permissions(&self) -> wem_protocol::agent::permission::PermissionSnapshot {
         let runtime = self.runtime();
         let permission = runtime.lock().await.permission.clone();
         permission.lock().await.snapshot()
@@ -70,7 +70,7 @@ impl Session {
     /// 只在主 runtime——不必像审批那样遍历成员表
     pub async fn resolve_question(
         &self,
-        reply: wem_protocol::event::QuestionReply,
+        reply: wem_protocol::agent::event::QuestionReply,
     ) -> Result<(), ResolveQuestionError> {
         let _lease = self
             .work_lease()

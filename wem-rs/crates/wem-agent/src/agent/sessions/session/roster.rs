@@ -9,14 +9,16 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{Mutex, broadcast};
 
-use wem_protocol::context::{
+use wem_protocol::agent::config::AgentKind;
+use wem_protocol::agent::context::{
     ContextEntry as SnapshotEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
     ContextTokenUsage, ContextToolDefinition, ContextToolSet,
 };
-use wem_protocol::event::AgentRunState;
-use wem_protocol::session::{
-    AgentHistoryEntry, AgentHistoryPage, AgentKind, AgentSnapshot, AgentUsageSnapshot,
-    PendingApprovalSnapshot, PendingQuestionSnapshot, RosterEntry, SessionRoster, SessionSnapshot,
+use wem_protocol::agent::event::AgentRunState;
+use wem_protocol::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
+use wem_protocol::agent::session::{RosterEntry, SessionRoster, SessionSnapshot};
+use wem_protocol::agent::snapshot::{
+    AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, AgentUsageSnapshot,
 };
 
 use crate::agent::context::effective_context_budget;
@@ -297,7 +299,9 @@ impl Session {
             .context
             .entries
             .iter()
-            .filter(|entry| entry.context_type() == wem_protocol::context::ContextType::Environment)
+            .filter(|entry| {
+                entry.context_type() == wem_protocol::agent::context::ContextType::Environment
+            })
             .count();
         let index = crate::agent::message_index::MessageIndex::from_messages(&messages);
         Ok(ContextSnapshot {
@@ -599,8 +603,8 @@ impl Session {
     }
 
     /// Session 元数据订阅的当前投影。
-    pub async fn metadata(&self) -> wem_protocol::session::SessionMetadataNotification {
-        wem_protocol::session::SessionMetadataNotification {
+    pub async fn metadata(&self) -> wem_protocol::agent::session::SessionMetadataNotification {
+        wem_protocol::agent::session::SessionMetadataNotification {
             session_id: self.id.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,

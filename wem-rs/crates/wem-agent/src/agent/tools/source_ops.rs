@@ -126,7 +126,7 @@ impl Tool for SourceList {
             let runtime_state =
                 ctx.resources
                     .plugin_host
-                    .state(&wem_protocol::session::PluginId::from_key(
+                    .state(&wem_protocol::plugin::PluginId::from_key(
                         source.id.as_str(),
                     ));
             out.push_str(&format!(
@@ -220,7 +220,7 @@ impl Tool for SourceGet {
                 "{:?}",
                 ctx.resources
                     .plugin_host
-                    .state(&wem_protocol::session::PluginId::from_key(
+                    .state(&wem_protocol::plugin::PluginId::from_key(
                         source.id.as_str()
                     ))
             )

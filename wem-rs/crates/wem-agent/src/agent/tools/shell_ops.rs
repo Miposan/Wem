@@ -512,7 +512,7 @@ mod tests {
                 let notice = notices.recv().await.expect("通知通道应保持打开");
                 if matches!(
                     notice.source,
-                    wem_protocol::session::InboundSource::TaskProgress { .. }
+                    wem_protocol::agent::run::InboundSource::TaskProgress { .. }
                 ) {
                     return notice;
                 }

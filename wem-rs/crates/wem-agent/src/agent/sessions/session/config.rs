@@ -3,7 +3,7 @@
 //! 变化的理由：可调的旋钮会变（模型、思考档位、可选来源）；落库纪律不变——
 //! 运行时锁只包住「读旧值 + 写新值」，持久层 IO 在锁外，失败再取锁回滚。
 
-use wem_protocol::session::{AgentConfig, AgentKind, main_agent_key};
+use wem_protocol::agent::config::{AgentConfig, AgentKind, main_agent_key};
 
 use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::tools::ToolRole;

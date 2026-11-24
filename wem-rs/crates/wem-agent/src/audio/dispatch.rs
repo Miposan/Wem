@@ -3,7 +3,7 @@
 //! 策略全在这里：空音频 / 大小上限 / 选后端 / key 解析 / wire 路由。
 //! 后端实现在 local.rs（本地 SenseVoice）与 openai.rs（HTTP），选型在 selection.rs。
 
-use wem_protocol::audio::{
+use wem_protocol::agent::audio::{
     ActiveBackend, AudioConfig, AudioError, AudioStatus, AudioWire, TranscribeSegment,
 };
 
@@ -63,7 +63,7 @@ pub fn status(cfg: &AudioConfig) -> AudioStatus {
 // ─── 内部 ──────────────────────────────────────────────────────
 
 /// 解析 provider 的 API key：明文 api_key 优先，否则读 env_key 环境变量
-fn resolve_api_key(provider: &wem_protocol::audio::AudioProvider) -> Option<String> {
+fn resolve_api_key(provider: &wem_protocol::agent::audio::AudioProvider) -> Option<String> {
     if let Some(k) = &provider.api_key
         && !k.is_empty()
     {

@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use wem_protocol::provider::WireApi;
+use wem_protocol::agent::provider::WireApi;
 
 use super::types::{Provider, ProviderConfig};
 use super::{anthropic_client, chat_client, responses_client};

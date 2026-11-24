@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 
 use crate::error::AppError;
-use wem_protocol::audio::{TranscribeParams, TranscribeResponse};
+use wem_protocol::agent::audio::{TranscribeParams, TranscribeResponse};
 
 use super::handler::{decode, mask_api_key, restore_api_keys, to_value};
 use crate::DaemonState;
@@ -59,8 +59,8 @@ async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppErr
 }
 
 /// 领域错误 → RPC 错误映射（类别决定错误码，附操作指引）
-fn audio_error(e: wem_protocol::audio::AudioError) -> AppError {
-    use wem_protocol::audio::AudioError;
+fn audio_error(e: wem_protocol::agent::audio::AudioError) -> AppError {
+    use wem_protocol::agent::audio::AudioError;
     match e {
         AudioError::NotConfigured => AppError::BadRequest(
             "未配置语音识别（设置 → 语音，或放置本地模型到数据根 models/asr/）".to_string(),

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
-use wem_protocol::session::main_agent_key;
+use wem_protocol::agent::config::main_agent_key;
 
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, ExecutionResources, RunHandle, WorkLease,

@@ -4,7 +4,7 @@
 //! 说明书加载和压缩兜底留在 pipeline；本模块只负责出口验证、角色投影和
 //! 组装产物构造，便于用同样输入做确定性测试。
 
-use wem_protocol::message::{Message, MessageKind, ProviderMessage, Role};
+use wem_protocol::agent::message::{Message, MessageKind, ProviderMessage, Role};
 
 use super::{ContextEntry, ModelContext};
 use crate::agent::tools::AgentToolSet;
@@ -62,7 +62,7 @@ pub(super) fn project(message: &Message) -> ProviderMessage {
     };
     let mut content = message.content.clone();
     for block in &mut content {
-        if let wem_protocol::message::ContentBlock::ToolResult {
+        if let wem_protocol::agent::message::ContentBlock::ToolResult {
             content,
             artifact: Some(artifact),
             ..
@@ -70,7 +70,7 @@ pub(super) fn project(message: &Message) -> ProviderMessage {
         {
             content.insert(
                 0,
-                wem_protocol::message::ContentBlock::Text {
+                wem_protocol::agent::message::ContentBlock::Text {
                     text: artifact.model_reference(),
                 },
             );
@@ -108,11 +108,11 @@ mod tests {
     fn static_headers_come_first_and_dynamic_updates_stay_in_the_tail() {
         let registry = crate::agent::tools::ToolRegistry::new();
         let update = Message::from_parts(
-            wem_protocol::message::MessageSender::new(
-                wem_protocol::message::MessageSender::ENVIRONMENT,
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::ENVIRONMENT,
             ),
             MessageKind::Environment,
-            vec![wem_protocol::message::ContentBlock::Text {
+            vec![wem_protocol::agent::message::ContentBlock::Text {
                 text: "<environment-update>drift</environment-update>".into(),
             }],
         );
@@ -164,7 +164,7 @@ mod tests {
         assert!(
             matches!(
                 messages[2].content.as_slice(),
-                [wem_protocol::message::ContentBlock::Text { text }]
+                [wem_protocol::agent::message::ContentBlock::Text { text }]
                     if text == "<environment-update>drift</environment-update>"
             ),
             "动态更新原样投影为尾部一条 user 消息"
@@ -296,26 +296,26 @@ mod tests {
             0,
         );
         let call = Message::from_parts(
-            wem_protocol::message::MessageSender::new(
-                wem_protocol::message::MessageSender::ASSISTANT,
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::ASSISTANT,
             ),
             MessageKind::Assistant,
-            vec![wem_protocol::message::ContentBlock::ToolUse {
+            vec![wem_protocol::agent::message::ContentBlock::ToolUse {
                 id: "call-1".into(),
                 name: "shell_exec".into(),
                 input: serde_json::json!({}),
             }],
         );
         let result = Message::from_parts(
-            wem_protocol::message::MessageSender::tool("shell_exec"),
+            wem_protocol::agent::message::MessageSender::tool("shell_exec"),
             MessageKind::ToolResult,
-            vec![wem_protocol::message::ContentBlock::ToolResult {
+            vec![wem_protocol::agent::message::ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),
-                content: vec![wem_protocol::message::ContentBlock::Text {
+                content: vec![wem_protocol::agent::message::ContentBlock::Text {
                     text: "x".repeat(20_000),
                 }],
                 is_error: false,
-                artifact: Some(wem_protocol::message::ToolArtifactRef {
+                artifact: Some(wem_protocol::agent::message::ToolArtifactRef {
                     path: "C:/tools/result.txt".into(),
                     original_bytes: 50_000,
                 }),
@@ -337,14 +337,14 @@ mod tests {
             .find(|block| {
                 matches!(
                     block,
-                    wem_protocol::message::ContentBlock::ToolResult { .. }
+                    wem_protocol::agent::message::ContentBlock::ToolResult { .. }
                 )
             })
             .expect("expected tool result");
-        let wem_protocol::message::ContentBlock::ToolResult { content, .. } = block else {
+        let wem_protocol::agent::message::ContentBlock::ToolResult { content, .. } = block else {
             panic!("expected tool result");
         };
-        let wem_protocol::message::ContentBlock::Text { text } = &content[0] else {
+        let wem_protocol::agent::message::ContentBlock::Text { text } = &content[0] else {
             panic!("expected artifact reference");
         };
         assert!(text.contains("C:/tools/result.txt"));

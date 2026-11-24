@@ -17,12 +17,14 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{Mutex, broadcast};
 
+use wem_protocol::agent::config::{AgentConfig, main_agent_key};
+use wem_protocol::agent::context::ContextLimits;
+use wem_protocol::agent::context::UserContext;
+use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::agent::session::SessionSummary;
+use wem_protocol::agent::snapshot::TaskOutputResult;
+
 use wem_protocol::config::Config;
-use wem_protocol::context::ContextLimits;
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{
-    AgentConfig, SessionSummary, TaskOutputResult, UserContext, main_agent_key,
-};
 
 use super::catalog::SessionCatalog;
 use super::control::SessionControl;
@@ -37,7 +39,7 @@ use crate::agent::runtime::{AgentEventStream, AgentRuntime};
 /// SessionManager 从全局配置接收的运行参数。
 #[derive(Debug, Clone)]
 pub struct SessionManagerConfig {
-    pub global_policy: wem_protocol::context::ContextPolicy,
+    pub global_policy: wem_protocol::agent::context::ContextPolicy,
     pub context_limits: ContextLimits,
     pub max_sub_agents: usize,
     pub idle_timeout_secs: u64,
@@ -46,7 +48,7 @@ pub struct SessionManagerConfig {
 impl Default for SessionManagerConfig {
     fn default() -> Self {
         Self {
-            global_policy: wem_protocol::context::ContextPolicy::default(),
+            global_policy: wem_protocol::agent::context::ContextPolicy::default(),
             context_limits: ContextLimits::default(),
             max_sub_agents: 10,
             idle_timeout_secs: 300,
@@ -236,7 +238,7 @@ impl SessionManager {
         &self,
         id: String,
         config: AgentConfig,
-        viewed: Vec<wem_protocol::message::Message>,
+        viewed: Vec<wem_protocol::agent::message::Message>,
     ) {
         let workspace = Session::derive_workspace(&config);
         let session_cancel = tokio_util::sync::CancellationToken::new();
@@ -705,7 +707,7 @@ impl SessionManager {
         id: &str,
         user_msg: String,
         request_id: Option<String>,
-        delivery: Option<wem_protocol::session::DeliveryMode>,
+        delivery: Option<wem_protocol::agent::run::DeliveryMode>,
         attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
         let session = self
@@ -738,7 +740,7 @@ impl SessionManager {
     pub async fn list_rewind_points(
         &self,
         id: &str,
-    ) -> Option<Vec<wem_protocol::session::RewindPoint>> {
+    ) -> Option<Vec<wem_protocol::agent::rewind::RewindPoint>> {
         self.commands()
             .load(id)
             .await
@@ -853,7 +855,7 @@ impl SessionManager {
     pub async fn resolve_question(
         &self,
         id: &str,
-        reply: wem_protocol::event::QuestionReply,
+        reply: wem_protocol::agent::event::QuestionReply,
     ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
         let session = self
             .commands()
@@ -878,7 +880,7 @@ impl SessionManager {
     pub async fn session_snapshot(
         &self,
         id: &str,
-    ) -> Result<wem_protocol::session::SessionSnapshot, SnapshotError> {
+    ) -> Result<wem_protocol::agent::session::SessionSnapshot, SnapshotError> {
         let session = self
             .commands()
             .load(id)
@@ -893,7 +895,7 @@ impl SessionManager {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<wem_protocol::session::AgentSnapshot, SnapshotError> {
+    ) -> Result<wem_protocol::agent::snapshot::AgentSnapshot, SnapshotError> {
         let session = self
             .commands()
             .load(id)
@@ -906,7 +908,7 @@ impl SessionManager {
         &self,
         id: &str,
         agent_id: &str,
-    ) -> Option<broadcast::Receiver<wem_protocol::session::AgentStreamEvent>> {
+    ) -> Option<broadcast::Receiver<wem_protocol::agent::event::AgentStreamEvent>> {
         let stream = self
             .commands()
             .load(id)
@@ -929,7 +931,7 @@ impl SessionManager {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<wem_protocol::session::AgentHistoryPage, SnapshotError> {
+    ) -> Result<wem_protocol::agent::snapshot::AgentHistoryPage, SnapshotError> {
         self.commands()
             .load(id)
             .await
@@ -970,7 +972,7 @@ impl SessionManager {
     pub async fn list_permissions(
         &self,
         id: &str,
-    ) -> Result<wem_protocol::permission::PermissionSnapshot, String> {
+    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String> {
         let session = self
             .commands()
             .load(id)
@@ -1058,7 +1060,7 @@ impl SessionManager {
     pub(super) fn subscribe_session_events(
         &self,
         id: &str,
-    ) -> Option<broadcast::Receiver<wem_protocol::session::AgentStreamEvent>> {
+    ) -> Option<broadcast::Receiver<wem_protocol::agent::event::AgentStreamEvent>> {
         self.get_event_sender(id).map(|stream| stream.subscribe())
     }
 }
@@ -1103,7 +1105,7 @@ mod tests {
         let mgr = SessionManager::new();
 
         // 助手：请求方 even 带了 working_dir 也被忽略（锚点由 daemon 统一决定）
-        let req = wem_protocol::session::CreateSessionRequest {
+        let req = wem_protocol::agent::session::CreateSessionRequest {
             global: Some(true),
             working_dir: Some("C:/somewhere/else".into()),
             ..Default::default()
@@ -1239,7 +1241,7 @@ mod tests {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::context::ContextEntry::ToolSet(tool_set) => Some(
+                wem_protocol::agent::context::ContextEntry::ToolSet(tool_set) => Some(
                     tool_set
                         .tools
                         .iter()
@@ -1270,7 +1272,7 @@ mod tests {
     #[tokio::test]
     async fn source_set_enabled_rejects_core_and_schema_overflow() {
         let mgr = SessionManager::new();
-        let policy = wem_protocol::context::ContextPolicy {
+        let policy = wem_protocol::agent::context::ContextPolicy {
             tool_schema_budget: 1,
             ..Default::default()
         };
@@ -1300,8 +1302,8 @@ mod tests {
     #[tokio::test]
     async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
         use crate::agent::runtime::DeliveryTiming;
-        use wem_protocol::event::AgentRunState;
-        use wem_protocol::session::DeliveryMode;
+        use wem_protocol::agent::event::AgentRunState;
+        use wem_protocol::agent::run::DeliveryMode;
 
         let mgr = SessionManager::new();
         let id = mgr
@@ -1404,14 +1406,14 @@ mod tests {
         let mut events_b = mgr.subscribe_session_events(&b).unwrap();
 
         mgr.get_session(&a).unwrap().event_sender().send(
-            wem_protocol::event::AgentEvent::RunSettled {
-                outcome: wem_protocol::session::RunOutcome::Completed,
+            wem_protocol::agent::event::AgentEvent::RunSettled {
+                outcome: wem_protocol::agent::run::RunOutcome::Completed,
             },
         );
         mgr.get_session(&b)
             .unwrap()
             .event_sender()
-            .send(wem_protocol::event::AgentEvent::TextDelta { text: "x".into() });
+            .send(wem_protocol::agent::event::AgentEvent::TextDelta { text: "x".into() });
 
         let event_a = events_a.recv().await.unwrap();
         let event_b = events_b.recv().await.unwrap();
@@ -1471,7 +1473,7 @@ mod tests {
             let event = event.expect("event channel open");
             if matches!(
                 &event.event,
-                wem_protocol::event::AgentEvent::InputQueued { text, .. }
+                wem_protocol::agent::event::AgentEvent::InputQueued { text, .. }
                     if text.contains("first finished")
             ) {
                 saw_notice = true;
@@ -1543,7 +1545,7 @@ mod tests {
                 Ok(Ok(event)) => assert!(
                     !matches!(
                         event.event,
-                        wem_protocol::event::AgentEvent::SystemNotice { ref text }
+                        wem_protocol::agent::event::AgentEvent::SystemNotice { ref text }
                             if text.contains("build ok")
                     ),
                     "任务完成通知不应广播到对话流"
@@ -1604,7 +1606,7 @@ mod tests {
             .runtime()
             .lock()
             .await
-            .set_state(wem_protocol::event::AgentRunState::Running);
+            .set_state(wem_protocol::agent::event::AgentRunState::Running);
 
         let snapshot = mgr
             .agent_snapshot(&id, "main", None, 10)
@@ -1612,7 +1614,7 @@ mod tests {
             .expect("main snapshot");
         assert_eq!(
             snapshot.run_state,
-            Some(wem_protocol::event::AgentRunState::Running)
+            Some(wem_protocol::agent::event::AgentRunState::Running)
         );
     }
 
@@ -1626,8 +1628,8 @@ mod tests {
         runtime.lock().await.enqueue(
             crate::agent::runtime::DeliveryTiming::NextTurn,
             "q1".into(),
-            wem_protocol::message::Message::user("queued"),
-            wem_protocol::session::InboundSource::User,
+            wem_protocol::agent::message::Message::user("queued"),
+            wem_protocol::agent::run::InboundSource::User,
         );
 
         let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");
@@ -1651,11 +1653,11 @@ mod tests {
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         let log = session.agent_message_log();
-        log.append(&wem_protocol::message::Message::user("hello"))
+        log.append(&wem_protocol::agent::message::Message::user("hello"))
             .unwrap();
         log.write(&crate::agent::sessions::history::HistoryWrite::RunEnded {
-            run: wem_protocol::session::RunEnded {
-                outcome: wem_protocol::session::RunOutcome::Failed,
+            run: wem_protocol::agent::run::RunEnded {
+                outcome: wem_protocol::agent::run::RunOutcome::Failed,
                 error: Some("boom".into()),
                 at: "2026-11-12T00:00:00Z".into(),
             },
@@ -1669,13 +1671,13 @@ mod tests {
         assert_eq!(snapshot.history.entries.len(), 2);
         assert_eq!(
             snapshot.last_run.unwrap().outcome,
-            wem_protocol::session::RunOutcome::Failed
+            wem_protocol::agent::run::RunOutcome::Failed
         );
     }
 
     #[tokio::test]
     async fn unload_session_requires_idle() {
-        use wem_protocol::event::AgentRunState;
+        use wem_protocol::agent::event::AgentRunState;
 
         let mgr = SessionManager::new();
         let id = mgr
@@ -1706,8 +1708,10 @@ mod tests {
         let session = mgr.get_session(&id).unwrap();
         let history = session.agent_message_log();
 
-        history.append(&wem_protocol::message::Message::user("帮我改文件"))?;
-        history.append(&wem_protocol::message::Message::assistant("已经改完"))?;
+        history.append(&wem_protocol::agent::message::Message::user("帮我改文件"))?;
+        history.append(&wem_protocol::agent::message::Message::assistant(
+            "已经改完",
+        ))?;
 
         let dir = std::env::temp_dir().join(format!("wem_rewind_bind_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1766,7 +1770,7 @@ mod tests {
         runtime
             .lock()
             .await
-            .set_state(wem_protocol::event::AgentRunState::Running);
+            .set_state(wem_protocol::agent::event::AgentRunState::Running);
 
         let session = mgr.get_session(&id).unwrap();
         let err = session

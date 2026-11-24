@@ -257,9 +257,9 @@ impl App {
                 // 占用率与状态栏芯片同源（EnvInfo::context_percent），不各算一遍
                 let ctx = if let Some(pct) = self.env.context_percent() {
                     let compact_tag = match self.env.compact {
-                        wem_protocol::context::CompactStatus::Running => "（后台压缩中）",
-                        wem_protocol::context::CompactStatus::Pending => "（压缩待应用）",
-                        wem_protocol::context::CompactStatus::Idle => "",
+                        wem_protocol::agent::context::CompactStatus::Running => "（后台压缩中）",
+                        wem_protocol::agent::context::CompactStatus::Pending => "（压缩待应用）",
+                        wem_protocol::agent::context::CompactStatus::Idle => "",
                     };
                     format!(
                         "{} / {} ({}%){}",

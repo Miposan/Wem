@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
-use wem_protocol::message::ContentBlock;
+use wem_protocol::agent::message::ContentBlock;
 
 /// read_file 缺省分页上限（不显式传 limit 时的最大行数；对齐 Claude Code 的 2000）
 const DEFAULT_MAX_LINES: usize = 2000;

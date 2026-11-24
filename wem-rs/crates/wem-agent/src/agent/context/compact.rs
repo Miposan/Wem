@@ -8,7 +8,7 @@
 
 use tokio::time::{Duration, timeout};
 
-use wem_protocol::message::{ContentBlock, Message, MessageKind, ProviderMessage};
+use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ProviderMessage};
 
 use super::ContextManager;
 use super::unit::select_compact_split;
@@ -269,7 +269,7 @@ fn merge_file_paths(previous: &str, next: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wem_protocol::message::MessageSender;
+    use wem_protocol::agent::message::MessageSender;
 
     /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
     /// 摘要产物里若仍残留伪调用标记，要被发现（只告警、不改写）

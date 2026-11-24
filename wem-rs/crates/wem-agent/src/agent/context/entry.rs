@@ -3,8 +3,8 @@
 //! 环境条目和对话消息共用一份列表，由 `ContextType` 区分。这样既保留真实
 //! 输入顺序，也避免把 System、工具声明和运行时信息塞进历史消息。
 
-use wem_protocol::context::ContextType;
-use wem_protocol::message::Message;
+use wem_protocol::agent::context::ContextType;
+use wem_protocol::agent::message::Message;
 
 use crate::agent::tools::AgentToolSet;
 

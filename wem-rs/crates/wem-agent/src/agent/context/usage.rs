@@ -5,8 +5,8 @@
 
 use std::collections::VecDeque;
 
-use wem_protocol::context::{CompactStatus, ContextUsageSample};
-use wem_protocol::message::{ContentBlock, Message, MessageKind};
+use wem_protocol::agent::context::{CompactStatus, ContextUsageSample};
+use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
 use crate::agent::provider::ToolDef;
 
@@ -306,7 +306,7 @@ fn estimate_text_tokens(text: &str) -> u32 {
 mod tests {
     use super::{ContextEntry, RECENT_USAGE_SNAPSHOT_LIMIT, UsageState, estimate_tools};
     use crate::agent::provider::ToolDef;
-    use wem_protocol::context::CompactStatus;
+    use wem_protocol::agent::context::CompactStatus;
 
     /// 显示与压缩触发必须同源：provider 记的 token 比本地估算多时，
     /// used 采信 provider 数（此前压缩只看本地估算，于是「显示 91% 却不触发」）

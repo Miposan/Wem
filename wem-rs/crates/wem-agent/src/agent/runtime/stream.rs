@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::broadcast;
-use wem_protocol::event::AgentEvent;
-use wem_protocol::session::AgentStreamEvent;
+use wem_protocol::agent::event::AgentEvent;
+use wem_protocol::agent::event::AgentStreamEvent;
 
 const EVENT_CAPACITY: usize = 256;
 
@@ -81,7 +81,7 @@ impl std::fmt::Debug for AgentEventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::event::AgentEvent;
+    use wem_protocol::agent::event::AgentEvent;
 
     #[tokio::test]
     async fn stream_is_isolated_and_sequenced() {
@@ -91,7 +91,7 @@ mod tests {
         let mut second_rx = second.subscribe();
 
         first.send(AgentEvent::RunSettled {
-            outcome: wem_protocol::session::RunOutcome::Completed,
+            outcome: wem_protocol::agent::run::RunOutcome::Completed,
         });
         second.send(AgentEvent::TextDelta { text: "sub".into() });
 

@@ -6,9 +6,10 @@
 
 use std::sync::Arc;
 
-use wem_protocol::context::{CompactStatus, ContextPolicy};
-use wem_protocol::message::Message;
-use wem_protocol::session::{AgentConfig, UserContext};
+use wem_protocol::agent::config::AgentConfig;
+use wem_protocol::agent::context::UserContext;
+use wem_protocol::agent::context::{CompactStatus, ContextPolicy};
+use wem_protocol::agent::message::Message;
 
 use crate::agent::provider::{Provider, TokenUsage};
 use crate::agent::runtime::loop_runner::PersistFn;
@@ -140,7 +141,7 @@ impl ModelContext {
     }
 
     /// 按列表顺序把消息、Hook 和后续 Runtime 更新投影为 ProviderMessage。
-    pub(crate) fn provider_messages(&self) -> Vec<wem_protocol::message::ProviderMessage> {
+    pub(crate) fn provider_messages(&self) -> Vec<wem_protocol::agent::message::ProviderMessage> {
         self.entries
             .iter()
             .filter_map(|entry| match entry {
@@ -150,7 +151,7 @@ impl ModelContext {
                 ContextEntry::Runtime {
                     initial: false,
                     content,
-                } => Some(wem_protocol::message::ProviderMessage::user(content)),
+                } => Some(wem_protocol::agent::message::ProviderMessage::user(content)),
                 ContextEntry::System(_)
                 | ContextEntry::ToolSet(_)
                 | ContextEntry::Runtime { initial: true, .. } => None,
@@ -214,7 +215,7 @@ pub(crate) struct ContextManager {
     agent_roster: String,
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
     /// AgentRuntime——它是环境信息，与组装同域）
-    user_context: wem_protocol::session::UserContext,
+    user_context: wem_protocol::agent::context::UserContext,
     /// 项目说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
     /// 之后组装热路径不再做文件 IO（说明书在会话期视作稳定）
     project_doc: Option<String>,
@@ -258,7 +259,7 @@ impl ContextManager {
             env_baselined_at: None,
             env_rebaseline_pending: false,
             agent_roster: String::new(),
-            user_context: wem_protocol::session::UserContext::default(),
+            user_context: wem_protocol::agent::context::UserContext::default(),
             project_doc: None,
 
             turn_model: None,
@@ -280,12 +281,12 @@ impl ContextManager {
     }
 
     /// 用户上下文（loop 组装读；环境层来源）
-    pub(crate) fn user_context(&self) -> &wem_protocol::session::UserContext {
+    pub(crate) fn user_context(&self) -> &wem_protocol::agent::context::UserContext {
         &self.user_context
     }
 
     /// 更新用户上下文（update_context RPC 写这里）
-    pub(crate) fn set_user_context(&mut self, ctx: wem_protocol::session::UserContext) {
+    pub(crate) fn set_user_context(&mut self, ctx: wem_protocol::agent::context::UserContext) {
         self.user_context = ctx;
     }
 
@@ -656,8 +657,8 @@ impl ContextManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::context::CompactStatus;
-    use wem_protocol::message::MessageKind;
+    use wem_protocol::agent::context::CompactStatus;
+    use wem_protocol::agent::message::MessageKind;
 
     /// 环境基线只在首次 / 压缩后 / 长时间空闲后重建：普通变动（git 状态、
     /// IDE 上下文）走尾部增量，前缀保持不动，prompt cache 才命中得了
@@ -797,7 +798,7 @@ mod tests {
         assert!(cm.mark_compact_done(
             job_id,
             super::compact::CompactOutcome {
-                summary: wem_protocol::message::Message::user("s"),
+                summary: wem_protocol::agent::message::Message::user("s"),
                 keep_tail: 0,
                 base_len: 10,
             }
@@ -823,7 +824,7 @@ mod tests {
         assert!(!cm.mark_compact_done(
             old_job,
             super::compact::CompactOutcome {
-                summary: wem_protocol::message::Message::user("old"),
+                summary: wem_protocol::agent::message::Message::user("old"),
                 keep_tail: 0,
                 base_len: 0,
             }
@@ -843,7 +844,7 @@ mod tests {
         assert!(!cm.mark_compact_done(
             old_job,
             super::compact::CompactOutcome {
-                summary: wem_protocol::message::Message::user("old"),
+                summary: wem_protocol::agent::message::Message::user("old"),
                 keep_tail: 0,
                 base_len: 0,
             }
@@ -855,7 +856,7 @@ mod tests {
         assert!(!cm.mark_compact_done(
             switched_job,
             super::compact::CompactOutcome {
-                summary: wem_protocol::message::Message::user("old"),
+                summary: wem_protocol::agent::message::Message::user("old"),
                 keep_tail: 0,
                 base_len: 0,
             }
@@ -983,15 +984,15 @@ mod tests {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let mut cm = cm_with(ContextPolicy::default());
         for i in 0..6 {
-            cm.append_message(wem_protocol::message::Message::user(format!("m{i}")));
+            cm.append_message(wem_protocol::agent::message::Message::user(format!("m{i}")));
         }
         // 后台基于前 6 条做摘要（base_len=6，尾部保 m4/m5），压缩期间又落了 2 条
-        cm.append_message(wem_protocol::message::Message::user("after-1"));
-        let mut after2 = wem_protocol::message::Message::user("after-2");
+        cm.append_message(wem_protocol::agent::message::Message::user("after-1"));
+        let mut after2 = wem_protocol::agent::message::Message::user("after-2");
         after2.kind = MessageKind::ToolResult;
         cm.append_message(after2);
         let outcome = CompactOutcome {
-            summary: wem_protocol::message::Message::user("summary"),
+            summary: wem_protocol::agent::message::Message::user("summary"),
             keep_tail: 2,
             base_len: 6,
         };
@@ -1009,7 +1010,7 @@ mod tests {
 
         // 过期守卫：base_len 超过当前长度（期间发生过其他折叠）→ 拒绝应用
         let stale = CompactOutcome {
-            summary: wem_protocol::message::Message::user("stale"),
+            summary: wem_protocol::agent::message::Message::user("stale"),
             keep_tail: 0,
             base_len: 999,
         };

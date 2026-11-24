@@ -10,8 +10,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use wem_protocol::event::{AgentEvent, QuestionReply, QuestionResolution};
-use wem_protocol::session::RunOutcome;
+use wem_protocol::agent::event::{AgentEvent, QuestionReply, QuestionResolution};
+use wem_protocol::agent::run::RunOutcome;
 use wem_tui::daemon_api::DaemonApi;
 
 /// 非交互执行主流程。返回进程退出码（0 成功 / 1 失败）
@@ -30,7 +30,7 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
         }
     };
 
-    let req = wem_protocol::session::CreateSessionRequest {
+    let req = wem_protocol::agent::session::CreateSessionRequest {
         working_dir: Some(working_dir.to_string_lossy().into_owned()),
         ..Default::default()
     };
@@ -58,7 +58,7 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                 request_id: format!("headless-{millis}"),
                 // headless 是单发模式：一次一个 prompt，没有「忙时排队」的
                 // 竞态，显式写死档位以免将来协议缺省漂移改掉这里的语义
-                delivery: wem_protocol::session::DeliveryMode::FollowUp,
+                delivery: wem_protocol::agent::run::DeliveryMode::FollowUp,
                 attachments: Vec::new(),
             },
         )
@@ -96,7 +96,7 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                     .resolve_permission(
                         &session_id,
                         &approval_id,
-                        &wem_protocol::permission::ApprovalDecision::Deny,
+                        &wem_protocol::agent::permission::ApprovalDecision::Deny,
                     )
                     .await;
                 refused = true;

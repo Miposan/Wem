@@ -7,10 +7,10 @@ use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
-use wem_protocol::provider::WireApi;
+use wem_protocol::agent::provider::WireApi;
 
 // 消息模型（协议类型，re-export）
-pub use wem_protocol::message::{ContentBlock, Message, ProviderMessage, Role};
+pub use wem_protocol::agent::message::{ContentBlock, Message, ProviderMessage, Role};
 
 // ─── 工具定义 ──────────────────────────────────────────────
 

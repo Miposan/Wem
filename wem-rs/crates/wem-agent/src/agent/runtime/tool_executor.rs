@@ -15,8 +15,8 @@ use tokio::sync::Mutex;
 
 use super::loop_runner::{AgentLoop, MAX_TOOL_CONCURRENCY, PendingToolCall};
 use super::stream::AgentEventStream;
-use wem_protocol::event::{AgentEvent, AgentRunState};
-use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
+use wem_protocol::agent::event::{AgentEvent, AgentRunState};
+use wem_protocol::agent::permission::{ApprovalDecision, Decision, DecisionReason};
 
 use super::agent::{PendingApproval, PendingInteraction, PendingQuestion};
 use crate::agent::permission::ToolFacts;
@@ -508,9 +508,9 @@ impl AgentLoop {
         match entry {
             Some(e) => {
                 if let Some(source) = &e.source {
-                    ctx.resources.plugin_host.ensure_running(
-                        &wem_protocol::session::PluginId::from_key(source.as_str()),
-                    );
+                    ctx.resources
+                        .plugin_host
+                        .ensure_running(&wem_protocol::plugin::PluginId::from_key(source.as_str()));
                 }
                 match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
                     e.tool().execute(args, ctx),
@@ -813,10 +813,10 @@ struct LoopAskSink {
 
 /// 引擎侧放弃的回执：这些收尾都不是用户的选择，不能标成「用户作答」——
 /// 模型据此保守处理，历史上也看得出「没人答」而不是「答了空」
-fn dismissed_reply() -> wem_protocol::event::QuestionReply {
-    wem_protocol::event::QuestionReply {
+fn dismissed_reply() -> wem_protocol::agent::event::QuestionReply {
+    wem_protocol::agent::event::QuestionReply {
         answers: Vec::new(),
-        resolution: wem_protocol::event::QuestionResolution::Dismissed,
+        resolution: wem_protocol::agent::event::QuestionResolution::Dismissed,
     }
 }
 
@@ -824,10 +824,10 @@ fn dismissed_reply() -> wem_protocol::event::QuestionReply {
 impl crate::agent::tools::AskSink for LoopAskSink {
     async fn ask(
         &self,
-        questions: Vec<wem_protocol::event::UserQuestion>,
+        questions: Vec<wem_protocol::agent::event::UserQuestion>,
         auto_resolution_ms: Option<u64>,
-    ) -> wem_protocol::event::QuestionReply {
-        let (tx, rx) = tokio::sync::oneshot::channel::<wem_protocol::event::QuestionReply>();
+    ) -> wem_protocol::agent::event::QuestionReply {
+        let (tx, rx) = tokio::sync::oneshot::channel::<wem_protocol::agent::event::QuestionReply>();
         {
             let mut rt = self.runtime.lock().await;
             // 已有挂起交互（审批或另一提问）不排队：按放弃返回，模型可稍后重试

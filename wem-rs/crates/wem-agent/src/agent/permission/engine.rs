@@ -7,8 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
-use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
-use wem_protocol::permission::{
+use wem_protocol::agent::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
+use wem_protocol::agent::permission::{
     Behavior, PermissionRule, PermissionSnapshot, RuleSource, RuleValue,
 };
 

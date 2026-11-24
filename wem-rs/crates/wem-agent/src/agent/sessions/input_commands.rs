@@ -6,7 +6,7 @@
 //! claim_pending_queued_inputs 原样转成正式消息并销账（转正与删账同一事务，
 //! 并发装载或中途崩溃都不会重投两次）。
 
-use wem_protocol::message::Message;
+use wem_protocol::agent::message::Message;
 
 pub const MAIN_ACTOR: &str = "main";
 
@@ -14,7 +14,7 @@ pub const MAIN_ACTOR: &str = "main";
 pub enum InputCommand {
     Enqueue {
         id: String,
-        delivery: wem_protocol::session::DeliveryMode,
+        delivery: wem_protocol::agent::run::DeliveryMode,
         message: Message,
     },
     Claim {

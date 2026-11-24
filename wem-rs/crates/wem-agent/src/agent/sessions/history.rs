@@ -5,8 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use wem_protocol::message::Message;
-use wem_protocol::session::RunEnded;
+use wem_protocol::agent::message::Message;
+use wem_protocol::agent::run::RunEnded;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

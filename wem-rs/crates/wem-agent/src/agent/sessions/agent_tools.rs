@@ -76,7 +76,7 @@ pub trait AgentControl: Send + Sync {
     async fn list_agents(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::session::RosterEntry>, String>;
+    ) -> Result<Vec<wem_protocol::agent::session::RosterEntry>, String>;
 
     /// 子 agent 池占用（已用, 上限）。agent_list 据此在接近上限时提醒释放——
     /// 提醒只在模型主动看名单时出现，不打断它的工作

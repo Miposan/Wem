@@ -358,7 +358,7 @@ mod tests {
             "shell_exec".into(),
             serde_json::json!({}),
             "需要确认".into(),
-            wem_protocol::permission::DecisionReason::Default,
+            wem_protocol::agent::permission::DecisionReason::Default,
             vec![],
         ));
         let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
@@ -406,7 +406,7 @@ mod tests {
     async fn question_panel_sits_below_history() {
         use crate::app::ChatEntry;
         use crate::app::agent_comm::PendingQuestionCtx;
-        use wem_protocol::event::{QuestionOption, UserQuestion};
+        use wem_protocol::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
         app.main.chat.push_entry(ChatEntry::UserMessage {
@@ -489,7 +489,7 @@ mod tests {
     #[tokio::test]
     async fn question_free_text_cursor_and_wrap() {
         use crate::app::agent_comm::{FreeText, PendingQuestionCtx};
-        use wem_protocol::event::{QuestionOption, UserQuestion};
+        use wem_protocol::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
         let mut free = FreeText::new();

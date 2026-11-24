@@ -706,7 +706,7 @@ impl AnthropicStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::message::{ContentBlock, Role};
+    use wem_protocol::agent::message::{ContentBlock, Role};
 
     #[test]
     fn image_block_vision_on_off() {

@@ -61,7 +61,7 @@ mod tests {
             crate::agent::tools::ToolRole::Main,
             &[],
             &[],
-            wem_protocol::context::ContextPolicy::default().tool_schema_budget,
+            wem_protocol::agent::context::ContextPolicy::default().tool_schema_budget,
         )
     }
 
