@@ -1,8 +1,9 @@
-//! workspaces.* / documents.* / blocks.* / assets.* 的处理：解参数，找到工作空间，调工作空间或索引，
-//! 交结果。
+//! workspaces.* / documents.* / blocks.* / assets.* 的处理：解参数，调知识库的
+//! 用例入口，交结果。
 //!
-//! 这里没有业务规则。树合不合法、位置找不找得到、版本新不新，都是工作空间和块操作的事，
-//! 它们报的错由 AppError 翻译成错误码。句柄对不上是工作空间没有打开，也翻译成「找不到」。
+//! 这里没有业务规则，也不认识下层的东西：锁、块操作、索引、变更事件都在知识库
+//! （crate::knowledge）那一侧。它们报的错由 AppError 翻译成错误码，句柄对不上是
+//! 工作空间没有打开，也翻译成「找不到」。
 //!
 //! 工作空间是一个文件夹加它的 .wem。先打开一个文件夹成为工作空间，拿到它的句柄，下面的方法
 //! 都带着这个句柄。
@@ -10,29 +11,25 @@
 //! 一篇文档是一棵块树。打开它拿整棵树。每个改动做完，把新的树和新的版本号一起交回来，
 //! 调用方不用自己算改动落在了哪里。
 //!
-//! 查反链、搜正文只碰索引，取块只碰索引和包，都不占工作空间的锁：一个正在改文档的人
-//! 不该挡住别人看反链和预览。
+//! 查反链、搜正文、取块只读不占锁：一个正在改文档的人不该挡住别人看反链和预览。
 //!
 //! 改动的请求都可以带 version，是调用方读到的版本。带了，而文档此后被别人改过，
 //! 请求就被拒绝。人的操作按锚点生效，不带它；AI 的操作应该带。
 
 use std::path::Path;
-use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wem_knowledge::editing::{self, OpError};
-use wem_knowledge::index::{DocEntry, RefKind};
 use wem_protocol::knowledge::{
     AssetsPutParams, BlockChange, BlockNode, BlocksLookupParams, BlocksLookupResult,
-    BlocksRefsParams, BlocksRefsResult, DocTree, DocumentSummary, Position, SearchHit,
-    WorkspacesCloseParams, WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
+    BlocksRefsParams, BlocksRefsResult, Position, WorkspacesCloseParams, WorkspacesListResult,
+    WorkspacesOpenParams, WorkspacesOpenResult,
 };
 use wem_protocol::rpc::methods as m;
 
 use super::handler::{decode, decode_base64, to_value};
 use crate::error::AppError;
-use crate::knowledge::{Knowledge, KnowledgeEvent, OpenWorkspace};
+use crate::knowledge::Knowledge;
 
 // ─── 参数 ────────────────────────────────────────────────────────
 
@@ -125,16 +122,13 @@ struct DeleteBlockParams {
     version: Option<String>,
 }
 
-/// 全文搜索默认返回的条数上限
-const DEFAULT_SEARCH_LIMIT: usize = 50;
-
 #[derive(Deserialize)]
 struct SearchParams {
     workspace: String,
     query: String,
     /// 只搜这一篇。不给就搜整个工作空间。
     doc_id: Option<String>,
-    /// 最多回几条。默认 DEFAULT_SEARCH_LIMIT。
+    /// 最多回几条。不给用知识库那边的默认值。
     limit: Option<usize>,
 }
 
@@ -185,60 +179,38 @@ pub(super) fn handle_document(
     match method {
         m::DOCUMENTS_LIST => {
             let p: WorkspaceParams = decode(params)?;
-            let documents: Vec<DocumentSummary> = opened(knowledge, &p.workspace)?
-                .read()
-                .index()
-                .docs()?
-                .into_iter()
-                .map(summary)
-                .collect();
+            let documents = knowledge.list_documents(&p.workspace)?;
             to_value(json!({ "documents": documents }))
         }
         m::DOCUMENTS_GET => {
             let p: DocParams = decode(params)?;
-            to_value(
-                opened(knowledge, &p.workspace)?
-                    .edit(|workspace| workspace.open_document(&p.doc_id))?,
-            )
+            to_value(knowledge.document(&p.workspace, &p.doc_id)?)
         }
         m::DOCUMENTS_CREATE => {
             let p: CreateDocumentParams = decode(params)?;
-            let opened = opened(knowledge, &p.workspace)?
-                .edit(|workspace| workspace.create(&p.folder, &p.title))?;
-            knowledge.announce(KnowledgeEvent::Changed {
-                workspace: p.workspace,
-                doc_id: opened.document.id.clone(),
-            });
-            to_value(opened)
+            to_value(knowledge.create_document(&p.workspace, &p.folder, &p.title)?)
         }
         m::DOCUMENTS_RENAME => {
             let p: RenameDocumentParams = decode(params)?;
-            let opened = opened(knowledge, &p.workspace)?
-                .edit(|workspace| workspace.rename(&p.doc_id, p.version.as_deref(), &p.title))?;
-            knowledge.announce(KnowledgeEvent::Changed {
-                workspace: p.workspace,
-                doc_id: p.doc_id,
-            });
-            to_value(opened)
+            to_value(knowledge.rename_document(
+                &p.workspace,
+                &p.doc_id,
+                p.version.as_deref(),
+                &p.title,
+            )?)
         }
         m::DOCUMENTS_MOVE => {
             let p: MoveDocumentParams = decode(params)?;
-            let opened = opened(knowledge, &p.workspace)?
-                .edit(|workspace| workspace.move_to(&p.doc_id, p.version.as_deref(), &p.folder))?;
-            knowledge.announce(KnowledgeEvent::Changed {
-                workspace: p.workspace,
-                doc_id: p.doc_id,
-            });
-            to_value(opened)
+            to_value(knowledge.move_document(
+                &p.workspace,
+                &p.doc_id,
+                p.version.as_deref(),
+                &p.folder,
+            )?)
         }
         m::DOCUMENTS_DELETE => {
             let p: DeleteDocumentParams = decode(params)?;
-            opened(knowledge, &p.workspace)?
-                .edit(|workspace| workspace.delete(&p.doc_id, p.version.as_deref()))?;
-            knowledge.announce(KnowledgeEvent::Deleted {
-                workspace: p.workspace,
-                doc_id: p.doc_id,
-            });
+            knowledge.delete_document(&p.workspace, &p.doc_id, p.version.as_deref())?;
             to_value(json!({ "ok": true }))
         }
         _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
@@ -256,79 +228,67 @@ pub(super) fn handle_block(
     match method {
         m::BLOCKS_INSERT => {
             let p: InsertBlockParams = decode(params)?;
-            change(
-                knowledge,
+            to_value(knowledge.insert_block(
                 &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
-                |tree| editing::insert(tree, p.at, p.block),
-            )
+                p.at,
+                p.block,
+            )?)
         }
         m::BLOCKS_UPDATE => {
             let p: UpdateBlockParams = decode(params)?;
-            change(
-                knowledge,
+            to_value(knowledge.update_block(
                 &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
-                |tree| editing::update(tree, &p.block_id, p.change),
-            )
+                &p.block_id,
+                p.change,
+            )?)
         }
         m::BLOCKS_MOVE => {
             let p: MoveBlockParams = decode(params)?;
-            change(
-                knowledge,
+            to_value(knowledge.move_block(
                 &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
-                |tree| editing::move_node(tree, &p.block_id, p.to),
-            )
+                &p.block_id,
+                p.to,
+            )?)
         }
         m::BLOCKS_DELETE => {
             let p: DeleteBlockParams = decode(params)?;
-            change(
-                knowledge,
+            to_value(knowledge.delete_block(
                 &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
-                |tree| editing::delete(tree, &p.block_id),
-            )
+                &p.block_id,
+            )?)
         }
         m::BLOCKS_SEARCH => {
             let p: SearchParams = decode(params)?;
-            let limit = p.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
-            let hits: Vec<SearchHit> = opened(knowledge, &p.workspace)?.read().index().search(
-                &p.query,
-                p.doc_id.as_deref(),
-                limit,
-            )?;
+            let hits =
+                knowledge.search_blocks(&p.workspace, &p.query, p.doc_id.as_deref(), p.limit)?;
             to_value(json!({ "hits": hits }))
         }
         m::BLOCKS_REFS => {
             let p: BlocksRefsParams = decode(params)?;
             // 按块查和按文档查二选一
-            let (target, kind) = match (p.block_id, p.doc_id) {
-                (Some(block_id), None) => (block_id, RefKind::Block),
-                (None, Some(doc_id)) => (doc_id, RefKind::Doc),
+            let refs = match (p.block_id, p.doc_id) {
+                (Some(block_id), None) => knowledge.refs_to_block(&p.workspace, &block_id)?,
+                (None, Some(doc_id)) => knowledge.refs_to_doc(&p.workspace, &doc_id)?,
                 _ => {
                     return Err(AppError::BadRequest(
                         "block_id 和 doc_id 要给且只给一个".to_string(),
                     ));
                 }
             };
-            to_value(BlocksRefsResult {
-                refs: opened(knowledge, &p.workspace)?
-                    .read()
-                    .index()
-                    .refs_to(&target, kind)?,
-            })
+            to_value(BlocksRefsResult { refs })
         }
         m::BLOCKS_LOOKUP => {
             let p: BlocksLookupParams = decode(params)?;
             to_value(BlocksLookupResult {
-                blocks: opened(knowledge, &p.workspace)?
-                    .read()
-                    .lookup(&p.block_ids)?,
+                blocks: knowledge.lookup_blocks(&p.workspace, &p.block_ids)?,
             })
         }
         _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
@@ -348,56 +308,15 @@ pub(super) fn handle_asset(
             let p: AssetsPutParams = decode(params)?;
             let bytes = decode_base64(&p.data)
                 .map_err(|error| AppError::BadRequest(format!("data 解不开 base64: {error}")))?;
-            let put = opened(knowledge, &p.workspace)?.edit(|workspace| {
-                workspace.put_asset(&p.doc_id, p.version.as_deref(), bytes, p.mime.as_deref())
-            })?;
-            knowledge.announce(KnowledgeEvent::Changed {
-                workspace: p.workspace,
-                doc_id: p.doc_id,
-            });
-            to_value(put)
+            to_value(knowledge.put_asset(
+                &p.workspace,
+                &p.doc_id,
+                p.version.as_deref(),
+                bytes,
+                p.mime.as_deref(),
+            )?)
         }
         _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
-    }
-}
-
-// ─── 辅助 ────────────────────────────────────────────────────────
-
-/// 按句柄找打开着的工作空间。找不到是句柄不对，比如这个工作空间已经被关掉。
-fn opened(knowledge: &Knowledge, handle: &str) -> Result<Arc<OpenWorkspace>, AppError> {
-    knowledge
-        .opened(handle)
-        .ok_or_else(|| AppError::NotFound(format!("没有打开句柄是 {handle} 的工作空间")))
-}
-
-/// 在一篇文档上做一个块操作，把改完的树交回去，再告诉所有连接这篇文档变了。
-fn change(
-    knowledge: &Knowledge,
-    workspace: &str,
-    doc_id: &str,
-    version: Option<&str>,
-    operation: impl FnOnce(&mut DocTree) -> Result<(), OpError>,
-) -> Result<Value, AppError> {
-    let opened = opened(knowledge, workspace)?
-        .edit(|workspace| workspace.edit(doc_id, version, operation))?;
-    knowledge.announce(KnowledgeEvent::Changed {
-        workspace: workspace.to_string(),
-        doc_id: doc_id.to_string(),
-    });
-    to_value(opened)
-}
-
-/// 索引里的一行，变成列表里的一篇。文件夹是路径去掉文件名那一段。
-fn summary(doc: DocEntry) -> DocumentSummary {
-    let folder = doc
-        .path
-        .rsplit_once('/')
-        .map(|(folder, _)| folder)
-        .unwrap_or_default();
-    DocumentSummary {
-        doc_id: doc.doc_id,
-        title: doc.title,
-        folder: folder.to_string(),
     }
 }
 
@@ -411,6 +330,7 @@ mod tests {
     use wem_knowledge::wemd::Package;
 
     use super::*;
+    use crate::knowledge::KnowledgeEvent;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
 
@@ -419,13 +339,6 @@ mod tests {
     struct Fixture {
         knowledge: Arc<Knowledge>,
         workspace: String,
-    }
-
-    impl Fixture {
-        /// 只读地拿这个工作空间。
-        fn opened(&self) -> Arc<OpenWorkspace> {
-            self.knowledge.opened(&self.workspace).unwrap()
-        }
     }
 
     fn knowledge(root: &Path) -> Fixture {
@@ -674,9 +587,12 @@ mod tests {
             KnowledgeEvent::Changed { workspace, doc_id: changed } if workspace == knowledge.workspace && changed == doc_id
         ));
 
-        let asset = knowledge.opened().read().asset(doc_id, asset_id).unwrap();
-        assert_eq!(asset.bytes, PNG);
-        assert_eq!(asset.mime(), "image/png");
+        let (mime, bytes) = knowledge
+            .knowledge
+            .asset(&knowledge.workspace, doc_id, asset_id)
+            .unwrap();
+        assert_eq!(bytes, PNG);
+        assert_eq!(mime, "image/png");
 
         // 同一份内容再放一次，还是同一个 ID
         let again = call(

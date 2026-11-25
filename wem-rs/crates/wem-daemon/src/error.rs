@@ -1,6 +1,6 @@
 //! RPC 边界的错误。
 //!
-//! daemon 各 RPC 处理函数统一返回 AppError，由 ws/handler.rs 的
+//! daemon 各 RPC 处理函数统一返回 AppError，由 ws/handler 的
 //! app_error_to_response 翻译成 JSON-RPC 错误码。下层 crate 各有自己的错误类型，
 //! 只在这里翻译一次。
 

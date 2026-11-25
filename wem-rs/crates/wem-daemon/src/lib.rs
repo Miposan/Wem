@@ -21,6 +21,7 @@ mod init;
 mod knowledge;
 mod logging;
 mod process_lifetime;
+mod retirement;
 mod server;
 mod settings;
 mod state;

@@ -5,10 +5,10 @@
 //!
 //! 模块组织：
 //! - jsonrpc — 在 wem-protocol（两端共享；本模块只做 socket 管理）
-//! - handler — 连接生命周期 + method 总路由 + 应答辅助（/ws 入口在此）
-//! - agent_rpc — session* / agent.* 命名空间的 handler（会话/聊天/权限/模型/统计）
+//! - handler — 连接生命周期、method 总路由、订阅与事件转发、应答辅助（/ws 入口在此）
+//! - agent_rpc — sessions.* / session.* / agent.* / folders.* 的 handler
 //! - audio_rpc — audio.* 命名空间的 handler（转写 / 音频配置读写 / 状态）
-//! - knowledge_rpc — documents.* / blocks.* / assets.* 的处理（打开文档、改文档、放资源）
+//! - knowledge_rpc — workspaces.* / documents.* / blocks.* / assets.* 的处理
 //! - broadcaster — 知识库变更 → 全部连接的 notification 广播
 
 mod agent_rpc;

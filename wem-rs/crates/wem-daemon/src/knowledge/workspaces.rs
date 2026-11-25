@@ -1,51 +1,22 @@
-//! 知识库：若干个打开着的工作空间。每个工作空间一把锁，一个盯着它文件夹的监听。
-//!
-//! 工作空间是一个文件夹加它的 .wem，在 wem-knowledge 里，哪个文件夹都能打开成工作空间。
-//! 打开过的记在数据目录的一份清单里，重启之后照着它再打开一遍。
-//!
-//! 工作空间自己不管并发：同一个工作空间同一时间只能有一个调用方在改。所以每个工作空间配一把锁，
-//! 谁来改都从这把锁走。只读的事拿工作空间就走，不等锁：只碰索引和读文件的事才可以这样。
-//!
-//! 文件夹被人直接改了的时候，监听叫这里重新扫一遍。变了和消失了的文档各发一条事件，
-//! 由 broadcaster 转成发给全部连接的通知。
-//! 自己保存引起的文件变化不会发事件：存盘的时候索引已经跟着更新，扫描发现没有东西变了。
+//! 打开着的工作空间、它们的锁，和重启时照着恢复的清单。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
-use notify::Watcher;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use wem_knowledge::workspace::{Workspace, WorkspaceError};
 use wem_protocol::knowledge::WorkspaceInfo;
 
-/// 文件变了之后等这么久再扫。编辑器存一次盘会连着触发好几个事件，等它们停下来。
-const DEBOUNCE: Duration = Duration::from_millis(300);
+use super::events::KnowledgeEvent;
 
 /// 事件通道能攒多少条。没有人在收的时候，攒满了就丢最旧的。
 const EVENT_CAPACITY: usize = 64;
 
 /// 句柄的前缀，后面跟序号：s1、s2。每打开一个新的工作空间，序号加一。
 const HANDLE_PREFIX: &str = "s";
-
-// ─── 事件 ────────────────────────────────────────────────────────
-
-/// 知识库里发生的事。接口处理完一次改动会发一条，监听扫出变化也会发。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum KnowledgeEvent {
-    /// 一个工作空间里的一篇文档变了：新建、改标题、换了文件夹、改了内容。正开着它的界面
-    /// 该重新拉它。
-    Changed { workspace: String, doc_id: String },
-    /// 一个工作空间里的一篇文档被删了。
-    Deleted { workspace: String, doc_id: String },
-    /// 打开或关闭了一个工作空间。收到的界面重新列一遍。
-    WorkspacesChanged,
-}
-
-// ─── 错误 ────────────────────────────────────────────────────────
 
 /// 打开一个文件夹成为工作空间失败。
 #[derive(Debug, thiserror::Error)]
@@ -65,15 +36,11 @@ pub(crate) enum OpenError {
     },
 }
 
-// ─── 清单 ────────────────────────────────────────────────────────
-
 /// 打开过的工作空间的清单，落在数据目录的 workspaces.json。
 #[derive(Serialize, Deserialize)]
 struct Registry {
     workspaces: Vec<PathBuf>,
 }
-
-// ─── 知识库 ──────────────────────────────────────────────────────
 
 pub(crate) struct Knowledge {
     /// 打开着的工作空间，按句柄排。
@@ -82,17 +49,17 @@ pub(crate) struct Knowledge {
     next: AtomicU64,
     /// 清单在哪。每次打开或关闭工作空间都把它重写一遍。
     registry_path: PathBuf,
-    events: broadcast::Sender<KnowledgeEvent>,
+    pub(super) events: broadcast::Sender<KnowledgeEvent>,
 }
 
 /// 一个打开着的工作空间：它的句柄和锁，还有盯着它文件夹的监听。
-pub(crate) struct OpenWorkspace {
-    info: WorkspaceInfo,
-    workspace: Arc<Workspace>,
+pub(super) struct OpenWorkspace {
+    pub(super) info: WorkspaceInfo,
+    pub(super) workspace: Arc<Workspace>,
     /// 改文档的走这把锁。只读的拿工作空间就走。
     gate: Mutex<()>,
     /// 监听器放手就停。放在这里是为了让它活到这个工作空间被关掉。
-    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    pub(super) watcher: Mutex<Option<notify::RecommendedWatcher>>,
 }
 
 impl Knowledge {
@@ -163,33 +130,12 @@ impl Knowledge {
     }
 
     /// 按句柄找打开着的工作空间。找不到是句柄不对，比如这个工作空间已经被关掉。
-    pub(crate) fn opened(&self, handle: &str) -> Option<Arc<OpenWorkspace>> {
+    pub(super) fn opened(&self, handle: &str) -> Option<Arc<OpenWorkspace>> {
         self.workspaces
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(handle)
             .cloned()
-    }
-
-    /// 订阅变更。收的人慢了会丢掉几条，丢掉的那几条已经过时，重新拉一次就对。
-    pub(crate) fn subscribe(&self) -> broadcast::Receiver<KnowledgeEvent> {
-        self.events.subscribe()
-    }
-
-    /// 告诉所有连接：一篇文档变了，被删了，或者工作空间的列表变了。
-    pub(crate) fn announce(&self, event: KnowledgeEvent) {
-        // 没有人订阅时发送会报错，那不是需要处理的事
-        let _ = self.events.send(event);
-    }
-
-    /// 重新扫一遍一个工作空间，把变化发出去。用例直接调它，不去等真实的文件事件；
-    /// 监听走的是另一条路，直接调 scan_and_announce。这个工作空间已经被关掉就什么都不做。
-    #[cfg(test)]
-    pub(crate) fn rescan(&self, handle: &str) {
-        let Some(opened) = self.opened(handle) else {
-            return;
-        };
-        scan_and_announce(&opened, &self.events, handle);
     }
 
     /// 打开一个文件夹，扫一遍，开始监听，放进表里。已经打开着同一个文件夹的，交回它。
@@ -276,52 +222,11 @@ impl Knowledge {
             tracing::warn!(%error, "写不了工作空间的清单，下一次增删工作空间时再写");
         }
     }
-
-    /// 开始监听一个工作空间的文件夹。文件一变，防抖之后重新扫一遍。
-    fn watch(&self, opened: &Arc<OpenWorkspace>) -> Result<(), OpenError> {
-        let root = opened.workspace.root().to_path_buf();
-        // 监听的回调在它自己的线程里跑，经通道转给异步任务，防抖在那里做
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let mut watcher = notify::recommended_watcher(move |_| {
-            let _ = tx.send(());
-        })
-        .map_err(|source| OpenError::Watch {
-            path: root.clone(),
-            source,
-        })?;
-        watcher
-            .watch(&root, notify::RecursiveMode::Recursive)
-            .map_err(|source| OpenError::Watch {
-                path: root.clone(),
-                source,
-            })?;
-        *opened
-            .watcher
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(watcher);
-
-        // 任务不抓着工作空间，只留一个弱引用。工作空间被关掉时监听器跟着放手，这条通道就关了，
-        // 任务到这里结束，不会把一个已经关掉的工作空间一直留在内存里
-        let weak = Arc::downgrade(opened);
-        let events = self.events.clone();
-        let handle = opened.info.id.clone();
-        tokio::spawn(async move {
-            while rx.recv().await.is_some() {
-                // 第一条事件到了先不扫，把紧接着来的一批都等出来，等它们停下来
-                while let Ok(Some(())) = tokio::time::timeout(DEBOUNCE, rx.recv()).await {}
-                // 等的这一会儿工作空间被关掉了，就不用再扫
-                if let Some(opened) = weak.upgrade() {
-                    scan_and_announce(&opened, &events, &handle);
-                }
-            }
-        });
-        Ok(())
-    }
 }
 
 impl OpenWorkspace {
     /// 改文档的入口：拿着这个工作空间的锁做。闭包返回之前不要跨 await 持有它，这把锁是阻塞的。
-    pub(crate) fn edit<T>(
+    pub(super) fn edit<T>(
         &self,
         use_it: impl FnOnce(&Workspace) -> Result<T, WorkspaceError>,
     ) -> Result<T, WorkspaceError> {
@@ -333,42 +238,8 @@ impl OpenWorkspace {
 
     /// 只读地拿工作空间。只碰索引和读文件的事才可以从这里走，不然就和一个正在改文档的人撞上。
     /// 取块的悬浮预览、读资源的字节走它。
-    pub(crate) fn read(&self) -> &Workspace {
+    pub(super) fn read(&self) -> &Workspace {
         &self.workspace
-    }
-}
-
-/// 重新扫一遍一个工作空间，把变化发出去。
-fn scan_and_announce(
-    opened: &Arc<OpenWorkspace>,
-    events: &broadcast::Sender<KnowledgeEvent>,
-    handle: &str,
-) {
-    let scan = match opened.edit(Workspace::scan) {
-        Ok(scan) => scan,
-        Err(error) => {
-            tracing::warn!(%error, "扫描工作空间失败，索引可能落后于磁盘");
-            return;
-        }
-    };
-    for path in &scan.duplicates {
-        tracing::warn!(path, "同一篇文档出现在两个文件里，这一个没有进索引",);
-    }
-    for broken in &scan.broken {
-        tracing::warn!(path = %broken.path, %broken.error, "这个包打不开，跳过了");
-    }
-    for doc_id in scan.indexed.into_iter().chain(scan.relocated) {
-        // 没有人订阅时发送会报错，那不是需要处理的事
-        let _ = events.send(KnowledgeEvent::Changed {
-            workspace: handle.to_string(),
-            doc_id,
-        });
-    }
-    for doc_id in scan.removed {
-        let _ = events.send(KnowledgeEvent::Deleted {
-            workspace: handle.to_string(),
-            doc_id,
-        });
     }
 }
 
