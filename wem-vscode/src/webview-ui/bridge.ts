@@ -23,12 +23,12 @@ const pending = new Map<number, Pending>()
 const notificationHandlers = new Set<NotificationHandler>()
 
 export interface HostState {
-  workspace: string | null
+  folder: string | null
   daemon: 'connecting' | 'connected' | 'disconnected'
   error?: string
 }
 
-let hostState: HostState = { workspace: null, daemon: 'connecting' }
+let hostState: HostState = { folder: null, daemon: 'connecting' }
 const hostStateHandlers = new Set<(state: HostState) => void>()
 const ideContextHandlers = new Set<(context: unknown) => void>()
 const prefillHandlers = new Set<(text: string) => void>()

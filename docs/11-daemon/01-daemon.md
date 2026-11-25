@@ -120,14 +120,14 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 |---|---|
 | `daemon_main` | `wem daemon` 子命令的入口（日志、初始化、启动服务） |
 | `init` | 初始化序列：配置 → 数据库 → 模型 → 工具 → 运行时 → 知识库（建各部件的唯一入口） |
-| `knowledge` | 知识库服务：所有打开着的空间，每个空间一把锁、一个盯着它文件夹的监听。打开过的记在数据目录的 `spaces.json`。文档只从这里改 |
+| `knowledge` | 知识库服务：所有打开着的工作空间，每个工作空间一把锁、一个盯着它文件夹的监听。打开过的记在数据目录的 `workspaces.json`。文档只从这里改 |
 | `server` | axum 应用（health 路由 + WS 路由）加退休监控（`retirement_watchdog`） |
 | `state` | `DaemonState`：一个持有 `SessionManager` 的薄容器，`ws` 和 `init` 共用 |
 | `ws/handler` | 连接的生命周期、握手（回环绑定 + Origin 校验）、方法总路由 |
 | `ws/agent_rpc` | `sessions` / `session` / `agent` / `projects` 前缀的方法，以及 `server.info`（全部归 `agent` 命名空间）；模型配置的 `agent.config.*` 也在这里 |
-| `ws/knowledge_rpc` | `spaces` / `documents` / `blocks` / `assets` 命名空间：打开空间、打开文档、改文档、放资源。解参数，按句柄找到空间，里面没有规则 |
+| `ws/knowledge_rpc` | `spaces` / `documents` / `blocks` / `assets` 命名空间：打开工作空间、打开文档、改文档、放资源。解参数，按句柄找到工作空间，里面没有规则 |
 | `ws/audio_rpc` | `audio.*` 命名空间（语音与语音配置；模型配置的 `agent.config.*` 走上面的 `agent` 命名空间） |
-| `ws/broadcaster` | 知识库变更 → `document.changed` / `document.deleted` / `spaces.changed`，广播给所有连接 |
+| `ws/broadcaster` | 知识库变更 → `document.changed` / `document.deleted` / `workspaces.changed`，广播给所有连接 |
 | `settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
 | `config_file` | `wem.json` 的查找、解析、快照、原子写 |
 | `config_watcher` | 文件监视、防抖、读新配置交给 `config_file::apply` |

@@ -33,7 +33,7 @@ function groupByDoc(hits: SearchHit[], titles: ReadonlyMap<string, string>): Hit
 }
 
 export function SearchPanel() {
-  const space = useEditorSession((s) => s.space)
+  const workspace = useEditorSession((s) => s.workspace)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [result, setResult] = useState<{ query: string; hits: SearchHit[] } | null>(null)
@@ -47,9 +47,9 @@ export function SearchPanel() {
   }, [trimmed])
 
   useEffect(() => {
-    if (!space) return
+    if (!workspace) return
     let cancelled = false
-    listDocuments(space)
+    listDocuments(workspace)
       .then((docs) => {
         if (!cancelled) setTitles(new Map(docs.map((d) => [d.doc_id, d.title])))
       })
@@ -57,12 +57,12 @@ export function SearchPanel() {
     return () => {
       cancelled = true
     }
-  }, [space])
+  }, [workspace])
 
   useEffect(() => {
-    if (!space || !debounced) return
+    if (!workspace || !debounced) return
     let cancelled = false
-    searchBlocks(space, debounced, undefined, SEARCH_LIMIT)
+    searchBlocks(workspace, debounced, undefined, SEARCH_LIMIT)
       .then((hits) => {
         if (cancelled) return
         setResult({ query: debounced, hits })
@@ -74,7 +74,7 @@ export function SearchPanel() {
     return () => {
       cancelled = true
     }
-  }, [debounced, space])
+  }, [debounced, workspace])
 
   // 只拿和当前输入对得上的结果，旧词的结果在搜新词时不露面
   const outcome = useMemo(() => {
@@ -83,7 +83,7 @@ export function SearchPanel() {
   }, [result, trimmed, titles])
 
   let body: ReactNode
-  if (!space) {
+  if (!workspace) {
     body = <p className={HINT}>没有打开的文档</p>
   } else if (!trimmed) {
     body = <p className={HINT}>输入关键词，搜所有文档的正文</p>
@@ -108,7 +108,7 @@ export function SearchPanel() {
             {group.hits.map((hit) => (
               <button
                 key={hit.block_id}
-                onClick={() => openDocAtBlock(space, group.docId, group.title, hit.block_id)}
+                onClick={() => openDocAtBlock(workspace, group.docId, group.title, hit.block_id)}
                 className="block w-full cursor-pointer rounded-md px-2 py-1 text-left text-xs text-foreground hover:bg-accent/50"
                 title={hit.body}
               >

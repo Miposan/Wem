@@ -19,7 +19,7 @@
 
 改标题会换文件名，换文件夹会挪文件。都是新文件写好、索引更新之后，才删旧文件。旧文件删不掉不算失败，比如它正被别的程序开着，日志里记一条。下一次扫描会把它认成这一篇的副本，不进索引。
 
-实现放在 `wem-knowledge/src/space.rs` 的 `edit`、`write` 和 `delete`。
+实现放在 `wem-knowledge/src/workspace.rs` 的 `edit`、`write` 和 `delete`。
 
 ## 二、一步操作怎么说
 
@@ -50,34 +50,35 @@ Wem 自己的界面每一步都带，见第六节。直接调接口时可以不�
 
 ## 四、接口
 
-三组方法加一组资源，共十七个。除了打开、列出、关闭空间，每个都带 `space`，值是打开空间时 Wem 给的句柄。
+三组方法加一组资源，共十八个。除了初始化、打开、列出、关闭工作空间，每个都带 `workspace`，值是打开工作空间时 Wem 给的句柄。
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `spaces.open` | `path`，一个已经存在的文件夹 | `{ "space": { "id", "root", "name" } }` |
-| `spaces.list` | 无 | `{ "spaces": [...] }`，按路径排 |
-| `spaces.close` | `space` | `{ "ok": true }` |
-| `documents.list` | `space` | `{ "documents": [{ "doc_id", "title", "folder" }] }`，按路径排 |
-| `documents.get` | `space`，`doc_id` | 新的树 |
-| `documents.create` | `space`，`title`，`folder` 可省 | 新的树 |
-| `documents.rename` | `space`，`doc_id`，`title`，`version` 可省 | 新的树 |
-| `documents.move` | `space`，`doc_id`，`folder`，`version` 可省 | 新的树 |
-| `documents.delete` | `space`，`doc_id`，`version` 可省 | `{ "ok": true }` |
-| `blocks.insert` | `space`，`doc_id`，`block`，`at` 可省，`version` 可省 | 新的树 |
-| `blocks.update` | `space`，`doc_id`，`block_id`，`change`，`version` 可省 | 新的树 |
-| `blocks.move` | `space`，`doc_id`，`block_id`，`to`，`version` 可省 | 新的树 |
-| `blocks.delete` | `space`，`doc_id`，`block_id`，`version` 可省 | 新的树 |
-| `assets.put` | `space`，`doc_id`，`data`，`mime` 可省，`version` 可省 | 新的树，加 `asset_id` |
-| `blocks.refs` | `space`，`block_id` 或 `doc_id` 二选一 | `{ "refs": [...] }`，引用方的列表 |
-| `blocks.lookup` | `space`，`block_ids` | `{ "blocks": [...] }`，每项是块、文档和标题，找不到的是空 |
-| `blocks.search` | `space`，`query`，`doc_id` 可省，`limit` 可省 | `{ "hits": [...] }`，每条是文档、块和正文 |
+| `workspaces.init` | `path`，一个文件夹 | 初始化它，返回 `{ "workspace": { "id", "root", "name" } }` |
+| `workspaces.open` | `path`，一个已经初始化过的文件夹 | `{ "workspace": { "id", "root", "name" } }`，没初始化回 `-32004` |
+| `workspaces.list` | 无 | `{ "workspaces": [...] }`，按路径排 |
+| `workspaces.close` | `workspace` | `{ "ok": true }` |
+| `documents.list` | `workspace` | `{ "documents": [{ "doc_id", "title", "folder" }] }`，按路径排 |
+| `documents.get` | `workspace`，`doc_id` | 新的树 |
+| `documents.create` | `workspace`，`title`，`folder` 可省 | 新的树 |
+| `documents.rename` | `workspace`，`doc_id`，`title`，`version` 可省 | 新的树 |
+| `documents.move` | `workspace`，`doc_id`，`folder`，`version` 可省 | 新的树 |
+| `documents.delete` | `workspace`，`doc_id`，`version` 可省 | `{ "ok": true }` |
+| `blocks.insert` | `workspace`，`doc_id`，`block`，`at` 可省，`version` 可省 | 新的树 |
+| `blocks.update` | `workspace`，`doc_id`，`block_id`，`change`，`version` 可省 | 新的树 |
+| `blocks.move` | `workspace`，`doc_id`，`block_id`，`to`，`version` 可省 | 新的树 |
+| `blocks.delete` | `workspace`，`doc_id`，`block_id`，`version` 可省 | 新的树 |
+| `assets.put` | `workspace`，`doc_id`，`data`，`mime` 可省，`version` 可省 | 新的树，加 `asset_id` |
+| `blocks.refs` | `workspace`，`block_id` 或 `doc_id` 二选一 | `{ "refs": [...] }`，引用方的列表 |
+| `blocks.lookup` | `workspace`，`block_ids` | `{ "blocks": [...] }`，每项是块、文档和标题，找不到的是空 |
+| `blocks.search` | `workspace`，`query`，`doc_id` 可省，`limit` 可省 | `{ "hits": [...] }`，每条是文档、块和正文 |
 
 「新的树」是整棵块树加版本号。每个改动都把它交回来，调用方不用自己算改动落在了哪里。
 
 往一篇文档里插一段，请求是：
 
 ```json
-{"space":"s1","doc_id":"…","block":{"id":"p1","type":"paragraph","content":"一"},"at":{}}
+{"workspace":"s1","doc_id":"…","block":{"id":"p1","type":"paragraph","content":"一"},"at":{}}
 ```
 
 交回来的：
@@ -90,13 +91,13 @@ Wem 自己的界面每一步都带，见第六节。直接调接口时可以不�
 
 `at` 省略就是放到最外层的末尾。块的 ID 由调用方给，Wem 只查它非空、这一篇里没有重复。`data` 是文件的字节按 base64 写成的字符串。
 
-打开一个文件夹，Wem 在里面建 `.wem` 和索引，交回一个句柄。这个文件夹已经打开着，交回原来的句柄。关掉一个空间只是不再打开它，文件夹不动。
+打开一个文件夹，Wem 在里面建 `.wem` 和索引，交回一个句柄。这个文件夹已经打开着，交回原来的句柄。关掉一个工作空间只是不再打开它，文件夹不动。
 
 出错时错误码分五种：
 
 | 情况 | 错误码 |
 |---|---|
-| 文档不在空间里，或者句柄对不上 | -32001 |
+| 文档不在工作空间里，或者句柄对不上 | -32001 |
 | 版本旧了 | -32002 |
 | 块、父块或锚点找不到，操作不合规则，文件夹不合法，要打开的位置不存在 | -32602 |
 | 读不了文件夹，包打不开，建不了 `.wem`，索引出错 | -32603 |
@@ -108,7 +109,7 @@ Wem 自己的界面每一步都带，见第六节。直接调接口时可以不�
 
 ## 五、别的窗口怎么知道
 
-一篇文档改了，Wem 通知所有打开着的界面：哪个空间里的哪一篇变了。新建、改标题、换文件夹、改内容都是「变了」，删除是「没了」。发出这次改动的那个窗口也收得到。
+一篇文档改了，Wem 通知所有打开着的界面：哪个工作空间里的哪一篇变了。新建、改标题、换文件夹、改内容都是「变了」，删除是「没了」。发出这次改动的那个窗口也收得到。
 
 通知只说这一篇变了，不说改了什么。界面收到后重新打开这一篇，发现版本号和自己手里的一样，就不换。不一样才换成新的。
 
@@ -116,7 +117,7 @@ Wem 自己的界面每一步都带，见第六节。直接调接口时可以不�
 
 在 Wem 外面改的文件靠盯文件夹发现。一有动静先不着急，等 300 毫秒内不再有新的动静，把文件夹扫一遍。变了的文档发「变了」，消失的发「没了」。自己保存引起的文件变化不会再发一条通知，因为存盘那一步索引已经更新，扫描发现什么都没变。
 
-打开或关闭一个空间另发一条通知，不带参数。界面收到后重新列一遍空间。
+打开或关闭一个工作空间另发一条通知，不带参数。界面收到后重新列一遍工作空间。
 
 ## 六、编辑器的一次按键
 

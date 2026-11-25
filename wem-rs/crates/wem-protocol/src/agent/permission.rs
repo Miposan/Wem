@@ -36,12 +36,12 @@ impl RuleValue {
     }
 }
 
-/// 规则来源 — 决定优先级与落盘位置。优先级：Session > Project > Global。
+/// 规则来源 — 决定优先级与落盘位置。优先级：Session > Folder > Global。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleSource {
     Global,
-    Project,
+    Folder,
     Session,
 }
 
@@ -49,7 +49,7 @@ impl RuleSource {
     pub fn priority(self) -> u8 {
         match self {
             Self::Global => 0,
-            Self::Project => 1,
+            Self::Folder => 1,
             Self::Session => 2,
         }
     }
@@ -70,7 +70,7 @@ pub struct PermissionRule {
 pub struct PermissionSnapshot {
     /// 免打扰：跳 Ask（ask 规则 / 危险路径 / 危险命令），deny 与 Forbid 仍生效
     pub bypass: bool,
-    /// 规则快照（deny 组在前，组内 Session > Project > Global）
+    /// 规则快照（deny 组在前，组内 Session > Folder > Global）
     pub rules: Vec<PermissionRule>,
 }
 

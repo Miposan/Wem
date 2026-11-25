@@ -148,7 +148,7 @@ mod tests {
     /// 机器事件不占排队区：任务完成 / 定时唤醒不可撤回，也不给人看——
     /// 只有它们排队时整块高度为 0
     #[tokio::test]
-    async fn machine_events_take_no_queue_space() {
+    async fn machine_events_take_no_queue_workspace() {
         let mut app = test_app().await;
         app.agent
             .queued_inputs

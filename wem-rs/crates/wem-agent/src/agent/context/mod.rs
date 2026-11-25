@@ -16,19 +16,19 @@
 //! - validate — 验证（组装出口产物质检：tool 配对 / 截断修正）
 //! - usage — 计量（字符估算 + provider 真实 usage 校准）
 //! - environment — 环境采集（git/文档/IDE）+ 初始快照 + 变化 update 注入
-//! - project_doc — 项目说明书加载（AGENTS.md 系列）
+//! - folder_doc — 文件夹说明书加载（AGENTS.md 系列）
 
 mod background;
 mod compact;
 mod composer;
 mod entry;
 mod environment;
+mod folder_doc;
 mod limits;
 mod manager;
 mod masking;
 mod message_view;
 mod pipeline;
-mod project_doc;
 mod prompt;
 mod repeat_results;
 mod system;

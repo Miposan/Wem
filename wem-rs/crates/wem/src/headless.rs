@@ -31,7 +31,7 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
     };
 
     let req = wem_protocol::agent::session::CreateSessionRequest {
-        working_dir: Some(working_dir.to_string_lossy().into_owned()),
+        folder: Some(working_dir.to_string_lossy().into_owned()),
         ..Default::default()
     };
     let session_id = match client.create_session(Some(req)).await {

@@ -1,17 +1,17 @@
-//! 项目与 git 采集 — 内核侧的本机事实
+//! 文件夹与 git 采集 — 内核侧的本机事实
 //!
-//! 这些是**采集动作**（跑 git、向上找项目根），属于内核的业务：环境快照
+//! 这些是**采集动作**（跑 git、向上找仓库根），属于内核的业务：环境快照
 //! 由内核采集后再给模型与客户端用，客户端不自己跑 git——界面里没有业务。
-//! 客户端要这些信息时经 RPC 取（见 daemon 的 workspace.info）。
+//! 客户端要这些信息时经 RPC 取（见 daemon 的 folder.info）。
 //!
-//! 跨进程必须一致的**约定**（workspace 规范化、数据根、配置文件名）不在这
+//! 跨进程必须一致的**约定**（folder 规范化、数据根、配置文件名）不在这
 //! 里，它们在 wem-protocol：约定只写一份，两端遵守同一份。
 
 use std::process::Command;
 
-/// 从目录向上找项目根（marker = .git，目录或文件都算——git worktree 的
+/// 从目录向上找仓库根（marker = .git，目录或文件都算——git worktree 的
 /// .git 是文件；找不到返回 dir 本身）
-pub fn project_root(dir: &std::path::Path) -> std::path::PathBuf {
+pub fn repo_root(dir: &std::path::Path) -> std::path::PathBuf {
     let mut cur = Some(dir);
     while let Some(d) = cur {
         if d.join(".git").exists() {
@@ -22,9 +22,9 @@ pub fn project_root(dir: &std::path::Path) -> std::path::PathBuf {
     dir.to_path_buf()
 }
 
-/// 项目名（项目根 basename；根为盘符根/无名时退回整段路径显示）
-pub fn project_name(dir: &std::path::Path) -> String {
-    let root = project_root(dir);
+/// 文件夹名（仓库根 basename；根为盘符根/无名时退回整段路径显示）
+pub fn folder_name(dir: &std::path::Path) -> String {
+    let root = repo_root(dir);
     root.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.to_string_lossy().into_owned())
@@ -69,10 +69,10 @@ mod tests {
         std::fs::create_dir_all(&leaf).unwrap();
         std::fs::create_dir_all(sub.join(".git")).unwrap();
 
-        assert_eq!(project_root(&leaf), sub);
+        assert_eq!(repo_root(&leaf), sub);
         // marker 上面的目录不被越过：base 不含 .git，从 base 出发返回 base 自身
         std::fs::remove_dir_all(sub.join(".git")).unwrap();
-        assert_eq!(project_root(&leaf), leaf);
+        assert_eq!(repo_root(&leaf), leaf);
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -83,13 +83,13 @@ mod tests {
         let sub = base.join("wt");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join(".git"), "gitdir: ../.git/worktrees/wt\n").unwrap();
-        assert_eq!(project_root(&sub), sub);
+        assert_eq!(repo_root(&sub), sub);
         std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]
     fn name_is_basename() {
         let p = PathBuf::from("/a/bc/def");
-        assert_eq!(project_name(&p), "def");
+        assert_eq!(folder_name(&p), "def");
     }
 }

@@ -57,8 +57,8 @@ pub struct Session {
     closing: std::sync::atomic::AtomicBool,
     /// 会话 id（与 SessionManager 的 map key 同值）
     pub id: String,
-    /// 工作空间归属（None = 全局助手会话，不进项目列表）
-    pub workspace: Option<String>,
+    /// 文件夹归属（None = 全局助手会话，不进文件夹列表）
+    pub folder: Option<String>,
     /// 会话级生命周期令牌：destroy 时取消，本会话全部 agent（含子 agent）
     /// 的后台维护任务挂它。住这里而非 AgentRuntime——每个 agent 若各自
     /// new 一个，destroy 只取消了主 agent 的，子 agent 的取消不到
@@ -82,7 +82,7 @@ pub struct Session {
 
 pub(crate) struct SessionInit {
     pub id: String,
-    pub workspace: Option<String>,
+    pub folder: Option<String>,
     pub session_cancel: tokio_util::sync::CancellationToken,
     pub main_runtime: Arc<Mutex<AgentRuntime>>,
     pub event_tx: AgentEventStream,
@@ -97,7 +97,7 @@ impl Session {
     pub(crate) fn new(init: SessionInit) -> Self {
         let SessionInit {
             id,
-            workspace,
+            folder,
             session_cancel,
             main_runtime,
             event_tx,
@@ -116,7 +116,7 @@ impl Session {
         };
         Self {
             id,
-            workspace,
+            folder,
             session_cancel,
             execution,
             task_notifications_cancel: tokio_util::sync::CancellationToken::new(),

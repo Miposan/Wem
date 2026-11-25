@@ -205,14 +205,14 @@ impl App {
         working_dir: std::path::PathBuf,
         start_in_session_picker: bool,
     ) -> Self {
-        // 互不依赖的启动 RPC 并行（串行是 RTT×N，并行 ≈ 1 RTT）；工作区信息
-        // 也在其中——项目名与 git 状态由内核采集，客户端不跑 git
+        // 互不依赖的启动 RPC 并行（串行是 RTT×N，并行 ≈ 1 RTT）；文件夹信息
+        // 也在其中——文件夹名与 git 状态由内核采集，客户端不跑 git
         let ws_str = working_dir.to_string_lossy().into_owned();
-        let summary_workspace = start_in_session_picker.then_some(ws_str.as_str());
+        let summary_folder = start_in_session_picker.then_some(ws_str.as_str());
         let (models, summaries, ws_info) = tokio::join!(
             client.list_models(),
-            client.list_session_summaries(summary_workspace),
-            client.workspace_info(&ws_str),
+            client.list_session_summaries(summary_folder),
+            client.folder_info(&ws_str),
         );
         let models = models.unwrap_or_default();
         // 一个模型都没有 = 还没配供应商（首次运行/配置被清）：走引导路径
@@ -220,13 +220,13 @@ impl App {
         let all = summaries.unwrap_or_default();
         let ws_info = ws_info.unwrap_or_default();
 
-        // 接续校验（项目锚定，对齐 Codex resume 语义）：
-        // ① 同项目且上次会话仍在 → 接续；② 否则该项目最近会话；③ 都没有 → 新建（绑定目录）。
-        // 换目录启动不再串到别的项目的会话。
+        // 接续校验（文件夹锚定，对齐 Codex resume 语义）：
+        // ① 同文件夹且上次会话仍在 → 接续；② 否则该文件夹最近会话；③ 都没有 → 新建（绑定目录）。
+        // 换目录启动不再串到别的文件夹的会话。
         let state = session_ops::load_tui_state();
         let resume_id = if start_in_session_picker {
             None
-        } else if state.workspace.as_deref() == Some(ws_str.as_str()) {
+        } else if state.folder.as_deref() == Some(ws_str.as_str()) {
             all.iter()
                 .find(|s| s.id == state.last_session_id)
                 .map(|s| s.id.clone())
@@ -235,7 +235,7 @@ impl App {
         }
         .or_else(|| {
             all.iter()
-                .find(|s| s.workspace.as_deref() == Some(ws_str.as_str()))
+                .find(|s| s.folder.as_deref() == Some(ws_str.as_str()))
                 .map(|s| s.id.clone())
         });
 
@@ -282,25 +282,10 @@ impl App {
                 None,
             ),
             None => {
-                let opts = wem_protocol::agent::session::CreateSessionRequest {
-                    model: Some(model.clone()),
-                    working_dir: Some(ws_str.clone()),
-                    ..Default::default()
-                };
-                let id = client.create_session(Some(opts)).await.unwrap_or_default();
-                if id.is_empty() {
-                    // 创建失败静默空 id 会把后续所有请求打到无效会话——显式提示
-                    eprintln!("创建会话失败（daemon 是否在线？稍后重试）");
-                }
-                session_ops::save_tui_state(
-                    &id,
-                    &ws_str,
-                    &state.command_stats,
-                    &state.history,
-                    &state.theme,
-                );
+                // 没有可接续的会话：留一块空地，会话在第一句话发出时才建立
+                //（见 request_main_agent）。开一次界面就在库里建一个空会话是旧行为。
                 (
-                    id,
+                    String::new(),
                     wem_protocol::agent::snapshot::AgentHistoryPage::default(),
                     model.clone(),
                     None,

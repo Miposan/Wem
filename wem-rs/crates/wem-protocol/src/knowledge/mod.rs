@@ -14,5 +14,6 @@ pub use tree::{BlockNode, DocTree};
 pub use wire::{
     AssetsPutParams, AssetsPutResult, Backlink, BlockLookup, BlocksLookupParams,
     BlocksLookupResult, BlocksRefsParams, BlocksRefsResult, DocumentSnapshot, DocumentSummary,
-    SearchHit, SpaceInfo, SpacesCloseParams, SpacesListResult, SpacesOpenParams, SpacesOpenResult,
+    SearchHit, WorkspaceInfo, WorkspacesCloseParams, WorkspacesListResult, WorkspacesOpenParams,
+    WorkspacesOpenResult,
 };

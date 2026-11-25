@@ -71,7 +71,7 @@ impl ConnectionSubscriptions {
 #[derive(Clone)]
 pub(crate) struct WsState {
     pub daemon: Arc<DaemonState>,
-    /// 知识库：一个空间和盯着它的监听，文档从这里读写
+    /// 知识库：一个工作空间和盯着它的监听，文档从这里读写
     pub knowledge: Arc<Knowledge>,
     pub connections: Arc<DashMap<usize, WsSink>>,
     pub next_conn_id: Arc<AtomicUsize>,
@@ -611,13 +611,13 @@ fn namespace_of(method: &str) -> Option<&'static str> {
     } else if method.starts_with(m::SESSIONS_PREFIX)
         || method.starts_with(m::SESSION_PREFIX)
         || method.starts_with(m::AGENT_PREFIX)
-        || method == m::PROJECTS_LIST
+        || method == m::FOLDERS_LIST
         || method == m::SERVER_INFO
-        || method == m::WORKSPACE_INFO
+        || method == m::FOLDER_INFO
     {
         Some("agent")
-    } else if method.starts_with(m::SPACES_PREFIX) {
-        Some("spaces")
+    } else if method.starts_with(m::WORKSPACES_PREFIX) {
+        Some("workspaces")
     } else if method.starts_with(m::DOCUMENTS_PREFIX) {
         Some("documents")
     } else if method.starts_with(m::ASSETS_PREFIX) {
@@ -639,11 +639,13 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
         Some("audio") => audio_rpc::handle(&req.method, &req.params, &state.daemon).await,
         Some("agent") => agent_rpc::handle(&req.method, &req.params, state, sink).await,
         // 这两组里面没有要等的事，是同步的
-        Some("spaces") => knowledge_rpc::handle_space(&req.method, &req.params, &state.knowledge),
+        Some("workspaces") => {
+            knowledge_rpc::handle_workspace(&req.method, &req.params, &state.knowledge)
+        }
         Some("documents") => {
             knowledge_rpc::handle_document(&req.method, &req.params, &state.knowledge)
         }
-        // 资源进包要改文件，和改文档一样走空间的锁
+        // 资源进包要改文件，和改文档一样走工作空间的锁
         Some("assets") => knowledge_rpc::handle_asset(&req.method, &req.params, &state.knowledge),
         Some("blocks") => knowledge_rpc::handle_block(&req.method, &req.params, &state.knowledge),
         _ => Err(AppError::MethodNotFound(format!(
@@ -733,6 +735,7 @@ fn app_error_to_response(id: Id, e: AppError) -> Response {
             wem_protocol::jsonrpc::VERSION_CONFLICT,
             format!("{m} 在你读过之后被别人改过了，重读之后再改"),
         ),
+        AppError::NotInitialized(m) => (wem_protocol::jsonrpc::NOT_INITIALIZED, m.clone()),
         AppError::MethodNotFound(m) => (wem_protocol::jsonrpc::METHOD_NOT_FOUND, m.clone()),
         AppError::Internal(m) => (wem_protocol::jsonrpc::INTERNAL_ERROR, m.clone()),
     };

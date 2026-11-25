@@ -44,7 +44,7 @@ pub struct Theme {
     pub user_msg_bg: Color,
     pub select_bg: Color,
     pub select_fg: Color,
-    /// 压在 accent 底色上的前景色（header 项目 chip / 输入框标题提示 /
+    /// 压在 accent 底色上的前景色（header 文件夹 chip / 输入框标题提示 /
     /// 命令补全选中行 / 跳到底按钮）。accent 是亮色，用 select_fg 这类浅色
     /// 压在它上面只有 1.1–2.3:1（one-dark 上几乎看不清），得用深墨色
     pub on_accent: Color,

@@ -10,7 +10,7 @@ export type AgentConfig = { model: string, temperature: number, system_prompt_ov
  */
 context_policy: ContextPolicy | null,
 /**
- * 全局助手会话（桌面端 ✦ 入口）：workspace 归 NULL、working_dir 落
+ * 全局助手会话（桌面端 ✦ 入口）：folder 归 NULL、working_dir 落
  * ~/.wem/workspace。随 agent_joined 事件持久化，resume 自动恢复。
  */
 is_global: boolean,

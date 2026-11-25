@@ -265,20 +265,20 @@ export function executeSmartPaste(ctx: CommandContext, params: SmartPasteParams)
 
   if (unsent || content !== (block.content ?? '')) {
     ctx.commit(`update:${params.blockId}`, (version) =>
-      api.updateBlock(ctx.space, ctx.documentId, params.blockId, { content }, version),
+      api.updateBlock(ctx.workspace, ctx.documentId, params.blockId, { content }, version),
     )
   }
   // 顶层各块按先后串起来。嵌套的子块随它的父块一次插进去
   let anchor = host.anchor
   for (const node of nodes) {
     ctx.commit(`insert:${node.id}`, (version) =>
-      api.insertBlock(ctx.space, ctx.documentId, { parent: host.parent, after: anchor }, node, version),
+      api.insertBlock(ctx.workspace, ctx.documentId, { parent: host.parent, after: anchor }, node, version),
     )
     anchor = node.id
   }
   if (tail) {
     ctx.commit(`insert:${tail.id}`, (version) =>
-      api.insertBlock(ctx.space, ctx.documentId, { parent: host.parent, after: anchor }, tail, version),
+      api.insertBlock(ctx.workspace, ctx.documentId, { parent: host.parent, after: anchor }, tail, version),
     )
   }
 

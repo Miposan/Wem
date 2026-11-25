@@ -23,7 +23,7 @@ pub struct MessageRow {
 
 // ─── 物化（首条用户消息时落盘）─────────────────────────────────
 
-/// 物化会话：从 Agent 当前配置取 workspace，建立列表索引行。
+/// 物化会话：从 Agent 当前配置取 folder，建立列表索引行。
 pub fn materialize(
     conn: &Connection,
     agent_id: &str,
@@ -31,11 +31,11 @@ pub fn materialize(
     now: &str,
 ) -> Result<(), rusqlite::Error> {
     let config = crate::repo::agent_repo::get_config_conn(conn, agent_id).unwrap_or_default();
-    let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
+    let folder = crate::agent::sessions::session::Session::derive_folder(&config);
     conn.execute(
-        "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
+        "INSERT INTO sessions (id, folder, title, message_count, created_at, updated_at)
          VALUES (?1, ?2, '', 0, ?3, ?3)",
-        params![session_id, workspace.as_deref().unwrap_or(""), now],
+        params![session_id, folder.as_deref().unwrap_or(""), now],
     )?;
     Ok(())
 }
@@ -88,13 +88,13 @@ pub(crate) fn append_in_transaction(
         if !session_exists && message.kind == MessageKind::User {
             let config =
                 crate::repo::agent_repo::get_config_conn(conn, agent_id).unwrap_or_default();
-            let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
+            let folder = crate::agent::sessions::session::Session::derive_folder(&config);
             conn.execute(
-                "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
+                "INSERT INTO sessions (id, folder, title, message_count, created_at, updated_at)
                  VALUES (?1, ?2, ?3, 1, ?4, ?4)",
                 params![
                     session_id,
-                    workspace.as_deref().unwrap_or(""),
+                    folder.as_deref().unwrap_or(""),
                     first_text(message),
                     now
                 ],
@@ -893,25 +893,25 @@ pub fn exists(conn: &Connection, session_id: &str) -> Result<bool, rusqlite::Err
 
 // ─── 列表 / 删除 ────────────────────────────────────────────────
 
-/// 列出会话摘要（按 updated_at DESC；workspace 过滤：None=全部）
+/// 列出会话摘要（按 updated_at DESC；folder 过滤：None=全部）
 pub fn list_session_summaries(
     conn: &Connection,
-    workspace: Option<&str>,
+    folder: Option<&str>,
 ) -> Result<Vec<SessionSummary>, rusqlite::Error> {
     let map_row = |row: &rusqlite::Row| -> rusqlite::Result<SessionSummary> {
         let ws: String = row.get(1)?;
         Ok(SessionSummary {
             id: row.get(0)?,
-            workspace: if ws.is_empty() { None } else { Some(ws) },
+            folder: if ws.is_empty() { None } else { Some(ws) },
             title: row.get(2)?,
             message_count: row.get::<_, i64>(3)? as u64,
             updated_at: row.get(4)?,
         })
     };
-    const SELECT: &str = "SELECT id, workspace, title, message_count, updated_at FROM sessions";
-    match workspace {
+    const SELECT: &str = "SELECT id, folder, title, message_count, updated_at FROM sessions";
+    match folder {
         Some(w) => {
-            let sql = format!("{SELECT} WHERE workspace = ?1 ORDER BY updated_at DESC");
+            let sql = format!("{SELECT} WHERE folder = ?1 ORDER BY updated_at DESC");
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([w], map_row)?;
             rows.collect()
@@ -925,20 +925,20 @@ pub fn list_session_summaries(
     }
 }
 
-// ─── 项目聚合 ────────────────────────────────────────────────────
+// ─── 文件夹聚合 ────────────────────────────────────────────────────
 
-/// 项目聚合（projects.list）：distinct workspace + 会话数 + 最近活跃，按活跃倒序。
-/// 全局会话（workspace 为空串）不参与——项目 = 有归属目录的会话活动。
-pub fn list_projects(
+/// 文件夹聚合（folders.list）：distinct folder + 会话数 + 最近活跃，按活跃倒序。
+/// 全局会话（folder 为空串）不参与——文件夹 = 有归属目录的会话活动。
+pub fn list_folders(
     conn: &Connection,
-) -> Result<Vec<wem_protocol::project::ProjectSummary>, rusqlite::Error> {
+) -> Result<Vec<wem_protocol::folder::FolderSummary>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT workspace, COUNT(*), MAX(updated_at) FROM sessions \
-         WHERE workspace != '' GROUP BY workspace ORDER BY MAX(updated_at) DESC",
+        "SELECT folder, COUNT(*), MAX(updated_at) FROM sessions \
+         WHERE folder != '' GROUP BY folder ORDER BY MAX(updated_at) DESC",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(wem_protocol::project::ProjectSummary {
-            workspace: row.get(0)?,
+        Ok(wem_protocol::folder::FolderSummary {
+            folder: row.get(0)?,
             session_count: row.get::<_, i64>(1)? as u64,
             last_active: row.get(2)?,
         })
@@ -1427,9 +1427,9 @@ mod tests {
         assert!(pending_queued_inputs(&conn, "s1").is_empty());
     }
 
-    /// 物化从 Agent 当前配置读取 workspace。
+    /// 物化从 Agent 当前配置读取 folder。
     #[test]
-    fn materialize_reads_workspace_and_config_from_agent_state() {
+    fn materialize_reads_folder_and_config_from_agent_state() {
         let db = crate::repo::init_memory_db();
         let cfg = AgentConfig {
             model: "m1".into(),
@@ -1441,12 +1441,12 @@ mod tests {
         materialize(&conn, "room-1", "room-1", "t1").unwrap();
         let ws: String = conn
             .query_row(
-                "SELECT workspace FROM sessions WHERE id = ?1",
+                "SELECT folder FROM sessions WHERE id = ?1",
                 params!["room-1"],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ws, "L:\\proj", "物化的 workspace 来自 Agent 当前配置");
+        assert_eq!(ws, "L:\\proj", "物化的 folder 来自 Agent 当前配置");
 
         let cfg2 = crate::repo::agent_repo::get_config_conn(&conn, "room-1").unwrap();
         assert_eq!(cfg2.model, "m1");

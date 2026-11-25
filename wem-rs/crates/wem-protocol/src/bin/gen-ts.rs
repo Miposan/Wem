@@ -14,7 +14,7 @@ use wem_protocol::plugin::PluginManifest;
 use wem_protocol::knowledge::{
     AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlocksLookupParams,
     BlocksLookupResult, BlocksRefsParams, BlocksRefsResult, DocumentSnapshot, DocumentSummary,
-    Position, SearchHit, SpaceInfo,
+    Position, SearchHit, WorkspaceInfo,
 };
 use wem_protocol::rpc::{methods, notifications};
 
@@ -48,7 +48,7 @@ fn main() {
         export::<BlocksLookupResult>(&dir);
         export::<AssetsPutParams>(&dir);
         export::<AssetsPutResult>(&dir);
-        export::<SpaceInfo>(&dir);
+        export::<WorkspaceInfo>(&dir);
         let method_entries = methods::ALL
             .iter()
             .map(|value| format!("  {}: {:?},", ts_ident(value), value))

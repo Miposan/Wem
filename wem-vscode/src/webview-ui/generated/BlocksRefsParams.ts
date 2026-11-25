@@ -4,4 +4,4 @@
  * blocks.refs 的参数：按块查，或者按文档查，二选一。给了文档，指向它本身的引用
  * （document_ref 块和 wem://doc/ 链接）和指向它任意一个块的引用都交回。
  */
-export type BlocksRefsParams = { space: string, block_id?: string, doc_id?: string, };
+export type BlocksRefsParams = { workspace: string, block_id?: string, doc_id?: string, };

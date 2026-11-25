@@ -40,7 +40,7 @@
 - **现状**：不存在。协议面（WS JSON-RPC + agent.event 推送）、IDE 上下文链路（UserContext.ide_context + TUI 侧的 IPC 客户端）、可复用的聊天 UI（wem-web 的 chat-kit / ChatView）都已具备，缺的是插件本体。
 - **动作**：按 vscode 插件端那一组的设计实施，v0.1 范围：侧边栏聊天面板（复用 wem-web 的聊天渲染栈，经宿主转发连 daemon）、审批交互、编辑器上下文采集与上报、选区右键动作、daemon 生命周期托管（探测优先）、IDE IPC server（照 Codex 协议，顺带让 TUI 拿到上下文）。
 - **落点**：新目录 `wem-vscode/`（TypeScript + esbuild/vite）。
-- **验收**：VSCode 里完整走一遍：打开项目、面板发消息、看到流式回复与工具卡、审批可点、右键把选区发给 agent、TUI 同时能借道插件拿 IDE 上下文；daemon 未启动时自动拉起、窗口关完自动退休。
+- **验收**：VSCode 里完整走一遍：打开文件夹、面板发消息、看到流式回复与工具卡、审批可点、右键把选区发给 agent、TUI 同时能借道插件拿 IDE 上下文；daemon 未启动时自动拉起、窗口关完自动退休。
 
 ## 2.3 编辑信任：撤销与快照
 

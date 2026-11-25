@@ -39,9 +39,9 @@ pub struct LastRequestUsage {
 pub struct EnvInfo {
     pub model: String,
     pub working_dir: PathBuf,
-    /// 项目名（工作目录的项目根 basename）。由内核采集后回填（workspace.info），
+    /// 文件夹名（工作目录的仓库根 basename）。由内核采集后回填（folder.info），
     /// 渲染只读它——不在渲染热路径上做文件系统遍历
-    pub project_name: String,
+    pub folder_name: String,
     pub git_branch: Option<String>,
     pub git_dirty: u32,
     pub total_input_tokens: u64,
@@ -61,18 +61,18 @@ pub struct EnvInfo {
 }
 
 impl EnvInfo {
-    /// `ws` 由内核采集（workspace.info RPC）——项目名与 git 状态的唯一来源，
-    /// 客户端不自己跑 git、不自己遍历目录找项目根
+    /// `ws` 由内核采集（folder.info RPC）——文件夹名与 git 状态的唯一来源，
+    /// 客户端不自己跑 git、不自己遍历目录找仓库根
     pub fn new(
         model: String,
         working_dir: PathBuf,
-        ws: wem_protocol::project::WorkspaceInfo,
+        ws: wem_protocol::folder::FolderInfo,
         theme_name: String,
     ) -> Self {
         Self {
             model,
             working_dir,
-            project_name: ws.name,
+            folder_name: ws.name,
             git_branch: ws.git_branch,
             git_dirty: ws.git_dirty,
             total_input_tokens: 0,
@@ -117,6 +117,15 @@ impl EnvInfo {
         cache_hit_percent(self.total_input_tokens, self.total_cached_input_tokens)
     }
 
+    /// 最近一次请求的缓存命中率。header 的 cache 芯片用它。
+    ///
+    /// 累计平均一收敛就不再动，压缩、改前缀造成的回退会被平均掉——芯片要回答的是
+    /// 「现在这一轮缓得住吗」，所以取最近一次请求；累计值留给 /status。
+    pub fn last_cache_hit_percent(&self) -> Option<u32> {
+        let last = self.last_request?;
+        cache_hit_percent(last.input as u64, last.cached as u64)
+    }
+
     /// 上下文占用百分比（context_used / context_max）。窗口未知（max = 0）时
     /// 回 None——界面不显示 0%（与 cache_hit_percent 同口径）。
     /// 状态栏芯片与 /status 共用它：占用率只在这里算一次
@@ -144,7 +153,7 @@ mod tests {
         EnvInfo {
             model: String::new(),
             working_dir: std::path::PathBuf::new(),
-            project_name: String::new(),
+            folder_name: String::new(),
             git_branch: None,
             git_dirty: 0,
             total_input_tokens: 0,
@@ -184,6 +193,23 @@ mod tests {
 
         info.reset_usage();
         assert_eq!(info.cache_hit_percent(), None);
+    }
+
+    /// 最近一次请求的命中率：跟着最新一条走，累计值不动
+    #[test]
+    fn last_cache_hit_percent_follows_the_latest_request() {
+        let mut info = env();
+        assert_eq!(info.last_cache_hit_percent(), None, "没有请求时不显示");
+
+        info.record_request(10_000, 9_000, 100);
+        assert_eq!(info.last_cache_hit_percent(), Some(90));
+
+        info.total_input_tokens = 10_000;
+        info.total_cached_input_tokens = 9_000;
+        // 压缩之后前缀变了：这一次一个都没命中
+        info.record_request(1_000, 0, 100);
+        assert_eq!(info.last_cache_hit_percent(), Some(0), "芯片跟着最近一次");
+        assert_eq!(info.cache_hit_percent(), Some(90), "累计值保持原样");
     }
 
     /// 上下文占用率：窗口未知（max = 0）不显示；否则一处算准（状态栏与 /status 同源）

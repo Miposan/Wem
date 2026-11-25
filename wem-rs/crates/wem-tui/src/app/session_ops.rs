@@ -150,13 +150,13 @@ impl App {
 
     /// 按 scope 重新拉会话列表；结果回填时同时校验 scope，旧列表不会串页。
     pub(crate) fn request_reload_sessions(&mut self) {
-        let workspace = match self.landing_state.scope {
-            crate::app::LandingScope::Project => {
+        let folder = match self.landing_state.scope {
+            crate::app::LandingScope::Folder => {
                 Some(self.env.working_dir.to_string_lossy().into_owned())
             }
             crate::app::LandingScope::All => None,
         };
-        let _ = self.request_backend(BackendCommand::ListSessions { workspace });
+        let _ = self.request_backend(BackendCommand::ListSessions { folder });
     }
 
     /// /model 无参：模型选择浮层（选中项定位到「当前视角的模型」——观察子
@@ -218,13 +218,22 @@ impl App {
         let _ = self.request_backend(BackendCommand::LoadSession { session_id });
     }
 
+    /// 新建一个空白对话。它现在只是界面上的一块空地：会话在第一句话发出时才建立
+    ///（见 request_main_agent）。此前这里立刻建会话，于是每点一次「新建」都在库里
+    /// 留一个看不见的空会话。
     pub(crate) fn request_new_session(&mut self) {
-        let request = wem_protocol::agent::session::CreateSessionRequest {
-            model: Some(self.env.model.clone()),
-            working_dir: Some(self.env.working_dir.to_string_lossy().into_owned()),
-            ..Default::default()
-        };
-        let _ = self.request_backend(BackendCommand::CreateSession { request });
+        self.agent.session_id.clear();
+        self.async_state.pending_load = None;
+        self.main.chat.clear();
+        self.history_window.clear();
+        self.agent.queued_inputs.clear();
+        self.agent.pending_permission_ctx = None;
+        self.agent.pending_question = None;
+        self.units = crate::app::UnitsState::new();
+        self.context_view.close();
+        self.phase = AppPhase::Idle;
+        self.picker.close();
+        self.needs_redraw = true;
     }
 
     pub(crate) fn request_stats(&mut self) {
@@ -301,7 +310,7 @@ fn state_file_path() -> std::path::PathBuf {
     wem_protocol::paths::data_root().join("tui-state.json")
 }
 
-/// TUI 本地状态（接续校验要同时匹配会话存在与项目一致；
+/// TUI 本地状态（接续校验要同时匹配会话存在与文件夹一致；
 /// command_stats 驱动命令补全按使用频率排序；
 /// history 供 Ctrl+R 历史搜索跨启动使用）。
 ///
@@ -312,27 +321,27 @@ fn state_file_path() -> std::path::PathBuf {
 #[serde(default)]
 pub(crate) struct TuiState {
     pub last_session_id: String,
-    /// 上次会话的 workspace 字符串。None = 没有记忆（旧文件里也可能是空串——
-    /// 空串与任何真实 workspace 都不相等，接续校验自然不命中）
-    pub workspace: Option<String>,
+    /// 上次会话的 folder 字符串。None = 没有记忆（旧文件里也可能是空串——
+    /// 空串与任何真实 folder 都不相等，接续校验自然不命中）
+    pub folder: Option<String>,
     pub command_stats: HashMap<String, u64>,
     pub history: Vec<String>,
     /// 界面主题名（空 = 默认）。TUI 自己的偏好，不进 wem.json
     pub theme: String,
 }
 
-/// 全量落盘（id/workspace/命令使用计数/输入历史一起写，防互相覆盖）。
+/// 全量落盘（id/folder/命令使用计数/输入历史一起写，防互相覆盖）。
 /// 写失败不阻断退出——下次启动读不到就是「没有记忆」
 pub(crate) fn save_tui_state(
     id: &str,
-    workspace: &str,
+    folder: &str,
     command_stats: &HashMap<String, u64>,
     history: &[String],
     theme: &str,
 ) {
     let state = TuiState {
         last_session_id: id.to_string(),
-        workspace: (!workspace.is_empty()).then(|| workspace.to_string()),
+        folder: (!folder.is_empty()).then(|| folder.to_string()),
         command_stats: command_stats.clone(),
         history: history.to_vec(),
         theme: theme.to_string(),
@@ -611,7 +620,7 @@ impl App {
                 } else {
                     "权限：免打扰关（ask 规则 / 危险路径 / 危险命令会询问）".to_string()
                 }];
-                lines.push("规则（deny 组在前，组内 Session > Project > Global）".to_string());
+                lines.push("规则（deny 组在前，组内 Session > Folder > Global）".to_string());
                 let rules = &snapshot.rules;
                 if rules.is_empty() {
                     lines.push("  （无规则）".into());
@@ -624,7 +633,7 @@ impl App {
                     };
                     let source = match rule.source {
                         wem_protocol::agent::permission::RuleSource::Global => "global",
-                        wem_protocol::agent::permission::RuleSource::Project => "project",
+                        wem_protocol::agent::permission::RuleSource::Folder => "folder",
                         wem_protocol::agent::permission::RuleSource::Session => "session",
                     };
                     let content = rule
@@ -717,7 +726,7 @@ mod tests {
         for command in app.drain_backend_commands() {
             bus.send(command).unwrap();
         }
-        let result = bus.result().await.expect("后台结果");
+        let result = bus.test_result().await.expect("后台结果");
         app.apply_backend_result(result);
 
         assert!(app.context_view.open);
@@ -741,7 +750,7 @@ mod tests {
             .client
             .create_session(Some(CreateSessionRequest {
                 model: Some("test".into()),
-                working_dir: Some(app.env.working_dir.to_string_lossy().into_owned()),
+                folder: Some(app.env.working_dir.to_string_lossy().into_owned()),
                 ..Default::default()
             }))
             .await
@@ -751,7 +760,7 @@ mod tests {
         for command in app.drain_backend_commands() {
             bus.send(command).unwrap();
         }
-        let result = bus.result().await.expect("后台结果");
+        let result = bus.test_result().await.expect("后台结果");
         app.apply_backend_result(result);
         assert_eq!(app.env.model, "test", "恢复会话应把模型同步为会话配置里的");
     }
@@ -787,7 +796,7 @@ mod tests {
     fn tui_state_round_trips_through_one_schema() {
         let state = super::TuiState {
             last_session_id: "s1".into(),
-            workspace: Some("/w".into()),
+            folder: Some("/w".into()),
             command_stats: std::collections::HashMap::from([("/help".to_string(), 3u64)]),
             history: vec!["上一句".into()],
             theme: "tokyo".into(),
@@ -795,7 +804,7 @@ mod tests {
         let json = serde_json::to_value(&state).expect("TuiState 可序列化");
         for key in [
             "last_session_id",
-            "workspace",
+            "folder",
             "command_stats",
             "history",
             "theme",
@@ -805,7 +814,7 @@ mod tests {
 
         let back: super::TuiState = serde_json::from_value(json).expect("能读回自己写的文件");
         assert_eq!(back.last_session_id, "s1");
-        assert_eq!(back.workspace.as_deref(), Some("/w"));
+        assert_eq!(back.folder.as_deref(), Some("/w"));
         assert_eq!(back.command_stats.get("/help"), Some(&3));
         assert_eq!(back.history, vec!["上一句".to_string()]);
         assert_eq!(back.theme, "tokyo");
@@ -815,6 +824,6 @@ mod tests {
             serde_json::from_str("{\"theme\":\"fresh\"}").expect("缺字段用默认值补齐");
         assert_eq!(partial.theme, "fresh");
         assert!(partial.last_session_id.is_empty());
-        assert!(partial.workspace.is_none());
+        assert!(partial.folder.is_none());
     }
 }

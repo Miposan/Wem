@@ -595,7 +595,7 @@ impl Session {
         let main_agent = self.agent_snapshot(MAIN_ACTOR, None, 100).await?;
         Ok(SessionSnapshot {
             session_id: self.id.clone(),
-            workspace: self.workspace.clone(),
+            folder: self.folder.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
             tools_generation: self.deps.tools.generation(),

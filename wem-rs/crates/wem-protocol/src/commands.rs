@@ -87,7 +87,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     },
     BuiltinCommand {
         name: "/init",
-        desc: "Generate AGENTS.md for this project",
+        desc: "Generate AGENTS.md for this folder",
     },
     BuiltinCommand {
         name: "/history",

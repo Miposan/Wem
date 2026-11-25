@@ -1,4 +1,4 @@
-//! sessions.* / session.* / agent.* / projects.* RPC handler —— 会话 / 聊天 / 权限 / 模型 / 统计 / 项目聚合
+//! sessions.* / session.* / agent.* / folders.* RPC handler —— 会话 / 聊天 / 权限 / 模型 / 统计 / 文件夹聚合
 //!
 //! 一个 method 一个 arm，参数 struct 就近定义（与 handler 同文件，改协议时不用跨文件跳）。
 
@@ -141,9 +141,9 @@ where
 
 #[derive(Deserialize, Default)]
 struct ListSessionsParams {
-    /// workspace 过滤（项目目录绝对路径；None/空 = 全部会话）
+    /// folder 过滤（文件夹目录绝对路径；None/空 = 全部会话）
     #[serde(default)]
-    workspace: Option<String>,
+    folder: Option<String>,
 }
 
 // ─── 模型配置读写的辅助 ────────────────────────────────────────
@@ -344,30 +344,30 @@ pub(super) async fn handle(
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))
         }
-        // ─── 项目聚合（projects.*）与工作区信息 ────────────────
-        wem_protocol::rpc::methods::PROJECTS_LIST => {
-            to_value(json!({ "projects": hub.list_projects() }))
+        // ─── 文件夹聚合（folders.*）与文件夹信息 ────────────────
+        wem_protocol::rpc::methods::FOLDERS_LIST => {
+            to_value(json!({ "folders": hub.list_folders() }))
         }
-        // 工作区信息（项目名 + git 状态）：采集只在内核做一份，客户端展示用
+        // 文件夹信息（文件夹名 + git 状态）：采集只在内核做一份，客户端展示用
         //（客户端不再自己跑 git——界面里没有业务）
-        wem_protocol::rpc::methods::WORKSPACE_INFO => {
+        wem_protocol::rpc::methods::FOLDER_INFO => {
             #[derive(Deserialize)]
-            struct WorkspaceParams {
+            struct FolderParams {
                 dir: String,
             }
-            let p: WorkspaceParams = decode(params)?;
+            let p: FolderParams = decode(params)?;
             let path = std::path::PathBuf::from(&p.dir);
             // git 是子进程调用：挪到阻塞线程，不占 runtime
             let (name, (branch, dirty)) = tokio::task::spawn_blocking(move || {
                 (
-                    wem_agent::project::project_name(&path),
-                    wem_agent::project::git_status(&path),
+                    wem_agent::folder::folder_name(&path),
+                    wem_agent::folder::git_status(&path),
                 )
             })
             .await
-            .map_err(|e| AppError::Internal(format!("工作区信息采集失败: {e}")))?;
+            .map_err(|e| AppError::Internal(format!("文件夹信息采集失败: {e}")))?;
             // 用协议类型构造应答：字段名与客户端契约由编译器对齐，不手拼 JSON
-            to_value(wem_protocol::project::WorkspaceInfo {
+            to_value(wem_protocol::folder::FolderInfo {
                 name,
                 git_branch: branch,
                 git_dirty: dirty,
@@ -405,7 +405,7 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
             // params 允许缺省（null）→ 归一成空对象；坏字段仍报错（不再静默列出全部）
             let empty = serde_json::json!({});
             let p: ListSessionsParams = decode(if params.is_null() { &empty } else { params })?;
-            let ws = p.workspace.as_deref().filter(|w| !w.is_empty());
+            let ws = p.folder.as_deref().filter(|w| !w.is_empty());
             to_value(json!({ "sessions": hub.list_session_summaries(ws) }))
         }
         wem_protocol::rpc::methods::SESSIONS_UNLOAD => {

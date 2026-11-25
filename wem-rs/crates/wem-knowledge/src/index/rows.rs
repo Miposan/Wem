@@ -19,7 +19,7 @@ use crate::wemd::{BlockNode, BodyError, Package, canonical};
 pub struct DocRows {
     pub doc_id: String,
     pub title: String,
-    /// 正文规范形式的哈希。扫描空间时靠它判断一篇要不要重建索引。
+    /// 正文规范形式的哈希。扫描工作空间时靠它判断一篇要不要重建索引。
     pub content_hash: String,
     pub blocks: Vec<BlockRow>,
     pub refs: Vec<RefRow>,

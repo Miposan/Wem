@@ -146,7 +146,7 @@ impl ModelContext {
             .iter()
             .filter_map(|entry| match entry {
                 ContextEntry::Message(message) | ContextEntry::Hook(message) => {
-                    Some(super::composer::project(message))
+                    Some(super::composer::folder(message))
                 }
                 ContextEntry::Runtime {
                     initial: false,
@@ -216,9 +216,9 @@ pub(crate) struct ContextManager {
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
     /// AgentRuntime——它是环境信息，与组装同域）
     user_context: wem_protocol::agent::context::UserContext,
-    /// 项目说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
+    /// 文件夹说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
     /// 之后组装热路径不再做文件 IO（说明书在会话期视作稳定）
-    project_doc: Option<String>,
+    folder_doc: Option<String>,
 
     /// 最近一次组装看到的模型名。模型切换会废弃旧摘要任务。
     turn_model: Option<String>,
@@ -260,24 +260,24 @@ impl ContextManager {
             env_rebaseline_pending: false,
             agent_roster: String::new(),
             user_context: wem_protocol::agent::context::UserContext::default(),
-            project_doc: None,
+            folder_doc: None,
 
             turn_model: None,
             guide_tools: None,
         }
     }
 
-    /// 项目说明书（首个 step 加载一次并缓存；无文件时为空串）。
+    /// 文件夹说明书（首个 step 加载一次并缓存；无文件时为空串）。
     /// pipeline 组装时调用，注入 system 静态段尾部
-    pub(crate) async fn project_doc(&mut self, working_dir: &std::path::Path) -> &str {
-        if self.project_doc.is_none() {
-            self.project_doc = Some(super::project_doc::load(working_dir).await);
+    pub(crate) async fn folder_doc(&mut self, working_dir: &std::path::Path) -> &str {
+        if self.folder_doc.is_none() {
+            self.folder_doc = Some(super::folder_doc::load(working_dir).await);
         }
-        self.project_doc.as_deref().unwrap_or("")
+        self.folder_doc.as_deref().unwrap_or("")
     }
 
-    pub(crate) fn cached_project_doc(&self) -> Option<&str> {
-        self.project_doc.as_deref()
+    pub(crate) fn cached_folder_doc(&self) -> Option<&str> {
+        self.folder_doc.as_deref()
     }
 
     /// 用户上下文（loop 组装读；环境层来源）
@@ -533,8 +533,8 @@ impl ContextManager {
     }
 
     /// 对话清空（/clear）：内存上下文、计量、压缩状态、待注入队列一起归零。
-    /// policy / user_context / project_doc 留着——它们是**会话属性**（模型、
-    /// 预算、项目说明书），清空的是对话，不是会话。环境基线也留着，省得清空后
+    /// policy / user_context / folder_doc 留着——它们是**会话属性**（模型、
+    /// 预算、文件夹说明书），清空的是对话，不是会话。环境基线也留着，省得清空后
     /// 第一次组装又把环境快照拼进 system 尾部
     pub(crate) fn clear_conversation(&mut self) {
         self.message_view.clear();
@@ -886,7 +886,7 @@ mod tests {
                 ContextEntry::Message(Message::user("hello")),
                 ContextEntry::Runtime {
                     initial: false,
-                    content: "workspace changed".into(),
+                    content: "folder changed".into(),
                 },
                 ContextEntry::Message(Message::user("next")),
             ],
@@ -975,7 +975,7 @@ mod tests {
             "预览不能追加 usage 样本"
         );
         assert!(cm.last_environment.is_none(), "预览不能提交环境基线");
-        assert!(cm.project_doc.is_none(), "预览不能提交项目说明书缓存");
+        assert!(cm.folder_doc.is_none(), "预览不能提交文件夹说明书缓存");
         std::fs::remove_dir_all(working_dir).ok();
     }
 

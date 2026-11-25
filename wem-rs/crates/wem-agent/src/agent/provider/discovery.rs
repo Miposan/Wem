@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use wem_protocol::agent::provider::{ProviderInfo, WireApi};
 
-/// 模型列表端点：{base_url}/models（与各协议消息端点同一路径空间，
+/// 模型列表端点：{base_url}/models（与各协议消息端点同一路径工作空间，
 /// base_url 写到 /v1 就是 /v1/models）
 fn models_url(base_url: &str) -> String {
     format!("{}/models", base_url.trim_end_matches('/'))

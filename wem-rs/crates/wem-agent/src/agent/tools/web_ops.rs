@@ -64,7 +64,7 @@ impl Tool for WebFetch {
     fn prompt(&self) -> &str {
         "Fetch a web page and get its content as clean markdown.\n\
          **When to use**: Reading docs, blog posts, or any public page when the answer \
-         is online rather than in the workspace.\n\
+         is online rather than in the folder.\n\
          Large pages are truncated; non-HTML responses (JSON/plain text) are returned as-is."
     }
 

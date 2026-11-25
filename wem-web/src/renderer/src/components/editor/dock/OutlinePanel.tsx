@@ -51,7 +51,7 @@ function collectOutline(blocks: BlockNode[], focusBlockId: string | null, number
 
 export function OutlinePanel() {
   const docId = useEditorSession((s) => s.docId)
-  const space = useEditorSession((s) => s.space)
+  const workspace = useEditorSession((s) => s.workspace)
   const tree = useEditorSession((s) => s.tree)
   const focusBlockId = useEditorSession((s) => s.focusBlockId)
   const numbered = useSettingsStore((s) => s.settings.editor.headingNumbering)
@@ -61,8 +61,8 @@ export function OutlinePanel() {
     [tree, focusBlockId, numbered],
   )
 
-  if (!docId || !space) {
+  if (!docId || !workspace) {
     return <p className="px-3 py-4 text-center text-xs text-muted-foreground">没有打开的文档</p>
   }
-  return <EditorTocContent items={items} activeHeadingId={activeId} onHeadingClick={(id) => goTo(space, docId, id)} />
+  return <EditorTocContent items={items} activeHeadingId={activeId} onHeadingClick={(id) => goTo(workspace, docId, id)} />
 }

@@ -554,7 +554,7 @@ impl Tool for ApplyPatch {
          ```\n\
          *** Begin Patch\n\
          *** Update File: path/to/file\n\
-         context line (with leading space)\n\
+         context line (with leading workspace)\n\
          -line to remove\n\
          +line to add\n\
          *** Add File: path/to/new/file\n\
@@ -595,7 +595,7 @@ impl Tool for ApplyPatch {
             Err(e) => return ToolResult::error(format!("Patch parse error: {}", e)),
         };
 
-        // 路径边界不放工具里：编辑不硬绑工作目录——全局助手要改任意项目文件，
+        // 路径边界不放工具里：编辑不硬绑工作目录——全局助手要改任意文件夹文件，
         // read_file/write_file 本就按绝对路径可达。越界由权限引擎的危险路径
         // 检查兜底：工具把全部目标路径交给引擎（path_targets），判定与执行
         // 共用同一条路径解析（edit_guard 头注释同此约定）。
@@ -1033,7 +1033,7 @@ content\n\
     }
 
     #[test]
-    fn parse_context_line_strips_one_space() {
+    fn parse_context_line_strips_one_workspace() {
         // context 行前导空格是格式约定，应被 strip 一个
         let patch = "*** Begin Patch
 *** Update File: a.rs
@@ -1046,7 +1046,7 @@ content\n\
             FileOp::Update { hunks, .. } => {
                 assert!(
                     hunks[0].old_text.contains("    indented_code();"),
-                    "context should have 4-space indent after stripping format prefix, got: {}",
+                    "context should have 4-workspace indent after stripping format prefix, got: {}",
                     hunks[0].old_text
                 );
             }

@@ -14,7 +14,7 @@ pub fn resolve_port() -> u16 {
 }
 
 /// 工作目录：-C/--cd 指定（相对路径以 current_dir 解析），缺省 current_dir。
-/// 统一 canonicalize + 去 Windows UNC 前缀——保证与 DB 的 workspace 字符串可比。
+/// 统一 canonicalize + 去 Windows UNC 前缀——保证与 DB 的 folder 字符串可比。
 pub fn resolve_working_dir(cd: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {
     match cd {
         Some(p) => {
@@ -27,10 +27,10 @@ pub fn resolve_working_dir(cd: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::
                 eprintln!("工作目录不存在: {}", abs.display());
                 std::process::exit(1);
             }
-            Ok(wem_protocol::project::normalize_workspace(&abs))
+            Ok(wem_protocol::folder::normalize_folder(&abs))
         }
         // 缺省也走同一次规范化：两端（客户端 / 会话归属过滤）必须落到同一个字符串
-        None => Ok(wem_protocol::project::normalize_workspace(
+        None => Ok(wem_protocol::folder::normalize_folder(
             &std::env::current_dir()?,
         )),
     }

@@ -44,7 +44,7 @@ import {
 
 /** 命令执行时要用到的东西。 */
 export interface CommandContext {
-  space: string
+  workspace: string
   documentId: string
   getTree: () => BlockNode[]
   setTreeSync: (updater: (prev: BlockNode[]) => BlockNode[]) => void
@@ -96,25 +96,25 @@ export interface MoveParams {
 
 function sendUpdate(ctx: CommandContext, blockId: string, change: BlockChange): void {
   ctx.commit(`update:${blockId}`, (version) =>
-    api.updateBlock(ctx.space, ctx.documentId, blockId, change, version),
+    api.updateBlock(ctx.workspace, ctx.documentId, blockId, change, version),
   )
 }
 
 function sendInsert(ctx: CommandContext, at: Position, block: BlockNode): void {
   ctx.commit(`insert:${block.id}`, (version) =>
-    api.insertBlock(ctx.space, ctx.documentId, at, block, version),
+    api.insertBlock(ctx.workspace, ctx.documentId, at, block, version),
   )
 }
 
 function sendMove(ctx: CommandContext, blockId: string, to: Position): void {
   ctx.commit(`move:${blockId}`, (version) =>
-    api.moveBlock(ctx.space, ctx.documentId, blockId, to, version),
+    api.moveBlock(ctx.workspace, ctx.documentId, blockId, to, version),
   )
 }
 
 function sendDelete(ctx: CommandContext, blockId: string): void {
   ctx.commit(`delete:${blockId}`, (version) =>
-    api.deleteBlock(ctx.space, ctx.documentId, blockId, version),
+    api.deleteBlock(ctx.workspace, ctx.documentId, blockId, version),
   )
 }
 

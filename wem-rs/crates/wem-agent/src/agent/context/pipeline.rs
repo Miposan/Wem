@@ -54,9 +54,9 @@ pub(super) async fn preview(
 
     let mut candidate_messages = cm.messages().to_vec();
     candidate_messages.extend(inject);
-    let project_doc = match cm.cached_project_doc() {
+    let folder_doc = match cm.cached_folder_doc() {
         Some(document) => document.to_string(),
-        None => super::project_doc::load(&agent_config.working_dir).await,
+        None => super::folder_doc::load(&agent_config.working_dir).await,
     };
     let latest_tools = crate::agent::tools::AgentToolSet::resolve(
         &tools,
@@ -75,7 +75,7 @@ pub(super) async fn preview(
         &guide_tools,
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
-        &project_doc,
+        &folder_doc,
         agent_config.is_global,
     );
     let context = composer::compose(CompositionInput {
@@ -159,9 +159,9 @@ pub(crate) async fn assemble(
         }
     }
 
-    // system：静态模板（override 或默认结构）+ 项目说明书 + 初始环境段。
+    // system：静态模板（override 或默认结构）+ 文件夹说明书 + 初始环境段。
     // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
-    let project_doc = cm.project_doc(&agent_config.working_dir).await.to_string();
+    let folder_doc = cm.folder_doc(&agent_config.working_dir).await.to_string();
     let latest_tools = crate::agent::tools::AgentToolSet::resolve(
         &tools,
         tool_role,
@@ -179,7 +179,7 @@ pub(crate) async fn assemble(
         &guide_tools,
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
-        &project_doc,
+        &folder_doc,
         agent_config.is_global,
     );
     // 摘要请求现算现用：复用「当前」system + 工具定义的前缀（缓存按前缀
@@ -293,7 +293,7 @@ pub(crate) async fn assemble(
             &latest_tools,
             &agent_config.working_dir,
             agent_config.system_prompt_override.as_deref(),
-            &project_doc,
+            &folder_doc,
             agent_config.is_global,
         );
         previous_estimate = Some(estimated);
@@ -432,7 +432,7 @@ mod tests {
             Ok(())
         });
         let config = AgentConfig {
-            // 空目录即可：项目说明书读不到就当没有
+            // 空目录即可：文件夹说明书读不到就当没有
             working_dir: std::env::temp_dir().join("wem-pipeline-compact-invariants"),
             ..Default::default()
         };

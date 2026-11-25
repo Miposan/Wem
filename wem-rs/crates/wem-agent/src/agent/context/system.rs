@@ -7,19 +7,19 @@
 /// 组装 system prompt。
 /// - override 非空：override 顶掉身份段与规则段（用户接管角色定义），
 ///   工具指南与安全段照旧追加——安全是行为底线，不是角色定义
-/// - 默认结构：identity → tools → rules → safety → project_doc
+/// - 默认结构：identity → tools → rules → safety → folder_doc
 ///
-/// project_doc 是项目事实、会话期稳定，放静态区尾部不破坏前缀缓存。
+/// folder_doc 是文件夹事实、会话期稳定，放静态区尾部不破坏前缀缓存。
 pub(crate) fn assemble(
     tools: &crate::agent::tools::AgentToolSet,
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
-    project_doc: &str,
+    folder_doc: &str,
     is_global: bool,
 ) -> String {
     let tool_guides = tools.prompts();
 
-    // 角色定义（身份 + 规则）三选一：客户端 override 接管 / 全局助手 / 项目 agent。
+    // 角色定义（身份 + 规则）三选一：客户端 override 接管 / 全局助手 / 文件夹 agent。
     // 纪律随角色走：override 换的是角色，行为底线（先读后写/最小改动/验证）
     // 仍由系统追加精简版——子 agent 与自定义身份都适用
     let (identity, rules) = match system_prompt_override.filter(|s| !s.trim().is_empty()) {
@@ -44,8 +44,8 @@ pub(crate) fn assemble(
     // 安全段与角色定义分离：AgentConfig.system_prompt_override 是协议级字段，
     // 主 agent 被客户端覆写时也不该静默失去安全底线
     parts.push(super::prompt::safety_section());
-    if !project_doc.is_empty() {
-        parts.push(project_doc.to_string());
+    if !folder_doc.is_empty() {
+        parts.push(folder_doc.to_string());
     }
     parts.join("\n\n")
 }

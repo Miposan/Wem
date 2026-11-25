@@ -56,7 +56,7 @@ pub(crate) fn roster_with(subs: &[&str], tasks: &[&str]) -> SessionRoster {
     }
 }
 
-/// 启动页测试：不自动恢复或新建，直接打开当前项目会话列表
+/// 启动页测试：不自动恢复或新建，直接打开当前文件夹会话列表
 pub(crate) async fn test_app_with_session_picker() -> App {
     test_app_mode(true).await
 }
@@ -107,13 +107,25 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         HookEngine::new(vec![]),
     ));
     let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime));
-    App::new(
+    let client = daemon.clone();
+    let mut app = App::new(
         daemon,
         "test".into(),
         std::env::temp_dir(),
         start_in_session_picker,
     )
-    .await
+    .await;
+    // 界面启动不再自动建会话（真实行为：第一句话才建）。启动页的测试要的就是「还没进
+    // 会话」这个状态，其余测试都在「已经在会话里」的前提下断言，所以这里替它们建好。
+    if !start_in_session_picker && app.agent.session_id.is_empty() {
+        let session_id = client
+            .create_session(None)
+            .await
+            .expect("内存内核建会话只会在配置有问题时失败");
+        app.agent.client.set_focus(&session_id);
+        app.agent.session_id = session_id;
+    }
+    app
 }
 
 /// 裸键事件（无修饰键）：测试里写 key(KeyCode::Esc) 比 KeyEvent::from 短

@@ -139,7 +139,7 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
   const resizeColRef = useRef<number | null>(null)
   const reorderRef = useRef<{ type: 'row' | 'col'; from: number; startYorX: number } | null>(null)
   const [dropLine, setDropLine] = useState<{ type: 'row' | 'col'; pos: number; start: number; length: number } | null>(null)
-  // 内容空间的抓手位置（不受滚动影响，offsetTop/offsetLeft）
+  // 内容工作空间的抓手位置（不受滚动影响，offsetTop/offsetLeft）
   const contentPosRef = useRef<{
     rows: { top: number; height: number }[]
     cols: { left: number; width: number }[]

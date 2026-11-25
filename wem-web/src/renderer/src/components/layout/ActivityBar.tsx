@@ -219,8 +219,8 @@ export function ActivityBar({ side }: ActivityBarProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* 全局助手入口（仅左栏，产品首位）：打开助手 tab——跨项目陪伴对话，
-          与项目作用域的对话 tab 并存可分栏；会话恢复由面板挂载幂等处理 */}
+      {/* 全局助手入口（仅左栏，产品首位）：打开助手 tab——跨文件夹陪伴对话，
+          与文件夹作用域的对话 tab 并存可分栏；会话恢复由面板挂载幂等处理 */}
       {side === 'left' && (
         <button
           type="button"

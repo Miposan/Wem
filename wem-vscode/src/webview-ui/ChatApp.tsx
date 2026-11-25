@@ -111,7 +111,7 @@ export function ChatApp(): React.ReactElement {
   const selectedAgentRef = useRef('main')
   const messagesRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const workspaceRef = useRef<string | null>(null)
+  const folderRef = useRef<string | null>(null)
   const modelsRef = useRef<string[]>([])
   const bootRef = useRef(false)
   const settingsSyncRef = useRef<Promise<boolean>>(Promise.resolve(true))
@@ -142,8 +142,8 @@ export function ChatApp(): React.ReactElement {
     if (ready) textareaRef.current?.focus()
   }, [ready, chat.sessionId])
 
-  const refreshSessions = async (workspace: string) => {
-    const summaries = await listSessions(workspace)
+  const refreshSessions = async (folder: string) => {
+    const summaries = await listSessions(folder)
     setSessions(summaries)
     return summaries
   }
@@ -184,21 +184,21 @@ export function ChatApp(): React.ReactElement {
     setSelectedAgent(agentId)
   }
 
-  const boot = async (workspace: string) => {
+  const boot = async (folder: string) => {
     const modelList = await listModels()
     setModels(modelList.models)
     setModel((current) => current || modelList.defaultModel)
-    await refreshSessions(workspace)
+    await refreshSessions(folder)
     setReady(true)
   }
 
   useEffect(() => {
     return onHostState((state) => {
       setHost(state)
-      workspaceRef.current = state.workspace
-      if (state.daemon !== 'connected' || !state.workspace || bootRef.current) return
+      folderRef.current = state.folder
+      if (state.daemon !== 'connected' || !state.folder || bootRef.current) return
       bootRef.current = true
-      void boot(state.workspace).catch((cause: unknown) => {
+      void boot(state.folder).catch((cause: unknown) => {
         setError(cause instanceof Error ? cause.message : String(cause))
       })
     })
@@ -223,9 +223,9 @@ export function ChatApp(): React.ReactElement {
         setChat((current) => applyChatEvent(current, notification.event))
         if (
           notification.event.type === 'run_settled' &&
-          workspaceRef.current
+          folderRef.current
         ) {
-          void refreshSessions(workspaceRef.current).catch(() => {})
+          void refreshSessions(folderRef.current).catch(() => {})
         }
         return
       }
@@ -290,10 +290,10 @@ export function ChatApp(): React.ReactElement {
   }
 
   async function newSession(): Promise<void> {
-    const workspace = workspaceRef.current
-    if (!workspace) return
+    const folder = folderRef.current
+    if (!folder) return
     const sessionId = await createSession({
-      workspace,
+      folder,
       model: model || modelsRef.current[0],
       thinking: thinking === 'default' ? null : thinking,
     })
@@ -303,15 +303,15 @@ export function ChatApp(): React.ReactElement {
     setChat(emptyChatState(sessionId))
     setAgents(snapshot.roster.sub_agents)
     setSelectedAgent('main')
-    await refreshSessions(workspace)
+    await refreshSessions(folder)
     setScreen('chat')
   }
 
   async function removeSession(id: string): Promise<void> {
     await destroySession(id)
-    const workspace = workspaceRef.current
-    if (workspace) {
-      const summaries = await refreshSessions(workspace)
+    const folder = folderRef.current
+    if (folder) {
+      const summaries = await refreshSessions(folder)
       if (chatRef.current.sessionId === id) {
         if (summaries[0]) await openSession(summaries[0].id)
         else {
@@ -328,7 +328,7 @@ export function ChatApp(): React.ReactElement {
 
   async function goHome(): Promise<void> {
     setScreen('home')
-    if (workspaceRef.current) await refreshSessions(workspaceRef.current)
+    if (folderRef.current) await refreshSessions(folderRef.current)
   }
 
   async function stopCurrent(): Promise<void> {
@@ -417,14 +417,14 @@ export function ChatApp(): React.ReactElement {
     if (host.daemon !== 'connected') {
       return <div className="state-page">正在连接 Wem daemon…</div>
     }
-    if (!host.workspace) return <div className="state-page">请先打开一个工作区</div>
+    if (!host.folder) return <div className="state-page">请先打开一个工作区</div>
     return <div className="state-page">正在准备会话…</div>
   }
 
   if (screen === 'home') {
     return (
       <SessionLanding
-        workspace={host.workspace}
+        folder={host.folder}
         daemon={host.daemon}
         sessions={sessions}
         onNew={() => void newSession()}
@@ -497,7 +497,7 @@ export function ChatApp(): React.ReactElement {
               <button onClick={() => setInput('解释当前选中的代码')}>
                 <span className="codicon codicon-code" /> 解释选区
               </button>
-              <button onClick={() => setInput('检查当前项目的未提交改动，列出风险')}>
+              <button onClick={() => setInput('检查当前文件夹的未提交改动，列出风险')}>
                 <span className="codicon codicon-diff" /> 检查改动
               </button>
             </div>
@@ -675,21 +675,21 @@ export function ChatApp(): React.ReactElement {
 }
 
 function SessionLanding({
-  workspace,
+  folder,
   daemon,
   sessions,
   onNew,
   onOpen,
   onDelete,
 }: {
-  workspace: string | null
+  folder: string | null
   daemon: HostState['daemon']
   sessions: SessionSummary[]
   onNew(): void
   onOpen(id: string): void
   onDelete(id: string): void
 }): React.ReactElement {
-  const projectName = workspace?.split(/[\\/]/).filter(Boolean).pop() ?? '当前目录'
+  const folderName = folder?.split(/[\\/]/).filter(Boolean).pop() ?? '当前目录'
   return (
     <div className="app landing-app">
       <header className="landing-top">
@@ -706,8 +706,8 @@ function SessionLanding({
         <section className="landing-hero">
           <span className="codicon codicon-sparkle hero-mark" />
           <h1>从一段对话开始</h1>
-          <p>{projectName}</p>
-          {workspace && <code>{workspace}</code>}
+          <p>{folderName}</p>
+          {folder && <code>{folder}</code>}
           <button className="new-session-button" onClick={onNew}>
             <span className="codicon codicon-add" />
             新会话
@@ -750,7 +750,7 @@ function SessionLanding({
 
       <footer className="landing-footer">
         <span className="codicon codicon-folder" />
-        <span>{workspace ?? '未打开工作区'}</span>
+        <span>{folder ?? '未打开工作区'}</span>
       </footer>
     </div>
   )

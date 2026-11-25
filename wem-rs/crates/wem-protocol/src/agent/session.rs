@@ -17,9 +17,9 @@ pub struct SessionSummary {
     pub updated_at: String,
     #[ts(type = "number")]
     pub message_count: u64,
-    /// 工作空间路径（None = 全局 session）
+    /// 文件夹路径（None = 全局 session）
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
+    pub folder: Option<String>,
 }
 
 /// Session 元数据订阅的变化通知。
@@ -36,7 +36,7 @@ pub struct SessionMetadataNotification {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SessionSnapshot {
     pub session_id: String,
-    pub workspace: Option<String>,
+    pub folder: Option<String>,
     pub roster: SessionRoster,
     pub queued_inputs: Vec<QueuedInput>,
     #[ts(type = "number")]
@@ -50,9 +50,10 @@ pub struct CreateSessionRequest {
     pub model: Option<String>,
     pub temperature: Option<f32>,
     pub system_prompt: Option<String>,
-    pub working_dir: Option<String>,
+    /// 会话归属的文件夹（绝对路径；None = 不归属任何文件夹，也就是全局助手）
+    pub folder: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
-    /// true = 全局助手会话（workspace 归 NULL；working_dir 由 daemon 填
+    /// true = 全局助手会话（folder 归 NULL；working_dir 由 daemon 填
     /// ~/.wem/workspace，请求方不用传）
     #[serde(default)]
     pub global: Option<bool>,
@@ -76,7 +77,7 @@ impl From<CreateSessionRequest> for AgentConfig {
         if let Some(p) = r.system_prompt {
             c.system_prompt_override = if p.is_empty() { None } else { Some(p) };
         }
-        if let Some(d) = r.working_dir {
+        if let Some(d) = r.folder {
             c.working_dir = PathBuf::from(d);
         }
         if let Some(t) = r.allowed_tools {

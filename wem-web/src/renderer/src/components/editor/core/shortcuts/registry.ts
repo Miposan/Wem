@@ -108,7 +108,7 @@ const KEY_LABELS: Record<string, string> = {
   ArrowDown: '↓',
   ArrowLeft: '←',
   ArrowRight: '→',
-  ' ': 'Space',
+  ' ': 'Workspace',
 }
 
 export function bindingToParts(binding: ShortcutBinding): string[] {

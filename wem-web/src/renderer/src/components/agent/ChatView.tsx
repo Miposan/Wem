@@ -1,10 +1,10 @@
 /**
  * ChatView — 对话共享渲染层（纯展示，props 驱动）
  *
- * 助手面板与项目面板的对话 UI 是同一套：消息流（D1 密度层次）、进行时
+ * 助手面板与文件夹面板的对话 UI 是同一套：消息流（D1 密度层次）、进行时
  * 状态行（D3）、一体输入卡（@ 引用 / ↑ 历史 / 命令浮层 + 底栏的模型、
  * 思考档位选择器与上下文用量）。会话生命周期的差异（单会话 vs 多会话）
- * 由容器组件（AssistantPanel / ProjectChatPanel）通过 header 与回调注入。
+ * 由容器组件（AssistantPanel / FolderChatPanel）通过 header 与回调注入。
  *
  * 状态全部在容器侧的 store（卸载/切 tab 不丢）；本组件只持输入态。
  */
@@ -27,8 +27,8 @@ import {
 } from '@/stores/chat-kit'
 import type { ApprovalDecision, QuestionAnswer, UserQuestion } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useProjectStore } from '@/stores/projectStore'
-import { useSpaceStore } from '@/stores/spaceStore'
+import { useFolderStore } from '@/stores/folderStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { listDocuments } from '@/api/knowledge'
 import { readDir, showOpenDialog, isElectron } from '@/api/fs'
 import type { DocumentSummary } from '@/types/knowledge'
@@ -42,8 +42,8 @@ export interface ChatCommand {
 
 export interface ChatViewProps {
   ctx: SessionContext
-  /** 空态图标与用户消息配色按形态微调（助手 ✦ / 项目 ●） */
-  variant: 'assistant' | 'project'
+  /** 空态图标与用户消息配色按形态微调（助手 ✦ / 文件夹 ●） */
+  variant: 'assistant' | 'folder'
   /** 头部（会话切换器等；由容器注入） */
   header: ReactNode
   /** / 命令清单（助手无 /new；ChatView 自处理 /model） */
@@ -73,8 +73,8 @@ export function ChatView(props: ChatViewProps) {
   const [input, setInput] = useState('')
   const [modelOpen, setModelOpen] = useState(false)
   const [thinkingOpen, setThinkingOpen] = useState(false)
-  const dir = useProjectStore((s) => s.dir)
-  const space = useSpaceStore((s) => s.current)
+  const dir = useFolderStore((s) => s.dir)
+  const workspace = useWorkspaceStore((s) => s.current)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -120,28 +120,28 @@ export function ChatView(props: ChatViewProps) {
   const [cmdSelected, setCmdSelected] = useState(0)
   useEffect(() => setCmdSelected(0), [cmdCandidates.length])
 
-  // ── @ 引用浮层：检测光标前 @token；候选 = 知识库文档 + 项目文件 ──
+  // ── @ 引用浮层：检测光标前 @token；候选 = 知识库文档 + 文件夹文件 ──
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [mentionSelected, setMentionSelected] = useState(0)
-  const [docCandidates, setDocCandidates] = useState<{ space: string | null; docs: DocumentSummary[] } | null>(null)
+  const [docCandidates, setDocCandidates] = useState<{ workspace: string | null; docs: DocumentSummary[] } | null>(null)
   const [fileCandidates, setFileCandidates] = useState<string[]>([])
   useEffect(() => setMentionSelected(0), [mentionQuery])
 
-  // 这份候选不是当前空间的就当还没有，等着拉
-  const spaceDocs = useMemo(
-    () => (docCandidates?.space === space ? docCandidates.docs : []),
-    [docCandidates, space],
+  // 这份候选不是当前工作空间的就当还没有，等着拉
+  const workspaceDocs = useMemo(
+    () => (docCandidates?.workspace === workspace ? docCandidates.docs : []),
+    [docCandidates, workspace],
   )
 
-  // 候选惰性加载（首次 @ 触发）：当前空间的文档拉一次；文件按当前项目目录拉
+  // 候选惰性加载（首次 @ 触发）：当前工作空间的文档拉一次；文件按当前文件夹拉
   useEffect(() => {
-    if (mentionQuery === null || docCandidates?.space === space) return
-    if (space !== null) {
-      listDocuments(space)
-        .then((docs) => setDocCandidates({ space, docs }))
-        .catch(() => setDocCandidates({ space, docs: [] }))
+    if (mentionQuery === null || docCandidates?.workspace === workspace) return
+    if (workspace !== null) {
+      listDocuments(workspace)
+        .then((docs) => setDocCandidates({ workspace, docs }))
+        .catch(() => setDocCandidates({ workspace, docs: [] }))
     }
-    const d = useProjectStore.getState().dir
+    const d = useFolderStore.getState().dir
     if (d && isElectron()) {
       readDir(d).then((ents) =>
         setFileCandidates(
@@ -149,12 +149,12 @@ export function ChatView(props: ChatViewProps) {
         ),
       ).catch(() => setFileCandidates([]))
     }
-  }, [mentionQuery, docCandidates, space])
+  }, [mentionQuery, docCandidates, workspace])
 
   const mentionItems = useMemo(() => {
     if (mentionQuery === null) return []
     const q = mentionQuery.toLowerCase()
-    const docs = spaceDocs
+    const docs = workspaceDocs
       .filter((d) => !q || d.title.toLowerCase().includes(q))
       .slice(0, 6)
       .map((d) => ({ kind: 'doc' as const, label: d.title, insert: `@${d.title} ` }))
@@ -163,7 +163,7 @@ export function ChatView(props: ChatViewProps) {
       .slice(0, 6)
       .map((f) => ({ kind: 'file' as const, label: f, insert: `@${f} ` }))
     return [...docs, ...files]
-  }, [mentionQuery, spaceDocs, fileCandidates])
+  }, [mentionQuery, workspaceDocs, fileCandidates])
 
   /** 光标前检测 @token：返回 token 起始索引（无则 null），并驱动浮层状态 */
   const detectMention = useCallback((text: string, caret: number) => {
@@ -305,7 +305,7 @@ export function ChatView(props: ChatViewProps) {
 
   return (
     <div className="flex flex-col h-full bg-background">
-      {/* 头部（容器注入：项目 = 会话切换器；助手 = 标识） */}
+      {/* 头部（容器注入：文件夹 = 会话切换器；助手 = 标识） */}
       <div className="shrink-0 flex items-center px-2 py-1.5 border-b border-border">
         {header}
       </div>

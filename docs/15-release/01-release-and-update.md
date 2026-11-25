@@ -118,7 +118,7 @@ VSCode 插件和内核是**分开升级**的：插件可能比内核新，也可
 - **发布前（必须）**：release 构建配置、三平台 CI 打包、SHA256、数据库迁移机制、协议版本握手。
 - **首发（第一版发布时）**：GitHub Release 三平台产物 + Scoop + 安装脚本；`wem update --check`。
 - **之后**：Homebrew tap、winget、VSCode Marketplace 上架、`wem update` 全自动。
-- **可选**：代码签名。Windows 不签名，用户下载时会看到 SmartScreen 警告；macOS 不签名加公证，用户要手动放行。两者都要付费，开源项目可以先不签，在下载页写清楚怎么放行即可。
+- **可选**：代码签名。Windows 不签名，用户下载时会看到 SmartScreen 警告；macOS 不签名加公证，用户要手动放行。两者都要付费，开源文件夹可以先不签，在下载页写清楚怎么放行即可。
 
 ## 八、还没定的问题
 

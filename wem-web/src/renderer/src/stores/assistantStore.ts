@@ -1,13 +1,13 @@
 /**
  * assistantStore — 全局助手（✦ tab）的独立会话流程
  *
- * 与项目对话（agentStore）完全解耦：不共享会话生命周期，只共享
+ * 与文件夹对话（agentStore）完全解耦：不共享会话生命周期，只共享
  * chat-kit 的纯领域内核。产品语义：助手是一条连续的长会话——
- * 打开即恢复最近一条全局会话（workspace NULL），没有则新建；
+ * 打开即恢复最近一条全局会话（folder NULL），没有则新建；
  * 不提供切换 / 新建 / 删除（清空用 /clear，重建即删档重聊）。
  *
  * 模型与思考档位是本会话自己的设置（sessions.set_model 运行时覆盖，
- * daemon 重启后回到创建时的快照值——与项目会话同语义）。
+ * daemon 重启后回到创建时的快照值——与文件夹会话同语义）。
  */
 import { create } from 'zustand'
 import { wsClient } from '@/api/ws'
@@ -115,19 +115,13 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
   async resume() {
     if (get().ctx.sessionId) return
     const all = await listSessionSummaries().catch(() => [])
-    const latest = all.find((s) => !s.workspace)
+    const latest = all.find((s) => !s.folder)
     if (latest) {
       showSession(set, latest.id, await subscribeSession(latest.id))
     } else {
-      const { thinking } = get()
-      const { sessionId } = await createSession({
-        global: true,
-        model: get().model || undefined,
-        thinking: thinkingToRpc(thinking) ?? undefined,
-      })
-      await subscribeSession(sessionId)
+      // 空白对话：会话在第一句话发出时才建立（见 send）
       resetEntrySeq()
-      set({ ctx: { ...emptyContext(), sessionId } })
+      set({ ctx: emptyContext() })
     }
   },
 
@@ -140,14 +134,33 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
   },
 
   async send(text) {
+    const trimmed = text.trim()
+    if (get().ctx.streaming || !trimmed) return
+    // 空白对话：第一句话在这里把会话建出来
+    if (!get().ctx.sessionId) {
+      const { thinking } = get()
+      try {
+        const { sessionId } = await createSession({
+          global: true,
+          model: get().model || undefined,
+          thinking: thinkingToRpc(thinking) ?? undefined,
+        })
+        await subscribeSession(sessionId)
+        resetEntrySeq()
+        set({ ctx: { ...emptyContext(), sessionId } })
+      } catch (e) {
+        console.error('[assistant] create session', e)
+        return
+      }
+    }
     const ctx = get().ctx
-    if (!ctx.sessionId || ctx.streaming || !text.trim()) return
-    const user: Entry = { kind: 'user', id: nextId('u'), content: text.trim() }
+    if (!ctx.sessionId) return
+    const user: Entry = { kind: 'user', id: nextId('u'), content: trimmed }
     set({
       ctx: { ...ctx, entries: [...ctx.entries, user], streaming: true, activity: '思考中…' },
     })
     try {
-      await sendMessage(ctx.sessionId, text.trim())
+      await sendMessage(ctx.sessionId, trimmed)
     } catch (e) {
       console.error('[assistant] send', e)
       const cur = get().ctx

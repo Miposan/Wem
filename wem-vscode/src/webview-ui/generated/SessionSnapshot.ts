@@ -6,4 +6,4 @@ import type { SessionRoster } from "./SessionRoster";
 /**
  * 会话的完整读模型：内容、成员、队列和等待用户处理的交互。
  */
-export type SessionSnapshot = { session_id: string, workspace: string | null, roster: SessionRoster, queued_inputs: Array<QueuedInput>, tools_generation: number, main_agent: AgentSnapshot, };
+export type SessionSnapshot = { session_id: string, folder: string | null, roster: SessionRoster, queued_inputs: Array<QueuedInput>, tools_generation: number, main_agent: AgentSnapshot, };

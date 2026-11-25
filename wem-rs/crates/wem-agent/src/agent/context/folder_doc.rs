@@ -1,6 +1,6 @@
-//! 项目说明书 — AGENTS.md 系列的加载与合并
+//! 文件夹说明书 — AGENTS.md 系列的加载与合并
 //!
-//! 收集顺序：用户级（数据根/AGENTS.md）→ 项目根（向上找到最近的 .git）
+//! 收集顺序：用户级（数据根/AGENTS.md）→ 仓库根（向上找到最近的 .git）
 //! → … → 工作目录。越深越靠后，深者形成覆盖语义；每段带来源路径标注。
 //! 每级目录按 .wem/AGENTS.md > AGENTS.md > CLAUDE.md 取第一个命中
 //!（兼容 Claude Code 生态的既有文件）。
@@ -14,18 +14,18 @@ const MAX_TOTAL_BYTES: usize = 32 * 1024;
 /// 单级目录的候选文件名（按优先级）
 const DOC_NAMES: &[&str] = &[".wem/AGENTS.md", "AGENTS.md", "CLAUDE.md"];
 
-/// 加载并合并项目说明书。无任何文件时返回空串
+/// 加载并合并文件夹说明书。无任何文件时返回空串
 /// （调用方通常在会话首个 step 加载一次并缓存——说明书在会话期视作稳定）
 pub(crate) async fn load(working_dir: &Path) -> String {
     let mut parts: Vec<(PathBuf, String)> = Vec::new();
 
-    // 用户级：数据根（~/.wem/AGENTS.md）——跨项目的用户偏好（「回答用中文」这类）
+    // 用户级：数据根（~/.wem/AGENTS.md）——跨文件夹的用户偏好（「回答用中文」这类）
     let user_doc = wem_protocol::paths::data_root().join("AGENTS.md");
     if let Ok(text) = tokio::fs::read_to_string(&user_doc).await {
         parts.push((user_doc, text));
     }
 
-    // 项目级：项目根 → 工作目录，逐级取第一个命中
+    // 文件夹级：仓库根 → 工作目录，逐级取第一个命中
     for dir in chain_dirs(working_dir) {
         if let Some((path, text)) = read_first_in_dir(&dir).await {
             parts.push((path, text));
@@ -37,7 +37,7 @@ pub(crate) async fn load(working_dir: &Path) -> String {
     }
 
     // 合并 + 总量上限
-    let mut out = String::from("## Project Instructions\n");
+    let mut out = String::from("## Folder Instructions\n");
     let mut used = 0usize;
     let mut truncated = false;
     for (path, text) in parts {
@@ -61,7 +61,7 @@ pub(crate) async fn load(working_dir: &Path) -> String {
     out
 }
 
-/// 说明书覆盖的目录链：项目根（最近的 .git）→ … → 工作目录；
+/// 说明书覆盖的目录链：仓库根（最近的 .git）→ … → 工作目录；
 /// 非 git 目录只取工作目录自身（不向上越界扫无关目录）
 fn chain_dirs(working_dir: &Path) -> Vec<PathBuf> {
     let mut root: Option<PathBuf> = None;
@@ -102,9 +102,9 @@ async fn read_first_in_dir(dir: &Path) -> Option<(PathBuf, String)> {
 mod tests {
     use super::*;
 
-    /// 目录链：有 .git 时截到项目根（浅→深排序）；无 .git 只取自身
+    /// 目录链：有 .git 时截到仓库根（浅→深排序）；无 .git 只取自身
     #[test]
-    fn chain_dirs_respects_project_root() {
+    fn chain_dirs_respects_repo_root() {
         let base = std::env::temp_dir().join("wem_pdoc_chain");
         let root = base.join("proj");
         let sub = root.join("crates").join("core");

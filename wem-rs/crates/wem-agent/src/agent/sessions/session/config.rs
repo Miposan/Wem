@@ -269,9 +269,9 @@ impl Session {
 
     // ─── 配置派生 ───────────────────────────────
 
-    /// 从配置派生工作空间归属：全局助手不归项目（None），
+    /// 从配置派生文件夹归属：全局助手不归文件夹（None），
     /// 其余取规范化后的 working_dir（空串视为无归属）
-    pub(crate) fn derive_workspace(config: &AgentConfig) -> Option<String> {
+    pub(crate) fn derive_folder(config: &AgentConfig) -> Option<String> {
         if config.is_global {
             return None;
         }

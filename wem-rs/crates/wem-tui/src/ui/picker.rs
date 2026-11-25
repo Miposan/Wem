@@ -216,8 +216,8 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
     let rule = Style::default().fg(theme::subtle());
 
     let scope = match app.landing_state.scope {
-        LandingScope::Project => "当前项目",
-        LandingScope::All => "全部项目",
+        LandingScope::Folder => "当前文件夹",
+        LandingScope::All => "全部文件夹",
     };
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::raw(""));
@@ -258,11 +258,11 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
     } else {
         for (i, item) in visible.iter().enumerate().skip(start).take(max_items) {
             let selected = i == app.landing_state.selected;
-            // 元信息右对齐成一列：条数 + 时间（「全部项目」范围再补项目名）
-            let project = match app.landing_state.scope {
-                LandingScope::Project => String::new(),
+            // 元信息右对齐成一列：条数 + 时间（「全部文件夹」范围再补文件夹名）
+            let folder = match app.landing_state.scope {
+                LandingScope::Folder => String::new(),
                 LandingScope::All => item
-                    .workspace
+                    .folder
                     .as_deref()
                     .and_then(|p| std::path::Path::new(p).file_name())
                     .and_then(|p| p.to_str())
@@ -270,7 +270,7 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
                     .unwrap_or_default(),
             };
             let meta = format!(
-                "{project}{} 条 · {}",
+                "{folder}{} 条 · {}",
                 item.message_count,
                 format_time(&item.updated_at)
             );
@@ -611,22 +611,22 @@ mod startup_tests {
     use crate::test_support::test_app_with_session_picker;
 
     #[tokio::test]
-    async fn startup_opens_current_project_session_picker() {
+    async fn startup_opens_current_folder_session_picker() {
         let app = test_app_with_session_picker().await;
         assert!(app.agent.session_id.is_empty(), "启动页不应预选会话");
         assert!(app.landing, "启动页应是独立 screen");
         assert!(!app.picker.open, "启动页不应使用浮层");
-        assert_eq!(app.landing_state.scope, LandingScope::Project);
+        assert_eq!(app.landing_state.scope, LandingScope::Folder);
     }
 
     #[tokio::test]
-    async fn startup_renders_project_and_session_cards() {
+    async fn startup_renders_folder_and_session_cards() {
         let mut app = test_app_with_session_picker().await;
         app.landing_state
             .sessions
             .push(wem_protocol::agent::session::SessionSummary {
                 id: "s1".into(),
-                workspace: Some(app.env.working_dir.to_string_lossy().into_owned()),
+                folder: Some(app.env.working_dir.to_string_lossy().into_owned()),
                 title: "整理登录模块".into(),
                 updated_at: "2026-11-11T12:34:56.000Z".into(),
                 message_count: 7,
@@ -640,7 +640,7 @@ mod startup_tests {
             .map(|(x, y)| buffer[(x, y)].symbol())
             .filter(|c| !c.chars().all(char::is_whitespace))
             .collect::<String>();
-        for expected in ["Wem", "当前项目", "新建会话", "整理登录模块", "7条"] {
+        for expected in ["Wem", "当前文件夹", "新建会话", "整理登录模块", "7条"] {
             assert!(
                 screen.contains(expected),
                 "启动页缺少 {expected:?}: {screen}"
@@ -659,7 +659,7 @@ mod startup_tests {
                 .sessions
                 .push(wem_protocol::agent::session::SessionSummary {
                     id: id.into(),
-                    workspace: Some(app.env.working_dir.to_string_lossy().into_owned()),
+                    folder: Some(app.env.working_dir.to_string_lossy().into_owned()),
                     title: title.into(),
                     updated_at: "2026-11-11T12:34:56.000Z".into(),
                     message_count: count,

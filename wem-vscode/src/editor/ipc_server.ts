@@ -6,12 +6,12 @@
  *   Unix：~/.wem/ipc/wem-ide-ipc.sock
  * 帧协议 u32 LE 长度 + JSON（照 Codex 的 ide_context IPC）：
  *   请求 {type:"request", requestId, sourceClientId, version, method:"ide-context",
- *         params:{workspaceRoot}}
+ *         params:{folderRoot}}
  *   响应 {result:{ideContext:{...}}}
  *
  * TUI 从「借道 Codex 扩展」切到自家链路（候选路径 wem 在前）。
  * 多窗口：命名管道/Unix socket 同路径只能一个进程监听——第一个窗口成为
- * server，其余静默降级；请求的 workspaceRoot 与本窗口不匹配时回空结果
+ * server，其余静默降级；请求的 folderRoot 与本窗口不匹配时回空结果
  *（客户端按 None 降级）。
  */
 import * as net from 'node:net'
@@ -86,15 +86,15 @@ export class IdeIpcServer {
       try {
         const req = JSON.parse(frame.toString('utf8')) as {
           method?: string
-          params?: { workspaceRoot?: string }
+          params?: { folderRoot?: string }
         }
         if (req.method !== 'ide-context') {
           reply({ error: 'unsupported method' })
           return
         }
-        // workspaceRoot 与本窗口匹配才给上下文；不匹配回空（客户端降级）
+        // folderRoot 与本窗口匹配才给上下文；不匹配回空（客户端降级）
         const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null
-        const wanted = req.params?.workspaceRoot
+        const wanted = req.params?.folderRoot
         if (root && wanted && !samePath(root, wanted)) {
           reply({ result: { ideContext: { openTabs: [] } } })
           return

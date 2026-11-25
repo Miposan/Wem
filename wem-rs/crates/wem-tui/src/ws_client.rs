@@ -754,13 +754,13 @@ impl DaemonApi for AgentClient {
 
     async fn list_session_summaries(
         &self,
-        workspace: Option<&str>,
+        folder: Option<&str>,
     ) -> Result<Vec<SessionSummary>, String> {
-        let ws = workspace.filter(|w| !w.is_empty());
+        let ws = folder.filter(|w| !w.is_empty());
         let r = self
             .rpc::<Value>(
                 wem_protocol::rpc::methods::SESSIONS_LIST,
-                json!({ "workspace": ws }),
+                json!({ "folder": ws }),
             )
             .await?;
         serde_json::from_value(r["sessions"].clone()).map_err(|e| e.to_string())
@@ -853,12 +853,9 @@ impl DaemonApi for AgentClient {
             .await
     }
 
-    async fn workspace_info(
-        &self,
-        dir: &str,
-    ) -> Result<wem_protocol::project::WorkspaceInfo, String> {
-        self.rpc::<wem_protocol::project::WorkspaceInfo>(
-            wem_protocol::rpc::methods::WORKSPACE_INFO,
+    async fn folder_info(&self, dir: &str) -> Result<wem_protocol::folder::FolderInfo, String> {
+        self.rpc::<wem_protocol::folder::FolderInfo>(
+            wem_protocol::rpc::methods::FOLDER_INFO,
             serde_json::json!({ "dir": dir }),
         )
         .await

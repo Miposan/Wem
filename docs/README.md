@@ -141,7 +141,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [10-knowledge/01-认识文档与块.md](10-knowledge/01-认识文档与块.md) | 认识文档与块：三个样子、包的结构、规范形式、资源、打开保存与损坏、块的组成、父子关系、标题与节、类型、ID、行内格式 | 大部分已实施 |
-| [10-knowledge/02-认识空间和索引.md](10-knowledge/02-认识空间和索引.md) | 认识空间和索引：空间就是一个文件夹、打开时发生什么、文件夹里的东西、索引是从文档算出来的目录、文件夹变了索引怎么跟上、改文档的人排队、出了错怎么恢复、从上一版升上来 | 大部分已实施 |
+| [10-knowledge/02-认识工作空间和索引.md](10-knowledge/02-认识工作空间和索引.md) | 认识工作空间和索引：工作空间就是一个文件夹、打开时发生什么、文件夹里的东西、索引是从文档算出来的目录、文件夹变了索引怎么跟上、改文档的人排队、出了错怎么恢复、从上一版升上来 | 大部分已实施 |
 | [10-knowledge/03-editing.md](10-knowledge/03-editing.md) | 改文档：改一篇文档的四步、一步操作怎么说、版本号、接口、别的窗口怎么知道、编辑器的一次按键 | 已实施 |
 | [10-knowledge/04-refs-and-search.md](10-knowledge/04-refs-and-search.md) | 引用与搜索：什么算一次引用、谁引用了它、一个词出现在哪几段、还没有做的 | 大部分已实施 |
 | [10-knowledge/05-markdown.md](10-knowledge/05-markdown.md) | Markdown 互操作：导出映射、导入规则、单一解析器、边界上丢什么 | 待重写 |
@@ -202,7 +202,7 @@ flowchart TB
 | [14-notes/reference-tool-systems.md](14-notes/reference-tool-systems.md) | 工具系统的参照调研：别家怎么做工具 |
 | [14-notes/reference-context-compaction.md](14-notes/reference-context-compaction.md) | 上下文的压缩与计量：Codex / Claude Code / dsh / Pi 四家怎么做 |
 | [14-notes/multi-client-architecture.md](14-notes/multi-client-architecture.md) | 多客户端架构的调研笔记 |
-| [14-notes/pi-agent.md](14-notes/pi-agent.md) | 对 Pi 这个参考项目的调研笔记 |
+| [14-notes/pi-agent.md](14-notes/pi-agent.md) | 对 Pi 这个参考文件夹的调研笔记 |
 | [14-notes/zcode-session-model.md](14-notes/zcode-session-model.md) | zcode 的会话模型分析：三个对象、SQLite 表结构、输入账本、快照加增量的客户端协议 |
 | [14-notes/tui-audit-2026-10-03.md](14-notes/tui-audit-2026-10-03.md) | TUI 专项审查：对照 Claude Code / Codex 的交互基准与七维代码审查 |
 | [14-notes/tui-visual-refinement.md](14-notes/tui-visual-refinement.md) | TUI 视觉与信息架构打磨的设计记录 |

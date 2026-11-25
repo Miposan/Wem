@@ -122,7 +122,7 @@ pub(crate) async fn summarize(
     );
 
     let mut prefix: Vec<ProviderMessage> =
-        old_messages.iter().map(super::composer::project).collect();
+        old_messages.iter().map(super::composer::folder).collect();
     prefix.push(ProviderMessage::user(instruction));
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,

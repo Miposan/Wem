@@ -321,7 +321,7 @@ fn main() {
     /// max_w + 1，终端随即软换行——屏幕上就是「内容在某些位置被莫名折断」，
     /// 右边界还被顶出去一格。现在行首不补空格、行尾丢弃空格、放不下就丢弃
     #[test]
-    fn wrap_spans_leaves_no_boundary_spaces() {
+    fn wrap_spans_leaves_no_boundary_workspaces() {
         let spans = vec![Span::raw("aaaaa bb cc")];
         let lines = wrap_spans(&spans, 5, "");
         assert!(lines.len() > 1, "12 列正文放不进 5 列");

@@ -51,7 +51,7 @@ flowchart LR
     log["AgentMessageLog<br/>append-only 事实"] -- "装载 / 重放" --> view["MessageView<br/>有效消息列表"]
     view --> pipeline["pipeline<br/>有状态与异步准备"]
     env["环境快照<br/>git / 文档 / IDE"] --> pipeline
-    doc["项目说明书<br/>AGENTS.md"] --> pipeline
+    doc["文件夹说明书<br/>AGENTS.md"] --> pipeline
     store["ToolRegistry<br/>进程级工具箱"] --> pipeline
     pipeline --> composer["composer<br/>验证 / 估算 / 投影"]
     composer --> context["ModelContext<br/>冻结的 Step 输入"]
@@ -70,7 +70,7 @@ MessageView 有三个来源：
 2. 执行中追加：用户输入、助手回复、工具结果先写日志，再调用 `append_message` 进入视图。
 3. 压缩折叠：消息列表变成「压缩消息 + 边界之后的原始消息」。
 
-清空对话时，消息列表、用量状态和压缩状态一起归零；策略、用户上下文和项目说明书保留，因为它们还是这个会话的属性。
+清空对话时，消息列表、用量状态和压缩状态一起归零；策略、用户上下文和文件夹说明书保留，因为它们还是这个会话的属性。
 
 MessageView 里的 `Message` 带发送者和消息类别。Provider 角色投影、超长工具结果截断和用量分账都看类别（`MessageKind`）；发送者（`MessageSender`）只记录谁发的，供界面分类显示。环境更新也带发送者，但它只进入本次候选消息，不写入 MessageView，也不落日志：旧环境值对下一步没有价值，恢复时重新采集才是准确值。
 
@@ -118,9 +118,9 @@ sequenceDiagram
 1. 对照当前模型与上下文策略。模型名或策略变化会推进压缩代际并作废在途结果。
 2. 应用就绪压缩。后台摘要可能在上一轮已经完成，但结果只在 Step 边界生效，避免把 `tool_use` 和 `tool_result` 拆开。只有任务代际仍匹配的结果才会写成一条 `MessageKind::Compact` 消息和一个边界 seq，并折叠消息列表；结果过期就丢弃。
 3. 采集环境。第一次组装建立环境基线；之后环境变化形成更新项，放在历史消息之后。稳定内容靠前以保住 prompt cache，变化内容靠后以减少缓存失效。
-4. 加载项目说明书。第一个 Step 读一次 `AGENTS.md` 系列文件，之后缓存在 ContextManager 里。
+4. 加载文件夹说明书。第一个 Step 读一次 `AGENTS.md` 系列文件，之后缓存在 ContextManager 里。
 5. 解析工具。进程级 `ToolRegistry` 按当前 Agent 的角色和白名单解析出 `AgentToolSet`。这个集合会被冻结进本次产物，模型看到的声明和后续执行使用同一份。
-6. 组装 System。身份、规则、工具指南和项目说明书合成为 System 环境项；配置了覆盖提示词时使用覆盖值。
+6. 组装 System。身份、规则、工具指南和文件夹说明书合成为 System 环境项；配置了覆盖提示词时使用覆盖值。
 7. 纯组装。`composer` 把一条工具结果消息的总额度公平分给其中每个调用结果，修正工具调用与结果配对，清理修复后变空的消息，再按顺序生成 `ContextEntry`。完整结果落盘时使用结构化 artifact 引用，不受正文裁剪影响。
 8. 过压缩线就压。System、工具 schema、环境项、Hook 和消息的完整估算超过预算的 85% 时，先机械压缩并重新组装。机械压缩不够小、整份输入还装得进窗口，就挂一次后台摘要，本步照发；只有装不进窗口时才同步等一次摘要。压缩没有进展时保留现状，防止死循环。
 9. 更新计量。ContextManager 按环境项和消息分别重算用量。Provider 返回真实 usage 后，再用 `calibrate` 校准估算漂移。
@@ -148,7 +148,7 @@ pub enum ContextEntry {
 
 | `ContextType` | `ContextEntry` | 内容 |
 |---|---|---|
-| `Environment` | `System` | 身份、规则、工具指南、项目说明书 |
+| `Environment` | `System` | 身份、规则、工具指南、文件夹说明书 |
 | `Environment` | `ToolSet` | 本 Step 完整工具声明和 generation |
 | `Environment` | `Runtime` | 首次工作区基线，或后续变化 |
 | `Environment` | `Hook` | 本 Step 的 Hook 注入 |
@@ -201,6 +201,6 @@ flowchart LR
 
 进程重启后，持久事实在日志里，运行期判断重新来。
 
-装载 Agent 时，日志重放出当前 MessageView；环境重新采集；项目说明书重新加载；工具按当前注册表和配置重新解析；上下文额度按当前 Agent 角色和模型窗口重算。后台压缩的运行中状态不落盘，未写入边界的摘要结果会丢弃，因为日志里没有这个事实，不能凭内存残留修改恢复后的消息列表。
+装载 Agent 时，日志重放出当前 MessageView；环境重新采集；文件夹说明书重新加载；工具按当前注册表和配置重新解析；上下文额度按当前 Agent 角色和模型窗口重算。后台压缩的运行中状态不落盘，未写入边界的摘要结果会丢弃，因为日志里没有这个事实，不能凭内存残留修改恢复后的消息列表。
 
 这样恢复后的第一步与普通 Step 走同一条组装路径，不需要为「刚启动」准备另一套规则。

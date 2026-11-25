@@ -4,7 +4,7 @@ import type { DocTree } from "./DocTree";
 /**
  * 打开一篇文档，或者改完它之后拿到的：整棵树，和这一版的版本号。
  *
- * 知识库的空间交回的也是它，线上和内部是同一个类型。
+ * 知识库的工作空间交回的也是它，线上和内部是同一个类型。
  */
 export type DocumentSnapshot = { document: DocTree,
 /**

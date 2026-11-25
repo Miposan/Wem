@@ -63,17 +63,17 @@ fn normalize_case(s: &str) -> String {
 // ─── Windows 可疑模式（编译一次）──────────────────────────────
 
 struct WindowsPatterns {
-    short_name: Regex,         // 8.3 短名 GIT~1
-    trailing_dot_space: Regex, // 尾点 / 尾空格 .git.
-    dos_device: Regex,         // DOS 设备名 .git.CON
-    triple_dot: Regex,         // 连续三点 .../file
+    short_name: Regex,             // 8.3 短名 GIT~1
+    trailing_dot_workspace: Regex, // 尾点 / 尾空格 .git.
+    dos_device: Regex,             // DOS 设备名 .git.CON
+    triple_dot: Regex,             // 连续三点 .../file
 }
 
 fn windows_patterns() -> &'static WindowsPatterns {
     static PATTERNS: OnceLock<WindowsPatterns> = OnceLock::new();
     PATTERNS.get_or_init(|| WindowsPatterns {
         short_name: Regex::new(r"~\d").unwrap(),
-        trailing_dot_space: Regex::new(r"[.\s]+$").unwrap(),
+        trailing_dot_workspace: Regex::new(r"[.\s]+$").unwrap(),
         dos_device: Regex::new(r"(?i)\.(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$").unwrap(),
         triple_dot: Regex::new(r"(^|/|\\)\.{3,}(/|\\|$)").unwrap(),
     })
@@ -100,7 +100,7 @@ fn has_suspicious_windows_pattern(path: &str) -> bool {
     if p.short_name.is_match(path) {
         return true;
     }
-    if p.trailing_dot_space.is_match(path) {
+    if p.trailing_dot_workspace.is_match(path) {
         return true;
     }
     if p.dos_device.is_match(path) {

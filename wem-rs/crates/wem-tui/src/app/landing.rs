@@ -4,7 +4,7 @@ use wem_protocol::agent::session::SessionSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandingScope {
-    Project,
+    Folder,
     All,
 }
 
@@ -19,7 +19,7 @@ pub struct LandingState {
 impl LandingState {
     pub fn new() -> Self {
         Self {
-            scope: LandingScope::Project,
+            scope: LandingScope::Folder,
             sessions: Vec::new(),
             selected: 0,
             filter: String::new(),
@@ -28,7 +28,7 @@ impl LandingState {
     }
 
     pub fn reset(&mut self) {
-        self.scope = LandingScope::Project;
+        self.scope = LandingScope::Folder;
         self.selected = 0;
         self.filter.clear();
         self.confirm_delete = false;

@@ -417,6 +417,8 @@ pub struct AgentComm {
     pub disconnected_since: Option<Instant>,
     /// 连接恢复后需要重新拉取原子快照。
     pub resync_needed: bool,
+    /// 空白对话里已经敲下的第一句话：会话建好、订上之后把它发出去
+    pub pending_prompt: Option<String>,
 }
 
 impl AgentComm {
@@ -440,6 +442,7 @@ impl AgentComm {
             queued_inputs: Vec::new(),
             disconnected_since: None,
             resync_needed: false,
+            pending_prompt: None,
         }
     }
 }

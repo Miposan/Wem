@@ -158,7 +158,7 @@ mod tests {
     /// 系统来源的 Notice（系统来源的排队输入）按系统提示显示；注入时带的
     /// 「[system]」标签剥掉——那是给模型看的来源标记，不是界面文案
     #[test]
-    fn system_notice_projects_with_label_stripped() {
+    fn system_notice_folders_with_label_stripped() {
         assert!(matches!(
             project_message(&msg("system", MessageKind::Notice, "[system] 连接已恢复")),
             Some(ChatEntry::SystemInfo { text }) if text == "ℹ 连接已恢复"

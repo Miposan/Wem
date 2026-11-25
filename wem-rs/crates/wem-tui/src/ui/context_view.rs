@@ -941,14 +941,14 @@ mod tests {
                 }),
                 ContextEntry::Runtime(ContextRuntime {
                     initial: true,
-                    content: "workspace main".into(),
+                    content: "folder main".into(),
                 }),
                 ContextEntry::Hook(hook),
                 ContextEntry::Message(user),
                 ContextEntry::Message(call),
                 ContextEntry::Runtime(ContextRuntime {
                     initial: false,
-                    content: "workspace changed".into(),
+                    content: "folder changed".into(),
                 }),
                 ContextEntry::Message(result),
             ],
@@ -1014,11 +1014,11 @@ mod tests {
             "Environment 未显示工具说明"
         );
         assert!(
-            environment.contains("workspacemain"),
+            environment.contains("foldermain"),
             "Environment 未显示 Runtime"
         );
         assert!(
-            environment.contains("workspacechanged"),
+            environment.contains("folderchanged"),
             "Environment 未显示 Runtime 更新"
         );
         assert!(environment.contains("hooknote"), "Environment 未显示 Hook");

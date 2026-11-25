@@ -35,7 +35,7 @@
 pub(crate) const CREATE_SESSIONS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS sessions (
     id            TEXT PRIMARY KEY,                -- UUID v4
-    workspace     TEXT NOT NULL DEFAULT '',        -- 绑定的工作目录（空 = 全局 session）
+    folder     TEXT NOT NULL DEFAULT '',        -- 绑定的工作目录（空 = 全局 session）
     title         TEXT NOT NULL DEFAULT '',        -- 从首条 user 消息派生
     message_count INTEGER NOT NULL DEFAULT 0,     -- message 事件计数（列表显示用）
     created_at    TEXT NOT NULL,                  -- ISO 8601
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 pub(crate) const CREATE_SESSIONS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);",
-    "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace);",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_folder ON sessions(folder);",
 ];
 
 // ─── agent_messages 表（Message 历史本体，只追加）────────────

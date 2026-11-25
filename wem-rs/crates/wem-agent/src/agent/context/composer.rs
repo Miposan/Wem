@@ -1,6 +1,6 @@
 //! 纯组装器 — 把本 Step 的候选消息变成冻结的 ModelContext。
 //!
-//! 这里不做 IO、不调用模型、不改 ContextManager 状态。异步环境采集、项目
+//! 这里不做 IO、不调用模型、不改 ContextManager 状态。异步环境采集、文件夹
 //! 说明书加载和压缩兜底留在 pipeline；本模块只负责出口验证、角色投影和
 //! 组装产物构造，便于用同样输入做确定性测试。
 
@@ -55,7 +55,7 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
     Ok(context)
 }
 
-pub(super) fn project(message: &Message) -> ProviderMessage {
+pub(super) fn folder(message: &Message) -> ProviderMessage {
     let role = match message.kind {
         MessageKind::Assistant => Role::Assistant,
         _ => Role::User,
@@ -255,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn compose_projects_sources_and_freezes_the_estimate() {
+    fn compose_folders_sources_and_freezes_the_estimate() {
         let registry = crate::agent::tools::ToolRegistry::new();
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &registry,

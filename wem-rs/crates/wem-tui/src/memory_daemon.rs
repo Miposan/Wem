@@ -164,9 +164,9 @@ impl DaemonApi for MemoryDaemon {
 
     async fn list_session_summaries(
         &self,
-        workspace: Option<&str>,
+        folder: Option<&str>,
     ) -> Result<Vec<SessionSummary>, String> {
-        Ok(self.runtime.list_session_summaries(workspace))
+        Ok(self.runtime.list_session_summaries(folder))
     }
 
     async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String> {
@@ -227,21 +227,18 @@ impl DaemonApi for MemoryDaemon {
         Ok(self.runtime.stats())
     }
 
-    async fn workspace_info(
-        &self,
-        dir: &str,
-    ) -> Result<wem_protocol::project::WorkspaceInfo, String> {
+    async fn folder_info(&self, dir: &str) -> Result<wem_protocol::folder::FolderInfo, String> {
         // 内存替身直接调内核采集（与 daemon 同一份实现，不 mock）
         let path = std::path::PathBuf::from(dir);
         let (name, (git_branch, git_dirty)) = tokio::task::spawn_blocking(move || {
             (
-                wem_agent::project::project_name(&path),
-                wem_agent::project::git_status(&path),
+                wem_agent::folder::folder_name(&path),
+                wem_agent::folder::git_status(&path),
             )
         })
         .await
         .map_err(|e| e.to_string())?;
-        Ok(wem_protocol::project::WorkspaceInfo {
+        Ok(wem_protocol::folder::FolderInfo {
             name,
             git_branch,
             git_dirty,

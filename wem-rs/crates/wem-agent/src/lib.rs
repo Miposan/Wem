@@ -6,6 +6,6 @@
 
 pub mod agent;
 pub mod audio;
-pub mod project;
+pub mod folder;
 pub mod repo;
 pub mod util;

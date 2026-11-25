@@ -3,9 +3,9 @@
  *
  * 文档按 folder 组成一棵文件夹树。文件夹不是单独的东西，是从每篇文档的 folder 推出来的：
  * 只有装着文档的文件夹才会出现，文档只能放在文件夹里，不能挂在别的文档下面。
- * 顶上是空间切换，列的是当前空间里的文档；一个空间都没打开时提示打开一个文件夹。
+ * 顶上是工作空间切换，列的是当前工作空间里的文档；一个工作空间都没打开时提示打开一个文件夹。
  * 下面按标题过滤。点文档打开它；双击改名，右键可以新建、改名、移动、删除。
- * 列表跟着当前空间的 document.changed / document.deleted 通知刷新，连着来的通知 300 毫秒内合并成一次。
+ * 列表跟着当前工作空间的 document.changed / document.deleted 通知刷新，连着来的通知 300 毫秒内合并成一次。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, FileText, Folder, FolderOpen, FolderPlus, Plus, Search, X } from 'lucide-react'
@@ -38,8 +38,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { pickFolderToOpen, SpaceSwitcher } from './SpaceSwitcher'
-import { useSpaceStore } from '@/stores/spaceStore'
+import { pickFolderToOpen, WorkspaceSwitcher } from './WorkspaceSwitcher'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { DocumentSummary } from '@/types/knowledge'
 import { cn } from '@/lib/utils'
@@ -47,7 +47,7 @@ import { cn } from '@/lib/utils'
 // ─── 文件夹树 ───
 
 interface FolderNode {
-  /** 相对空间根的路径，斜杠分隔；根是空串。 */
+  /** 相对工作空间根的路径，斜杠分隔；根是空串。 */
   path: string
   name: string
   folders: FolderNode[]
@@ -252,8 +252,8 @@ function FolderChildren({ folder, depth, ...tree }: TreeProps & { folder: Folder
 
 // ─── 对话框 ───
 
-function DeleteDialog({ space, doc, onClose, onDeleted }: {
-  space: string
+function DeleteDialog({ workspace, doc, onClose, onDeleted }: {
+  workspace: string
   doc: DocumentSummary
   onClose: () => void
   onDeleted: () => void
@@ -264,7 +264,7 @@ function DeleteDialog({ space, doc, onClose, onDeleted }: {
   const run = async () => {
     setBusy(true)
     try {
-      await deleteDocument(space, doc.doc_id)
+      await deleteDocument(workspace, doc.doc_id)
       onDeleted()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -293,8 +293,8 @@ function DeleteDialog({ space, doc, onClose, onDeleted }: {
   )
 }
 
-function MoveDialog({ space, doc, folders, onClose, onMoved }: {
-  space: string
+function MoveDialog({ workspace, doc, folders, onClose, onMoved }: {
+  workspace: string
   doc: DocumentSummary
   folders: string[]
   onClose: () => void
@@ -312,7 +312,7 @@ function MoveDialog({ space, doc, folders, onClose, onMoved }: {
     }
     setBusy(true)
     try {
-      await moveDocument(space, doc.doc_id, folder)
+      await moveDocument(workspace, doc.doc_id, folder)
       onMoved(folder)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -326,7 +326,7 @@ function MoveDialog({ space, doc, folders, onClose, onMoved }: {
         <DialogHeader>
           <DialogTitle>移动到文件夹</DialogTitle>
           <DialogDescription>
-            给「{doc.title || '无标题'}」换个文件夹。路径相对空间根、用斜杠分隔，不存在的会新建；留空是根目录。
+            给「{doc.title || '无标题'}」换个文件夹。路径相对工作空间根、用斜杠分隔，不存在的会新建；留空是根目录。
           </DialogDescription>
         </DialogHeader>
         <Input
@@ -336,7 +336,7 @@ function MoveDialog({ space, doc, folders, onClose, onMoved }: {
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) void run()
           }}
-          placeholder="文件夹，如：项目/笔记"
+          placeholder="文件夹，如：文件夹/笔记"
         />
         <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
           {['', ...folders].map((path) => (
@@ -374,18 +374,18 @@ interface SidebarProps {
 const REFRESH_MERGE_MS = 300
 const NEW_DOC_TITLE = '无标题文档'
 
-/** 当前空间的文档列表。拉失败时带着原因；换空间后旧的那份不算。 */
-type Listing = { space: string; docs: DocumentSummary[] } | { space: string; error: string }
+/** 当前工作空间的文档列表。拉失败时带着原因；换工作空间后旧的那份不算。 */
+type Listing = { workspace: string; docs: DocumentSummary[] } | { workspace: string; error: string }
 
 export function Sidebar({ activeId }: SidebarProps) {
   const openTab = useTabStore((s) => s.openTab)
   const closeTab = useTabStore((s) => s.closeTab)
   const updateTab = useTabStore((s) => s.updateTab)
 
-  const spaces = useSpaceStore((s) => s.spaces)
-  const space = useSpaceStore((s) => s.current)
-  const spaceError = useSpaceStore((s) => s.error)
-  const refreshSpaces = useSpaceStore((s) => s.refresh)
+  const workspaces = useWorkspaceStore((s) => s.workspaces)
+  const workspace = useWorkspaceStore((s) => s.current)
+  const workspaceError = useWorkspaceStore((s) => s.error)
+  const refreshWorkspaces = useWorkspaceStore((s) => s.refresh)
 
   const [listing, setListing] = useState<Listing | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -395,8 +395,8 @@ export function Sidebar({ activeId }: SidebarProps) {
   const [moving, setMoving] = useState<DocumentSummary | null>(null)
   const [deleting, setDeleting] = useState<DocumentSummary | null>(null)
 
-  // 这一份是不是当前空间的；不是就还在加载
-  const current = listing !== null && listing.space === space ? listing : null
+  // 这一份是不是当前工作空间的；不是就还在加载
+  const current = listing !== null && listing.workspace === workspace ? listing : null
   const docs = useMemo(() => (current && 'docs' in current ? current.docs : []), [current])
   const listingError = current && 'error' in current ? current.error : null
 
@@ -412,42 +412,42 @@ export function Sidebar({ activeId }: SidebarProps) {
     setActionError(`${what}失败：${e instanceof Error ? e.message : String(e)}`)
   }, [])
 
-  const fetchDocs = useCallback(async (space: string): Promise<Listing> => {
+  const fetchDocs = useCallback(async (workspace: string): Promise<Listing> => {
     try {
-      return { space, docs: await listDocuments(space) }
+      return { workspace, docs: await listDocuments(workspace) }
     } catch (e) {
       console.error('[sidebar] 加载文档列表失败', e)
-      return { space, error: e instanceof Error ? e.message : String(e) }
+      return { workspace, error: e instanceof Error ? e.message : String(e) }
     }
   }, [])
 
-  // 换了空间就列那个空间的文档。上一份还落在 listing 里，按 space 对不上就不显示
+  // 换了工作空间就列那个工作空间的文档。上一份还落在 listing 里，按 workspace 对不上就不显示
   useEffect(() => {
-    if (!space) return
+    if (!workspace) return
     let cancelled = false
-    void fetchDocs(space).then((result) => {
+    void fetchDocs(workspace).then((result) => {
       if (!cancelled) setListing(result)
     })
     return () => {
       cancelled = true
     }
-  }, [space, fetchDocs])
+  }, [workspace, fetchDocs])
 
   const refresh = useCallback(async () => {
-    if (!space) return
-    setListing(await fetchDocs(space))
-  }, [space, fetchDocs])
+    if (!workspace) return
+    setListing(await fetchDocs(workspace))
+  }, [workspace, fetchDocs])
 
   useEffect(() => {
-    if (!space) return
+    if (!workspace) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const schedule = () => {
       clearTimeout(timer)
       timer = setTimeout(() => void refresh(), REFRESH_MERGE_MS)
     }
-    // 只认当前空间里的文档；别的空间变了和这里无关
+    // 只认当前工作空间里的文档；别的工作空间变了和这里无关
     const ours = (params: unknown) => {
-      if (isDocumentEvent(params) && params.space === space) schedule()
+      if (isDocumentEvent(params) && params.workspace === workspace) schedule()
     }
     const offs = [
       wsClient.onNotification(DOCUMENT_CHANGED, ours),
@@ -457,28 +457,28 @@ export function Sidebar({ activeId }: SidebarProps) {
       clearTimeout(timer)
       for (const off of offs) off()
     }
-  }, [space, refresh])
+  }, [workspace, refresh])
 
-  // 错误可能出在列空间，也可能出在列文档：两步都重来
+  // 错误可能出在列工作空间，也可能出在列文档：两步都重来
   const retry = useCallback(async () => {
     setActionError(null)
-    await refreshSpaces()
+    await refreshWorkspaces()
     await refresh()
-  }, [refresh, refreshSpaces])
+  }, [refresh, refreshWorkspaces])
 
   const actions: TreeActions = {
     open: (doc) => {
-      if (space) openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document', space })
+      if (workspace) openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document', workspace })
     },
     createIn: (folder) => {
-      if (!space) return
-      createDocument(space, NEW_DOC_TITLE, folder)
+      if (!workspace) return
+      createDocument(workspace, NEW_DOC_TITLE, folder)
         .then((snapshot) => {
           const doc = snapshot.document
           setFilter('')
           if (folder) setExpanded((prev) => withPath(prev, folder))
           setEditingId(doc.id)
-          openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document', space })
+          openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document', workspace })
           return refresh()
         })
         .catch((e: unknown) => fail('新建文档', e))
@@ -487,8 +487,8 @@ export function Sidebar({ activeId }: SidebarProps) {
     startEdit: setEditingId,
     endEdit: () => setEditingId(null),
     rename: (doc, title) => {
-      if (!space) return
-      renameDocument(space, doc.doc_id, title)
+      if (!workspace) return
+      renameDocument(workspace, doc.doc_id, title)
         .then(() => {
           updateTab(doc.doc_id, { title })
           return refresh()
@@ -499,18 +499,18 @@ export function Sidebar({ activeId }: SidebarProps) {
     remove: (doc) => setDeleting(doc),
   }
 
-  const error = actionError ?? spaceError ?? listingError
+  const error = actionError ?? workspaceError ?? listingError
 
   let body: ReactNode
-  if (spaces === null) {
+  if (workspaces === null) {
     body = error ? null : <p className="px-2 py-3 text-xs text-muted-foreground">加载中…</p>
-  } else if (!space) {
+  } else if (!workspace) {
     body = (
       <div className="px-3 py-8 text-center">
         <FolderOpen className="mx-auto mb-3 h-8 w-8 text-muted-foreground/40" />
-        <p className="mb-1 text-sm text-muted-foreground">打开一个文件夹成为空间</p>
+        <p className="mb-1 text-sm text-muted-foreground">打开一个文件夹成为工作空间</p>
         <p className="mb-4 text-xs leading-relaxed text-muted-foreground">
-          空间是一个文件夹，Wem 会在里面建一个 .wem 目录。
+          工作空间是一个文件夹，Wem 会在里面建一个 .wem 目录。
         </p>
         {isElectron() && (
           <Button variant="outline" size="sm" onClick={() => void pickFolderToOpen()}>
@@ -525,7 +525,7 @@ export function Sidebar({ activeId }: SidebarProps) {
     body = (
       <div className="px-2 py-8 text-center">
         <FileText className="mx-auto mb-2 h-8 w-8 text-muted-foreground/40" />
-        <p className="mb-2 text-sm text-muted-foreground">空间里还没有文档</p>
+        <p className="mb-2 text-sm text-muted-foreground">工作空间里还没有文档</p>
         <Button variant="link" className="p-0" onClick={() => actions.createIn('')}>创建第一篇</Button>
       </div>
     )
@@ -538,10 +538,10 @@ export function Sidebar({ activeId }: SidebarProps) {
   return (
     <div className="flex h-full flex-col">
       <div className="shrink-0 px-1.5 pt-1.5">
-        <SpaceSwitcher />
+        <WorkspaceSwitcher />
       </div>
 
-      {space && (
+      {workspace && (
         <div className="flex shrink-0 items-center gap-1 px-2 py-1.5">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
@@ -576,9 +576,9 @@ export function Sidebar({ activeId }: SidebarProps) {
 
       <nav className="flex-1 overflow-y-auto overflow-x-hidden px-1 pb-2">{body}</nav>
 
-      {deleting && space && (
+      {deleting && workspace && (
         <DeleteDialog
-          space={space}
+          workspace={workspace}
           doc={deleting}
           onClose={() => setDeleting(null)}
           onDeleted={() => {
@@ -588,9 +588,9 @@ export function Sidebar({ activeId }: SidebarProps) {
           }}
         />
       )}
-      {moving && space && (
+      {moving && workspace && (
         <MoveDialog
-          space={space}
+          workspace={workspace}
           doc={moving}
           folders={folders}
           onClose={() => setMoving(null)}

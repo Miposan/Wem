@@ -1,6 +1,6 @@
 //! 权限配置加载
 //!
-//! 加载 .wem/permissions.json（Project）与 ~/.wem/permissions.json（Global）。
+//! 加载 .wem/permissions.json（Folder）与 ~/.wem/permissions.json（Global）。
 //!
 //! 与 settings.rs 的区别：settings 是前端管 schema、后端仅做文件 I/O 的用户设置；
 //! 权限配置是后端安全核心，schema 由后端定义与校验——绝不允许前端随意写入绕过。
@@ -28,7 +28,7 @@ use super::rule::parse_rule;
 pub struct PermissionConfig {
     /// 免打扰开关：true 时跳过一切 Ask（ask 规则 / 危险路径 / 危险命令），
     /// 工具直接放行。deny 规则与工具级 Forbid 仍生效——bypass 解决「被打扰」，
-    /// 不是「无约束」。Global 与 Project 任一处为 true 即生效
+    /// 不是「无约束」。Global 与 Folder 任一处为 true 即生效
     #[serde(default)]
     pub bypass: bool,
     #[serde(default)]
@@ -111,8 +111,8 @@ pub fn global_config_path() -> Option<PathBuf> {
     home_dir().map(|h| h.join(".wem").join("permissions.json"))
 }
 
-/// 项目配置路径 <working_dir>/.wem/permissions.json
-pub fn project_config_path(working_dir: &Path) -> PathBuf {
+/// 文件夹配置路径 <working_dir>/.wem/permissions.json
+pub fn folder_config_path(working_dir: &Path) -> PathBuf {
     working_dir.join(".wem").join("permissions.json")
 }
 

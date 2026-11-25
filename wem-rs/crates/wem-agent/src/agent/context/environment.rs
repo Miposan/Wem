@@ -34,7 +34,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
     }
 
     /// 窗口内命中就复用；否则算一次并写下。计算在**锁外**进行——采集可能跑
-    /// 子进程，别让别的键（别的项目目录）等它
+    /// 子进程，别让别的键（别的文件夹目录）等它
     fn get_or_compute(&self, key: &K, compute: impl FnOnce() -> V) -> V {
         {
             let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -51,7 +51,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
     }
 }
 
-/// 进程内共享（同一项目目录被多个会话采集时只跑一次子进程）
+/// 进程内共享（同一文件夹目录被多个会话采集时只跑一次子进程）
 fn git_status_cache() -> &'static TtlCache<std::path::PathBuf, (Option<String>, u32)> {
     static CACHE: OnceLock<TtlCache<std::path::PathBuf, (Option<String>, u32)>> = OnceLock::new();
     CACHE.get_or_init(|| TtlCache::new(GIT_STATUS_TTL))
@@ -82,13 +82,13 @@ pub(crate) async fn collect_environment(
     user_context: &UserContext,
     agents: String,
 ) -> EnvironmentSnapshot {
-    // 解析在 crate::project::git_status——采集只在内核做一份，客户端展示经
+    // 解析在 crate::folder::git_status——采集只在内核做一份，客户端展示经
     // RPC 取同一结果（不再自己跑 git）；
     // 这里只做异步包装（子进程调用不占 runtime 线程）
     let dir = working_dir.to_path_buf();
     // 走 TTL 缓存：模型调用前不再每步等一次 git 子进程
     let (git_branch, git_dirty) = tokio::task::spawn_blocking(move || {
-        git_status_cache().get_or_compute(&dir, || crate::project::git_status(&dir))
+        git_status_cache().get_or_compute(&dir, || crate::folder::git_status(&dir))
     })
     .await
     .unwrap_or((None, 0));

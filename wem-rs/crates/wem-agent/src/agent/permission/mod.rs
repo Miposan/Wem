@@ -22,8 +22,8 @@ pub mod safety;
 pub mod verdict;
 
 pub use config::{
-    LoadedRule, PermissionConfig, PermissionConfigError, global_config_path, home_dir,
-    project_config_path,
+    LoadedRule, PermissionConfig, PermissionConfigError, folder_config_path, global_config_path,
+    home_dir,
 };
 pub use engine::{PermissionEngine, ToolFacts};
 pub use rule::{command_matches, parse_rule, path_matches, rule_to_string};

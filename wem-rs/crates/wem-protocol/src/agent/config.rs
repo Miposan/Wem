@@ -44,7 +44,7 @@ pub struct AgentConfig {
     /// 上下文策略（None = 用全局默认）
     #[serde(default)]
     pub context_policy: Option<crate::agent::context::ContextPolicy>,
-    /// 全局助手会话（桌面端 ✦ 入口）：workspace 归 NULL、working_dir 落
+    /// 全局助手会话（桌面端 ✦ 入口）：folder 归 NULL、working_dir 落
     /// ~/.wem/workspace。随 agent_joined 事件持久化，resume 自动恢复。
     #[serde(default)]
     pub is_global: bool,

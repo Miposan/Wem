@@ -110,7 +110,7 @@ pub(crate) enum BackendCommand {
         session_id: String,
     },
     ListSessions {
-        workspace: Option<String>,
+        folder: Option<String>,
     },
     SetModel {
         session_id: String,
@@ -383,7 +383,7 @@ pub(crate) enum CommandOutcome {
         result: Result<(), String>,
     },
     SessionsListed {
-        workspace: Option<String>,
+        folder: Option<String>,
         result: Result<Vec<SessionSummary>, String>,
     },
     ModelSet {
@@ -691,19 +691,23 @@ impl App {
             CommandOutcome::SessionCreated(result) => {
                 match result {
                     Ok(session_id) => self.request_resume_session(session_id),
-                    Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                        text: format!("创建会话失败：{e}"),
-                    }),
+                    Err(e) => {
+                        self.agent.pending_prompt = None;
+                        self.phase = AppPhase::Idle;
+                        self.main.chat.push_entry(ChatEntry::Error {
+                            text: format!("创建会话失败：{e}"),
+                        });
+                    }
                 }
                 true
             }
             CommandOutcome::SessionDestroyed { session_id, result } => {
                 self.apply_destroyed_session(session_id, result)
             }
-            CommandOutcome::SessionsListed { workspace, result } => {
+            CommandOutcome::SessionsListed { folder, result } => {
                 let scope_matches = match self.landing_state.scope {
-                    crate::app::LandingScope::Project => workspace.is_some(),
-                    crate::app::LandingScope::All => workspace.is_none(),
+                    crate::app::LandingScope::Folder => folder.is_some(),
+                    crate::app::LandingScope::All => folder.is_none(),
                 };
                 if scope_matches {
                     self.landing_state.sessions = result.unwrap_or_default();
@@ -1020,6 +1024,10 @@ impl App {
         self.restore_usage_after_load(switched, content.main_agent.usage);
         self.save_state();
         self.main.chat.set_entries(entries);
+        // 空白对话的第一句话：会话已经建好、也订上了，把它发出去
+        if let Some(prompt) = self.agent.pending_prompt.take() {
+            self.request_main_agent(prompt);
+        }
         self.history_window = history_window;
         // 同一个会话的重建（事件滞后/断线恢复）不能砸掉正在跑的现场：
         // 快照里没有流式缓冲，清掉就等于把模型正在输出的字抹了
@@ -1235,8 +1243,22 @@ impl CommandBus {
         self.result_rx.try_recv().ok()
     }
 
+    /// 等一个后台结果。主循环在 select 里用它，所以这里就是普通等。
     pub(crate) async fn result(&mut self) -> Option<CommandResult> {
         self.result_rx.recv().await
+    }
+
+    /// 测试专用：等一个后台结果，等不到就报错。
+    ///
+    /// 同步等在这里会把「命令根本没发出去」表现成整轮测试挂死（libtest 只在用例
+    /// 结束时才打印结果），所以测试用这个版本，把卡住变成一条明确的失败。
+    #[cfg(test)]
+    pub(crate) async fn test_result(&mut self) -> Option<CommandResult> {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), self.result_rx.recv()).await
+        {
+            Ok(result) => result,
+            Err(_) => panic!("十秒内没有等到后台结果：命令很可能根本没有发出去"),
+        }
     }
 
     pub(crate) fn shutdown(&mut self) {
@@ -1522,9 +1544,9 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             let result = client.destroy_session(&session_id).await;
             CommandOutcome::SessionDestroyed { session_id, result }
         }
-        BackendCommand::ListSessions { workspace } => {
-            let result = client.list_session_summaries(workspace.as_deref()).await;
-            CommandOutcome::SessionsListed { workspace, result }
+        BackendCommand::ListSessions { folder } => {
+            let result = client.list_session_summaries(folder.as_deref()).await;
+            CommandOutcome::SessionsListed { folder, result }
         }
         BackendCommand::SetModel {
             session_id,
@@ -1759,7 +1781,7 @@ mod tests {
         };
         SessionSnapshot {
             session_id: session_id.to_string(),
-            workspace: None,
+            folder: None,
             roster: wem_protocol::agent::session::SessionRoster {
                 main_agent: entry(wem_protocol::agent::config::MAIN_AGENT_ID, "idle"),
                 sub_agents: vec![entry("sub1", "idle")],

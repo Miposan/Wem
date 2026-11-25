@@ -3,8 +3,8 @@
  *
  * 左侧侧边栏（ActivityBar + SidebarSlot）的面板定义集中在此。
  * 两个面板：
- *   - files：工作空间本地目录树（projectStore.dir 为根）
- *   - documents：知识库文档树（当前空间里的文档）
+ *   - files：本地文件夹树（folderStore.dir 为根）
+ *   - documents：知识库文档树（当前工作空间里的文档）
  *
  * 更多面板（explorer/search/tags/copilot）待按新架构重做后再注册。
  */
@@ -29,7 +29,7 @@ export interface PanelDefinition {
   defaultSlot: 'left' | 'right'
 }
 
-/** 文件面板：工作空间本地目录（自身读 projectStore，不依赖 contentProps） */
+/** 文件面板：本地文件夹（自身读 folderStore，不依赖 contentProps） */
 function FilesContent() {
   return <FileTree />
 }

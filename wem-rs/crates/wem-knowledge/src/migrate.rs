@@ -26,7 +26,7 @@ use crate::wemd::{BlockNode, DocTree, EXTENSION, Package, PackageError, validate
 /// 一次导入的结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Import {
-    /// 写出来的文件，相对空间根。
+    /// 写出来的文件，相对工作空间根。
     pub documents: Vec<PathBuf>,
     /// 没导出去的文档，和原因。
     pub skipped: Vec<Skipped>,
@@ -55,7 +55,7 @@ pub enum MigrateError {
 
 // ─── 导入 ────────────────────────────────────────────────────────
 
-/// 把旧库里的全部文档写成文档包，放进空间的文件夹。调用方之后扫一遍空间建索引。
+/// 把旧库里的全部文档写成文档包，放进工作空间的文件夹。调用方之后扫一遍工作空间建索引。
 pub fn import_legacy(db: &Db, root: &Path) -> Result<Import, MigrateError> {
     let mut import = Import::default();
     let conn = wem_db::lock_db(db);
@@ -135,7 +135,7 @@ struct LegacyDoc {
 
 /// 一篇文档被放到了哪里。
 struct Placement {
-    /// 相对空间根的文件夹。
+    /// 相对工作空间根的文件夹。
     folder: PathBuf,
     /// 文件名，带扩展名。
     file: String,

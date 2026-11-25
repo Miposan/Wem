@@ -36,15 +36,15 @@ function groupByDoc(refs: Backlink[]): BacklinkGroup[] {
 
 export function BacklinksPanel() {
   const docId = useEditorSession((s) => s.docId)
-  const space = useEditorSession((s) => s.space)
+  const workspace = useEditorSession((s) => s.workspace)
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [revision, setRevision] = useState(0)
 
   useEffect(() => {
-    if (!docId || !space) return
+    if (!docId || !workspace) return
     let cancelled = false
-    blockRefs(space, { doc_id: docId })
+    blockRefs(workspace, { doc_id: docId })
       .then((refs) => {
         if (!cancelled) setLoaded({ docId, groups: groupByDoc(refs) })
       })
@@ -54,7 +54,7 @@ export function BacklinksPanel() {
     return () => {
       cancelled = true
     }
-  }, [docId, space, revision])
+  }, [docId, workspace, revision])
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -62,9 +62,9 @@ export function BacklinksPanel() {
       clearTimeout(timer)
       timer = setTimeout(() => setRevision((r) => r + 1), REFRESH_MERGE_MS)
     }
-    // 引用方都在同一个空间里；别的空间的通知和这里无关
+    // 引用方都在同一个工作空间里；别的工作空间的通知和这里无关
     const ours = (params: unknown) => {
-      if (isDocumentEvent(params) && params.space === space) schedule()
+      if (isDocumentEvent(params) && params.workspace === workspace) schedule()
     }
     const offs = [
       wsClient.onNotification(DOCUMENT_CHANGED, ours),
@@ -74,7 +74,7 @@ export function BacklinksPanel() {
       clearTimeout(timer)
       for (const off of offs) off()
     }
-  }, [space])
+  }, [workspace])
 
   const toggle = (id: string) =>
     setExpanded((prev) => {
@@ -84,7 +84,7 @@ export function BacklinksPanel() {
       return next
     })
 
-  if (!docId || !space) {
+  if (!docId || !workspace) {
     return <p className={HINT}>没有打开的文档</p>
   }
   if (!loaded || loaded.docId !== docId) {
@@ -117,7 +117,7 @@ export function BacklinksPanel() {
               group.refs.map((ref) => (
                 <button
                   key={ref.block_id}
-                  onClick={() => openDocAtBlock(space, group.docId, group.title, ref.block_id)}
+                  onClick={() => openDocAtBlock(workspace, group.docId, group.title, ref.block_id)}
                   className="block w-full cursor-pointer rounded-md py-1 pr-2 pl-6 text-left text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                   title={ref.body}
                 >

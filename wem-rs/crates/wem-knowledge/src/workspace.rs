@@ -1,7 +1,7 @@
-//! 空间：一个文件夹，加上放在它里面的 `.wem` 目录。形状和 git 仓库一样。
+//! 工作空间：一个文件夹，加上放在它里面的 `.wem` 目录。形状和 git 仓库一样。
 //!
 //! 文件夹里是事实：文档包一篇一个文件，别的文件随用户放。`.wem` 里是从这些文件算出来的
-//! 东西，现在只有索引库。删掉 `.wem`，文件夹就不再是空间，文档一个不少。
+//! 东西，现在只有索引库。删掉 `.wem`，文件夹就不再是工作空间，文档一个不少。
 //!
 //! 它是文档唯一的写入口。改一篇文档只有一条路：打开包、在树上改、存盘、重建这一篇的索引。
 //! 这几步拆到别处就保证不了一起成功，所以都收在这里。
@@ -16,9 +16,9 @@
 //!   两边的正文一样不一样都这样
 //! - 索引里有、磁盘上没有的文档：删掉它的行
 //! - 打不开的包跳过，别的文档照常扫，记进 broken 由调用方记日志；它在索引里原来的行不动
-//! - 某个文件夹自己是一个空间（里面有 .wem）的，不往下扫，它的文档只属于它自己
+//! - 某个文件夹自己是一个工作空间（里面有 .wem）的，不往下扫，它的文档只属于它自己
 //!
-//! 路径按空间根的相对路径记，索引跟着文件夹走，整个空间搬走也不会断。
+//! 路径按工作空间根的相对路径记，索引跟着文件夹走，整个工作空间搬走也不会断。
 //! 只读索引的事不在这里，列文档、搜正文、查反链直接问索引。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,30 +32,30 @@ use crate::ops::OpError;
 use crate::wemd::{Asset, AssetId, DocTree, EXTENSION, Package, PackageError, new_id};
 use wem_protocol::knowledge::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 
-/// 空间自己的目录，放在空间根下，和 git 的 `.git` 同一个位置。
+/// 工作空间自己的目录，放在工作空间根下，和 git 的 `.git` 同一个位置。
 pub const META_DIR: &str = ".wem";
 
 /// 索引库在 `.wem` 里的文件名。
 pub const INDEX_FILE: &str = "index.sqlite";
 
 /// `.wem` 自带的忽略规则。有了它，整个目录不出现在 git 的状态里，Wem 不用去改用户的
-/// `.gitignore`。想把某个文件留在版本库里，比如空间的设置，在这个文件里加一行例外。
+/// `.gitignore`。想把某个文件留在版本库里，比如工作空间的设置，在这个文件里加一行例外。
 const GITIGNORE: &str = "*\n";
 
-// ─── 空间 ────────────────────────────────────────────────────────
+// ─── 工作空间 ────────────────────────────────────────────────────────
 
 /// 一个文件夹，和它 `.wem` 里的索引。
 ///
-/// 空间自己不管并发：同一个空间同一时间只能有一个调用方在改，由持有它的人保证，
+/// 工作空间自己不管并发：同一个工作空间同一时间只能有一个调用方在改，由持有它的人保证，
 /// daemon 用一把锁。
-pub struct Space {
+pub struct Workspace {
     pub(crate) root: PathBuf,
     pub(crate) index: IndexStore,
 }
 
-/// 空间操作失败。
+/// 工作空间操作失败。
 #[derive(Debug, thiserror::Error)]
-pub enum SpaceError {
+pub enum WorkspaceError {
     #[error("读不了 {path}: {source}")]
     Walk {
         path: PathBuf,
@@ -68,7 +68,7 @@ pub enum SpaceError {
         #[source]
         source: PackageError,
     },
-    #[error("空间里没有 {0} 这篇文档")]
+    #[error("工作空间里没有 {0} 这篇文档")]
     UnknownDoc(String),
     #[error("{doc_id} 这篇文档里没有 {asset_id} 这个资源")]
     UnknownAsset { doc_id: String, asset_id: String },
@@ -91,6 +91,8 @@ pub enum SpaceError {
     },
     #[error("{path} 不是一个文件夹")]
     NotAFolder { path: PathBuf },
+    #[error("{path} 还没有初始化成工作空间")]
+    NotInitialized { path: PathBuf },
     #[error("建不了 {path}: {source}")]
     CreateMeta {
         path: PathBuf,
@@ -124,7 +126,7 @@ pub struct Scan {
     pub relocated: Vec<String>,
     /// 时间或大小变了、正文没变的文档。
     pub touched: Vec<String>,
-    /// 从空间里消失的文档。
+    /// 从工作空间里消失的文档。
     pub removed: Vec<String>,
     /// 同一篇文档出现在两个文件里。记下没被采用的那个文件的路径，它不进索引。
     pub duplicates: Vec<String>,
@@ -141,8 +143,20 @@ pub struct BrokenPackage {
     pub error: String,
 }
 
-impl Space {
-    /// 拿一个现成的索引拼一个空间。测试用，正式使用走 open。
+/// 文件夹的规范路径。Windows 上系统给的路径带着 \\?\ 前缀，给界面看、在接口里传都不合适。
+fn canonical_root(root: &Path) -> Result<PathBuf, WorkspaceError> {
+    let root = dunce::canonicalize(root).map_err(|source| WorkspaceError::OpenRoot {
+        path: root.to_path_buf(),
+        source,
+    })?;
+    if !root.is_dir() {
+        return Err(WorkspaceError::NotAFolder { path: root });
+    }
+    Ok(root)
+}
+
+impl Workspace {
+    /// 拿一个现成的索引拼一个工作空间。测试用，正式使用走 open。
     pub fn new(root: impl Into<PathBuf>, index: IndexStore) -> Self {
         Self {
             root: root.into(),
@@ -150,54 +164,66 @@ impl Space {
         }
     }
 
-    /// 打开一个文件夹成为空间：在里面建 `.wem` 和它的忽略规则，打开 `.wem` 里的索引库。
+    /// 初始化一个工作空间：在文件夹里建 `.wem`、写它的忽略规则、建索引库。
     ///
-    /// 文件夹必须已经在。除此之外不往文件夹里写任何东西，原来有什么都不动。
+    /// 已经初始化过的文件夹什么都不写，直接打开它，所以重复初始化是安全的。
     /// 这里不扫描，索引和磁盘的对齐由调用方扫一遍完成。
-    pub fn open(root: &Path) -> Result<Self, SpaceError> {
-        // Windows 上系统给的规范路径带着 \\?\ 前缀。给界面看、在接口里传都不合适，去掉
-        let root = dunce::canonicalize(root).map_err(|source| SpaceError::OpenRoot {
-            path: root.to_path_buf(),
-            source,
-        })?;
-        if !root.is_dir() {
-            return Err(SpaceError::NotAFolder { path: root });
-        }
+    pub fn init(root: &Path) -> Result<Self, WorkspaceError> {
+        let root = canonical_root(root)?;
         let meta = root.join(META_DIR);
-        std::fs::create_dir_all(&meta).map_err(|source| SpaceError::CreateMeta {
+        std::fs::create_dir_all(&meta).map_err(|source| WorkspaceError::CreateMeta {
             path: meta.clone(),
             source,
         })?;
         let ignore = meta.join(".gitignore");
         if !ignore.exists() {
-            std::fs::write(&ignore, GITIGNORE).map_err(|source| SpaceError::WriteIgnore {
+            std::fs::write(&ignore, GITIGNORE).map_err(|source| WorkspaceError::WriteIgnore {
                 path: ignore,
                 source,
             })?;
         }
+        Self::open_meta(root, meta)
+    }
+
+    /// 打开一个已经初始化过的工作空间：`.wem` 必须在，打开它的索引库。
+    ///
+    /// 没初始化过就报 NotInitialized。要不要在那里初始化，由调用方决定；这里不建任何东西，
+    /// 打开一个文件夹这个动作不往文件夹里写东西。
+    pub fn open(root: &Path) -> Result<Self, WorkspaceError> {
+        let root = canonical_root(root)?;
+        let meta = root.join(META_DIR);
+        if !meta.is_dir() {
+            return Err(WorkspaceError::NotInitialized { path: root });
+        }
+        Self::open_meta(root, meta)
+    }
+
+    /// 打开 `.wem` 里的索引库，拼成工作空间。
+    fn open_meta(root: PathBuf, meta: PathBuf) -> Result<Self, WorkspaceError> {
         let index_path = meta.join(INDEX_FILE);
-        let index = IndexStore::open_file(&index_path).map_err(|source| SpaceError::OpenIndex {
-            path: index_path,
-            source,
-        })?;
+        let index =
+            IndexStore::open_file(&index_path).map_err(|source| WorkspaceError::OpenIndex {
+                path: index_path,
+                source,
+            })?;
         Ok(Self { root, index })
     }
 
-    /// 空间根的规范路径。
+    /// 工作空间根的规范路径。
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// 空间的索引。只读的事从这里走：列文档、搜正文、查反链都只碰索引，不等改文档的人。
+    /// 工作空间的索引。只读的事从这里走：列文档、搜正文、查反链都只碰索引，不等改文档的人。
     pub fn index(&self) -> &IndexStore {
         &self.index
     }
 
-    /// 扫描整个空间，让索引和磁盘对齐。
+    /// 扫描整个工作空间，让索引和磁盘对齐。
     ///
     /// 每次都过一遍文件名、时间和大小。没变的文件不会被打开，
     /// 所以代价和文件数成正比，和内容的大小无关。
-    pub fn scan(&self) -> Result<Scan, SpaceError> {
+    pub fn scan(&self) -> Result<Scan, WorkspaceError> {
         let mut scan = Scan::default();
         let mut seen = BTreeSet::new();
         for (absolute, relative) in self.packages()? {
@@ -273,8 +299,8 @@ impl Space {
         Ok(scan)
     }
 
-    /// 打开空间里的一篇文档：按 ID 找到它的包，读出整棵树和这一版的版本号。
-    pub fn open_document(&self, doc_id: &str) -> Result<DocumentSnapshot, SpaceError> {
+    /// 打开工作空间里的一篇文档：按 ID 找到它的包，读出整棵树和这一版的版本号。
+    pub fn open_document(&self, doc_id: &str) -> Result<DocumentSnapshot, WorkspaceError> {
         let known = self.locate(doc_id)?;
         let package = self.load(&self.root.join(&known.path), &known.path)?;
         self.opened(&package, &known.path)
@@ -282,7 +308,7 @@ impl Space {
 
     /// 按块 ID 取块本身，连子块一起，从它所在的包里读。找不到的块，doc_id、doc_title
     /// 和 block 都是空的。只碰索引和读文件，不改任何东西。
-    pub fn lookup(&self, block_ids: &[String]) -> Result<Vec<BlockLookup>, SpaceError> {
+    pub fn lookup(&self, block_ids: &[String]) -> Result<Vec<BlockLookup>, WorkspaceError> {
         let mut packages: BTreeMap<String, Package> = BTreeMap::new();
         let mut found = Vec::with_capacity(block_ids.len());
         for block_id in block_ids {
@@ -329,16 +355,16 @@ impl Space {
         doc_id: &str,
         expected_hash: Option<&str>,
         change: impl FnOnce(&mut DocTree) -> Result<(), OpError>,
-    ) -> Result<DocumentSnapshot, SpaceError> {
+    ) -> Result<DocumentSnapshot, WorkspaceError> {
         let (known, mut package) = self.open_checked(doc_id, expected_hash)?;
         let absolute = self.root.join(&known.path);
-        change(&mut package.doc).map_err(|source| SpaceError::Op {
+        change(&mut package.doc).map_err(|source| WorkspaceError::Op {
             path: known.path.clone(),
             source,
         })?;
         package
             .save(&absolute)
-            .map_err(|source| SpaceError::Package {
+            .map_err(|source| WorkspaceError::Package {
                 path: known.path.clone(),
                 source,
             })?;
@@ -355,13 +381,13 @@ impl Space {
         expected_hash: Option<&str>,
         bytes: Vec<u8>,
         mime: Option<&str>,
-    ) -> Result<AssetsPutResult, SpaceError> {
+    ) -> Result<AssetsPutResult, WorkspaceError> {
         let (known, mut package) = self.open_checked(doc_id, expected_hash)?;
         let absolute = self.root.join(&known.path);
         let asset_id = package.put_asset(bytes, mime);
         package
             .save(&absolute)
-            .map_err(|source| SpaceError::Package {
+            .map_err(|source| WorkspaceError::Package {
                 path: known.path.clone(),
                 source,
             })?;
@@ -374,9 +400,9 @@ impl Space {
     }
 
     /// 按 ID 读出一篇文档里的一份资源。
-    pub fn asset(&self, doc_id: &str, asset_id: &str) -> Result<Asset, SpaceError> {
+    pub fn asset(&self, doc_id: &str, asset_id: &str) -> Result<Asset, WorkspaceError> {
         let known = self.locate(doc_id)?;
-        let not_found = || SpaceError::UnknownAsset {
+        let not_found = || WorkspaceError::UnknownAsset {
             doc_id: doc_id.to_string(),
             asset_id: asset_id.to_string(),
         };
@@ -387,8 +413,8 @@ impl Space {
         package.assets.remove(&id).ok_or_else(not_found)
     }
 
-    /// 新建一篇空文档，ID 由这里生成。folder 是相对空间根的文件夹，空串就是根。
-    pub fn create(&self, folder: &str, title: &str) -> Result<DocumentSnapshot, SpaceError> {
+    /// 新建一篇空文档，ID 由这里生成。folder 是相对工作空间根的文件夹，空串就是根。
+    pub fn create(&self, folder: &str, title: &str) -> Result<DocumentSnapshot, WorkspaceError> {
         let folder = folder_path(folder)?;
         let package = Package::new(DocTree::new(new_id(), title));
         self.write(&package, &folder, None)
@@ -400,7 +426,7 @@ impl Space {
         doc_id: &str,
         expected_hash: Option<&str>,
         title: &str,
-    ) -> Result<DocumentSnapshot, SpaceError> {
+    ) -> Result<DocumentSnapshot, WorkspaceError> {
         let (known, mut package) = self.open_checked(doc_id, expected_hash)?;
         if package.doc.title == title {
             return self.opened(&package, &known.path);
@@ -416,7 +442,7 @@ impl Space {
         doc_id: &str,
         expected_hash: Option<&str>,
         folder: &str,
-    ) -> Result<DocumentSnapshot, SpaceError> {
+    ) -> Result<DocumentSnapshot, WorkspaceError> {
         let (known, package) = self.open_checked(doc_id, expected_hash)?;
         let folder = folder_path(folder)?;
         if folder_of(&known.path) == folder {
@@ -426,10 +452,10 @@ impl Space {
     }
 
     /// 删掉一篇文档：文件和它的索引行。
-    pub fn delete(&self, doc_id: &str, expected_hash: Option<&str>) -> Result<(), SpaceError> {
+    pub fn delete(&self, doc_id: &str, expected_hash: Option<&str>) -> Result<(), WorkspaceError> {
         let (known, _) = self.open_checked(doc_id, expected_hash)?;
         let absolute = self.root.join(&known.path);
-        std::fs::remove_file(&absolute).map_err(|source| SpaceError::Walk {
+        std::fs::remove_file(&absolute).map_err(|source| WorkspaceError::Walk {
             path: absolute,
             source,
         })?;
@@ -438,8 +464,8 @@ impl Space {
     }
 
     /// 把一个包算成索引行。树不合法时这里就会报错。
-    fn rows(&self, package: &Package, path: &str) -> Result<DocRows, SpaceError> {
-        rows::of(package).map_err(|source| SpaceError::Package {
+    fn rows(&self, package: &Package, path: &str) -> Result<DocRows, WorkspaceError> {
+        rows::of(package).map_err(|source| WorkspaceError::Package {
             path: path.to_string(),
             source: PackageError::Body(source),
         })
@@ -451,7 +477,7 @@ impl Space {
         package: &Package,
         path: &str,
         absolute: &Path,
-    ) -> Result<DocumentSnapshot, SpaceError> {
+    ) -> Result<DocumentSnapshot, WorkspaceError> {
         let rows = self.rows(package, path)?;
         self.index.replace(&rows, path, file_facts(absolute)?)?;
         Ok(DocumentSnapshot {
@@ -461,10 +487,10 @@ impl Space {
     }
 
     /// 一篇文档在索引里登记的位置。
-    fn locate(&self, doc_id: &str) -> Result<DocEntry, SpaceError> {
+    fn locate(&self, doc_id: &str) -> Result<DocEntry, WorkspaceError> {
         self.index
             .doc_by_id(doc_id)?
-            .ok_or_else(|| SpaceError::UnknownDoc(doc_id.to_string()))
+            .ok_or_else(|| WorkspaceError::UnknownDoc(doc_id.to_string()))
     }
 
     /// 打开一篇文档，并按调用方给的版本核对。版本对不上就不打开。
@@ -472,13 +498,13 @@ impl Space {
         &self,
         doc_id: &str,
         expected_hash: Option<&str>,
-    ) -> Result<(DocEntry, Package), SpaceError> {
+    ) -> Result<(DocEntry, Package), WorkspaceError> {
         let known = self.locate(doc_id)?;
         let package = self.load(&self.root.join(&known.path), &known.path)?;
         if let Some(expected) = expected_hash
             && self.version_of(&package, &known.path)? != expected
         {
-            return Err(SpaceError::Stale {
+            return Err(WorkspaceError::Stale {
                 doc_id: doc_id.to_string(),
             });
         }
@@ -486,7 +512,7 @@ impl Space {
     }
 
     /// 交给调用方的：树，和这一版的版本号。
-    fn opened(&self, package: &Package, path: &str) -> Result<DocumentSnapshot, SpaceError> {
+    fn opened(&self, package: &Package, path: &str) -> Result<DocumentSnapshot, WorkspaceError> {
         Ok(DocumentSnapshot {
             version: self.version_of(package, path)?,
             document: package.doc.clone(),
@@ -494,8 +520,8 @@ impl Space {
     }
 
     /// 这一版正文的哈希。只用哈希的时候不把整篇的索引行都算出来。
-    fn version_of(&self, package: &Package, path: &str) -> Result<String, SpaceError> {
-        rows::content_hash(&package.doc).map_err(|source| SpaceError::Package {
+    fn version_of(&self, package: &Package, path: &str) -> Result<String, WorkspaceError> {
+        rows::content_hash(&package.doc).map_err(|source| WorkspaceError::Package {
             path: path.to_string(),
             source: PackageError::Body(source),
         })
@@ -508,9 +534,9 @@ impl Space {
         package: &Package,
         folder: &Path,
         previous: Option<&str>,
-    ) -> Result<DocumentSnapshot, SpaceError> {
+    ) -> Result<DocumentSnapshot, WorkspaceError> {
         let directory = self.root.join(folder);
-        std::fs::create_dir_all(&directory).map_err(|source| SpaceError::Walk {
+        std::fs::create_dir_all(&directory).map_err(|source| WorkspaceError::Walk {
             path: directory,
             source,
         })?;
@@ -525,7 +551,7 @@ impl Space {
         let absolute = self.root.join(&path);
         package
             .save(&absolute)
-            .map_err(|source| SpaceError::Package {
+            .map_err(|source| WorkspaceError::Package {
                 path: path.clone(),
                 source,
             })?;
@@ -561,17 +587,17 @@ impl Space {
         }
     }
 
-    /// 空间里的全部文档包：绝对路径，和相对空间根的路径。按相对路径排。
-    fn packages(&self) -> Result<Vec<(PathBuf, PathBuf)>, SpaceError> {
+    /// 工作空间里的全部文档包：绝对路径，和相对工作空间根的路径。按相对路径排。
+    fn packages(&self) -> Result<Vec<(PathBuf, PathBuf)>, WorkspaceError> {
         let mut found = Vec::new();
         let mut pending = vec![(self.root.clone(), PathBuf::new())];
         while let Some((dir, relative_dir)) = pending.pop() {
-            let entries = std::fs::read_dir(&dir).map_err(|source| SpaceError::Walk {
+            let entries = std::fs::read_dir(&dir).map_err(|source| WorkspaceError::Walk {
                 path: dir.clone(),
                 source,
             })?;
             for entry in entries {
-                let entry = entry.map_err(|source| SpaceError::Walk {
+                let entry = entry.map_err(|source| WorkspaceError::Walk {
                     path: dir.clone(),
                     source,
                 })?;
@@ -583,13 +609,13 @@ impl Space {
                 if name.starts_with('.') {
                     continue;
                 }
-                let kind = entry.file_type().map_err(|source| SpaceError::Walk {
+                let kind = entry.file_type().map_err(|source| WorkspaceError::Walk {
                     path: dir.clone(),
                     source,
                 })?;
                 let relative = relative_dir.join(name);
                 if kind.is_dir() {
-                    // 这个文件夹自己是一个空间：里面的文档只属于里面那个，外层不扫
+                    // 这个文件夹自己是一个工作空间：里面的文档只属于里面那个，外层不扫
                     if dir.join(name).join(META_DIR).is_dir() {
                         continue;
                     }
@@ -607,9 +633,9 @@ impl Space {
         Ok(found)
     }
 
-    /// 打开空间里的一个包。path 是相对空间根的路径，只用来说明是哪个文件出了错。
-    fn load(&self, absolute: &Path, path: &str) -> Result<Package, SpaceError> {
-        Package::open(absolute).map_err(|source| SpaceError::Package {
+    /// 打开工作空间里的一个包。path 是相对工作空间根的路径，只用来说明是哪个文件出了错。
+    fn load(&self, absolute: &Path, path: &str) -> Result<Package, WorkspaceError> {
+        Package::open(absolute).map_err(|source| WorkspaceError::Package {
             path: path.to_string(),
             source,
         })
@@ -624,8 +650,8 @@ fn relative_string(path: &Path) -> String {
         .join("/")
 }
 
-fn file_facts(path: &Path) -> Result<FileFacts, SpaceError> {
-    let unreadable = |source: std::io::Error| SpaceError::Walk {
+fn file_facts(path: &Path) -> Result<FileFacts, WorkspaceError> {
+    let unreadable = |source: std::io::Error| WorkspaceError::Walk {
         path: path.to_path_buf(),
         source,
     };

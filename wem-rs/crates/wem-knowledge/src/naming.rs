@@ -1,7 +1,7 @@
-//! 文档在空间里放在哪个文件夹、叫什么名字。
+//! 文档在工作空间里放在哪个文件夹、叫什么名字。
 //!
 //! 文件名用标题，标题里不能当文件名的字符替换掉，同一文件夹里重名时加序号。
-//! 文件夹用相对空间根的路径表达，只接受空间里面的相对路径。
+//! 文件夹用相对工作空间根的路径表达，只接受工作空间里面的相对路径。
 //! 这里只有规则，不建目录、不写文件。唯一碰磁盘的地方是给重名的文件认一下，
 //! 它是不是同一篇文档。
 //!
@@ -12,8 +12,8 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::space::SpaceError;
 use crate::wemd::{EXTENSION, Package};
+use crate::workspace::WorkspaceError;
 
 /// 文件名里标题那一段最多这么多个字符。Windows 默认一条路径最多 260 个字符，
 /// 给文件夹、序号和扩展名留出余地。
@@ -101,13 +101,13 @@ pub(crate) fn file_name(
     name
 }
 
-/// 调用方给的文件夹，换成相对空间根的路径。
+/// 调用方给的文件夹，换成相对工作空间根的路径。
 ///
-/// 只接受空间里的相对路径：不能往上走，不能是绝对路径，也不能落在三个保留目录里。
+/// 只接受工作空间里的相对路径：不能往上走，不能是绝对路径，也不能落在三个保留目录里。
 /// 以点开头的目录扫描时不扫，放进去的文档没有人看得见，所以也不收。
 /// 每一段都不能是 Windows 的设备名，那种文件夹在 Windows 上建不出来。
-pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, SpaceError> {
-    let bad = |reason| SpaceError::BadFolder {
+pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, WorkspaceError> {
+    let bad = |reason| WorkspaceError::BadFolder {
         folder: folder.to_string(),
         reason,
     };
@@ -129,14 +129,14 @@ pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, SpaceError> {
             Component::CurDir => {}
             Component::ParentDir => return Err(bad("不能往上走")),
             Component::RootDir | Component::Prefix(_) => {
-                return Err(bad("必须是空间里的相对路径"));
+                return Err(bad("必须是工作空间里的相对路径"));
             }
         }
     }
     Ok(path)
 }
 
-/// 一篇文档所在的文件夹，相对空间根。根上的文档得到空路径。
+/// 一篇文档所在的文件夹，相对工作空间根。根上的文档得到空路径。
 pub(crate) fn folder_of(path: &str) -> PathBuf {
     Path::new(path)
         .parent()
@@ -192,7 +192,7 @@ mod tests {
     fn folders_refuse_windows_device_names() {
         for folder in ["CON", "资料/nul", "资料/COM1.txt/x", "aux"] {
             assert!(
-                matches!(folder_path(folder), Err(SpaceError::BadFolder { .. })),
+                matches!(folder_path(folder), Err(WorkspaceError::BadFolder { .. })),
                 "{folder} 应被拒绝"
             );
         }

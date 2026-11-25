@@ -36,9 +36,10 @@ export const rpcMethods = {
   agent_config_read: "agent.config.read",
   agent_config_write: "agent.config.write",
   agent_provider_models: "agent.provider.models",
-  spaces_open: "spaces.open",
-  spaces_list: "spaces.list",
-  spaces_close: "spaces.close",
+  workspaces_open: "workspaces.open",
+  workspaces_init: "workspaces.init",
+  workspaces_list: "workspaces.list",
+  workspaces_close: "workspaces.close",
   documents_list: "documents.list",
   documents_get: "documents.get",
   documents_create: "documents.create",
@@ -59,9 +60,9 @@ export const rpcMethods = {
   audio_transcribe: "audio.transcribe",
   audio_config_read: "audio.config.read",
   audio_config_write: "audio.config.write",
-  projects_list: "projects.list",
+  folders_list: "folders.list",
   server_info: "server.info",
-  workspace_info: "workspace.info",
+  folder_info: "folder.info",
 } as const;
 export const rpcNotifications = {
   agent_event: "agent.event",
@@ -69,5 +70,5 @@ export const rpcNotifications = {
   session_metadata: "session.metadata",
   document_changed: "document.changed",
   document_deleted: "document.deleted",
-  spaces_changed: "spaces.changed",
+  workspaces_changed: "workspaces.changed",
 } as const;

@@ -3,7 +3,7 @@
  *
  * 标题在这里改，正文交给 WemEditor。文档的树和标题由 WemEditor 打开之后写进 session，
  * 这里从 session 里读标题，不自己再打开一遍。左右的停靠面板也挂在这一层，读的是同一份。
- * 文档在哪个空间由标签页带着传进来，这里只往下游传。
+ * 文档在哪个工作空间由标签页带着传进来，这里只往下游传。
  * 编辑器挂上就自己去打开文档，加载中由它自己显示。这里不能等 session 里有了这篇再挂它：
  * session 就是它写的，等它就是永远等不到。
  */
@@ -18,13 +18,13 @@ import { useTabStore } from '@/stores/tabStore'
 
 interface Props {
   documentId: string
-  space: string
+  workspace: string
 }
 
-export default function EditorPage({ documentId, space }: Props) {
+export default function EditorPage({ documentId, workspace }: Props) {
   // 换文档时编辑器先把上一篇的状态清掉，对不上的那一刻标题就是空的
   const title = useEditorSession(
-    (state) => (state.docId === documentId && state.space === space ? state.title : ''),
+    (state) => (state.docId === documentId && state.workspace === workspace ? state.title : ''),
   )
   const updateTab = useTabStore((state) => state.updateTab)
   const settings = useSettingsStore((state) => state.settings)
@@ -50,12 +50,12 @@ export default function EditorPage({ documentId, space }: Props) {
       setDraft(title)
       return
     }
-    knowledgeApi.renameDocument(space, documentId, next).catch((error) => {
+    knowledgeApi.renameDocument(workspace, documentId, next).catch((error) => {
       // 存上之后编辑器会同步到新的一版，标题跟着 session 过来；没存上就退回原来的
       console.error('[editor] 标题没有保存', error)
       setDraft(title)
     })
-  }, [space, documentId, draft, title])
+  }, [workspace, documentId, draft, title])
 
   return (
     <EditorDock items={dock.items} layout={dock.layout} onLayoutChange={dock.setLayout}>
@@ -73,7 +73,7 @@ export default function EditorPage({ documentId, space }: Props) {
             }}
           />
           <WemEditor
-            space={space}
+            workspace={workspace}
             documentId={documentId}
             placeholder="输入内容，或输入 / 插入块…"
             headingNumbering={settings.editor.headingNumbering}

@@ -4,7 +4,7 @@
 //! 读回答四个问题：哪篇文档在哪个文件里，一个块属于哪篇，谁引用了某个目标，
 //! 哪些块的正文里出现过某个词。
 //!
-//! 索引可能比空间晚一步，但不能错一步。读的一方拿不准时以包为准，错了就重建。
+//! 索引可能比工作空间晚一步，但不能错一步。读的一方拿不准时以包为准，错了就重建。
 //! 同一个路径只能对应一篇文档：文件被另一篇顶替后，原来那一篇的行要让位。
 
 use std::path::Path;
@@ -32,7 +32,7 @@ impl From<rusqlite::Error> for IndexError {
 
 // ─── 读出来的形状 ────────────────────────────────────────────────
 
-/// 磁盘上一个文件的事实。扫描空间时和索引里记的比，都没变就不用打开包。
+/// 磁盘上一个文件的事实。扫描工作空间时和索引里记的比，都没变就不用打开包。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileFacts {
     pub mtime_ms: i64,
@@ -66,7 +66,7 @@ pub struct IndexStore {
 
 impl IndexStore {
     /// 打开一个索引库文件。表不在这里就建，表结构的版本对不上就清空。
-    /// 每个空间一份，放在它自己的 `.wem` 里。
+    /// 每个工作空间一份，放在它自己的 `.wem` 里。
     pub fn open_file(path: &Path) -> Result<Self, DbInitError> {
         let path = path.to_str().ok_or_else(|| {
             DbInitError::CreateDir(std::io::Error::new(
@@ -169,7 +169,7 @@ impl IndexStore {
         Ok(())
     }
 
-    /// 一篇文档从空间里消失了，删掉它的全部行。
+    /// 一篇文档从工作空间里消失了，删掉它的全部行。
     pub fn remove(&self, doc_id: &str) -> Result<(), IndexError> {
         let mut conn = lock_db(&self.db);
         let tx = conn.transaction()?;
@@ -178,7 +178,7 @@ impl IndexStore {
         Ok(())
     }
 
-    /// 清空全部索引行。下一次扫描空间会把它重新算出来。
+    /// 清空全部索引行。下一次扫描工作空间会把它重新算出来。
     pub fn clear(&self) -> Result<(), IndexError> {
         schema::clear(&lock_db(&self.db))?;
         Ok(())
@@ -220,7 +220,7 @@ impl IndexStore {
             .optional()?)
     }
 
-    /// 空间里的全部文档，按路径排。
+    /// 工作空间里的全部文档，按路径排。
     pub fn docs(&self) -> Result<Vec<DocEntry>, IndexError> {
         let conn = lock_db(&self.db);
         let mut stmt = conn.prepare(&format!(

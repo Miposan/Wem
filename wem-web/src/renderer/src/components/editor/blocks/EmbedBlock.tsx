@@ -62,14 +62,14 @@ function WebPage({ url }: { url: string }) {
 
 function Embedded({ target }: { target: string }) {
   const openTab = useTabStore((state) => state.openTab)
-  const space = useEditorSession((state) => state.space)
+  const workspace = useEditorSession((state) => state.workspace)
   // undefined 是还在读，null 是找不到
   const [found, setFound] = useState<BlockLookup | null | undefined>(target ? undefined : null)
 
   useEffect(() => {
-    if (!target || !space) return
+    if (!target || !workspace) return
     let cancelled = false
-    lookupBlocks(space, [target])
+    lookupBlocks(workspace, [target])
       .then(([lookup]) => {
         if (!cancelled) setFound(lookup ?? null)
       })
@@ -79,7 +79,7 @@ function Embedded({ target }: { target: string }) {
     return () => {
       cancelled = true
     }
-  }, [target, space])
+  }, [target, workspace])
 
   const icon = <LinkIcon className="h-8 w-8 text-muted-foreground/40" />
   if (!target) return <Empty icon={icon} text="嵌入块没有指向任何内容" />
@@ -93,9 +93,9 @@ function Embedded({ target }: { target: string }) {
   const docTitle = found.doc_title ?? ''
   const text = textOf(found.block)
   const open = () => {
-    if (!space) return
-    openTab({ id: docId, title: docTitle, type: 'document', space })
-    goTo(space, docId, blockId)
+    if (!workspace) return
+    openTab({ id: docId, title: docTitle, type: 'document', workspace })
+    goTo(workspace, docId, blockId)
   }
 
   return (

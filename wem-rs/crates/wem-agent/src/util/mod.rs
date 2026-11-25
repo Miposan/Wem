@@ -2,7 +2,7 @@
 //!
 //! 零外部依赖的算法、辅助函数。
 //! 与 service 层的区别：这里不涉及数据库、业务逻辑，只有纯计算。
-//! 项目相关计算在 wem-protocol/src/project.rs（三端共用，客户端不依赖 core）。
+//! 文件夹相关计算在 wem-protocol/src/folder.rs（三端共用，客户端不依赖 core）。
 
 pub mod text;
 pub mod time;

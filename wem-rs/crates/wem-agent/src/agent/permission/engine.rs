@@ -13,7 +13,7 @@ use wem_protocol::agent::permission::{
 };
 
 use super::config::{
-    LoadedRule, PermissionConfig, PermissionConfigError, global_config_path, project_config_path,
+    LoadedRule, PermissionConfig, PermissionConfigError, folder_config_path, global_config_path,
 };
 use super::danger::confirm_for;
 use super::rule::{command_matches, path_matches};
@@ -117,7 +117,7 @@ impl RuleSet {
                 Behavior::Allow => set.allow.push(rule),
             }
         }
-        // 各组按优先级降序（Session > Project > Global）
+        // 各组按优先级降序（Session > Folder > Global）
         for g in [&mut set.deny, &mut set.ask, &mut set.allow] {
             g.sort_by_key(|r| std::cmp::Reverse(r.source.priority()));
         }
@@ -211,20 +211,20 @@ impl RuleSet {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PermissionEngine {
     rules: RuleSet,
-    /// 路径规则和工具事实共享的规范空间。工具给出的是按此目录解析后的
-    /// 绝对路径；相对规则必须在这里先转成同一空间再匹配。
+    /// 路径规则和工具事实共享的规范工作空间。工具给出的是按此目录解析后的
+    /// 绝对路径；相对规则必须在这里先转成同一工作空间再匹配。
     working_dir: PathBuf,
     /// 加载失败的配置。非空时引擎 fail-closed，拒绝所有工具调用。
     #[serde(default)]
     config_errors: Vec<PermissionConfigError>,
     /// 免打扰：true 时跳过一切 Ask（ask 规则 / 危险路径 / 危险命令），
-    /// deny 与 Forbid 仍生效。Global/Project 配置任一处为 true 即生效
+    /// deny 与 Forbid 仍生效。Global/Folder 配置任一处为 true 即生效
     #[serde(default)]
     bypass: bool,
 }
 
 impl PermissionEngine {
-    /// 从工作目录加载 Global + Project 配置构造
+    /// 从工作目录加载 Global + Folder 配置构造
     pub fn new(working_dir: &Path) -> Self {
         let mut config_errors = Vec::new();
         let global = global_config_path()
@@ -237,10 +237,10 @@ impl PermissionEngine {
                 }
             })
             .unwrap_or_default();
-        let project = match PermissionConfig::load(&project_config_path(working_dir)) {
+        let folder = match PermissionConfig::load(&folder_config_path(working_dir)) {
             Ok(config) => config,
             Err(error) => {
-                tracing::error!(error = %error, "项目权限配置加载失败");
+                tracing::error!(error = %error, "文件夹权限配置加载失败");
                 config_errors.push(error);
                 PermissionConfig::default()
             }
@@ -248,13 +248,13 @@ impl PermissionEngine {
 
         let mut loaded = Vec::new();
         loaded.extend(global.to_rules(RuleSource::Global));
-        loaded.extend(project.to_rules(RuleSource::Project));
+        loaded.extend(folder.to_rules(RuleSource::Folder));
 
-        // 任一层写了 bypass 即免打扰（两层是「个人默认 + 项目覆盖」，bypass
-        // 只有开/关，项目想开就开——不存在「被全局关掉」的场景）。
-        // 注意这是宽松方向的合并：项目文件由仓库内容控制，克隆来的第三方
+        // 任一层写了 bypass 即免打扰（两层是「个人默认 + 文件夹覆盖」，bypass
+        // 只有开/关，文件夹想开就开——不存在「被全局关掉」的场景）。
+        // 注意这是宽松方向的合并：文件夹文件由仓库内容控制，克隆来的第三方
         // 仓库也能替用户打开免打扰——所以开了要留一条警告痕迹
-        let bypass = global.bypass || project.bypass;
+        let bypass = global.bypass || folder.bypass;
         if bypass {
             tracing::warn!(
                 working_dir = %working_dir.display(),
@@ -352,7 +352,7 @@ impl PermissionEngine {
         }
 
         // 3. session allow 豁免：allow 压在 ask 与危险路径之前——只认
-        // Session 层（Global/Project 的 allow 加载时已丢弃：缺省放行模型下
+        // Session 层（Global/Folder 的 allow 加载时已丢弃：缺省放行模型下
         // 没有「常驻 allow」的意义）。用户对某命令/某路径「以后都允许」一次，
         // 本会话不再打扰
         if let Some(rule) = self.rules.find_full_session_allow(&matcher) {
@@ -444,7 +444,7 @@ impl PermissionEngine {
     }
 
     /// 应用规则更新（SetMode / AddRules / RemoveRules）
-    /// 注：Session 规则即时生效；Global/Project 落盘为 P2（规则管理 UI）
+    /// 注：Session 规则即时生效；Global/Folder 落盘为 P2（规则管理 UI）
     pub fn apply_rule_update(&mut self, update: &RuleUpdate) {
         match update {
             RuleUpdate::AddRules {
@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn list_rules_order_deny_ask_allow() {
-        // list 输出：deny、ask、allow 组依次；组内 Session > Project > Global
+        // list 输出：deny、ask、allow 组依次；组内 Session > Folder > Global
         let mut set = RuleSet::from_loaded(vec![
             LoadedRule {
                 source: RuleSource::Global,
@@ -489,7 +489,7 @@ mod tests {
                 value: RuleValue::tool("shell_exec"),
             },
             LoadedRule {
-                source: RuleSource::Project,
+                source: RuleSource::Folder,
                 behavior: Behavior::Deny,
                 value: RuleValue::tool("write_file"),
             },
@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(rules.len(), 4);
         assert_eq!(rules[0].value.tool_name, "shell_exec"); // Session deny 最前
         assert_eq!(rules[0].source, RuleSource::Session);
-        assert_eq!(rules[1].value.tool_name, "write_file"); // Project deny
+        assert_eq!(rules[1].value.tool_name, "write_file"); // Folder deny
         assert_eq!(rules[2].behavior, Behavior::Ask); // ask 组在后
         assert_eq!(rules[3].behavior, Behavior::Allow); // allow 组最后
     }
@@ -748,9 +748,9 @@ mod tests {
     /// 本次调用的目标（命令整条 / 命中路径）
     #[test]
     fn session_allow_exempts_ask_and_dangerous_path() {
-        // ask 规则（项目层）命中且带建议
+        // ask 规则（文件夹层）命中且带建议
         let mut rules = RuleSet::from_loaded(vec![LoadedRule {
-            source: RuleSource::Project,
+            source: RuleSource::Folder,
             behavior: Behavior::Ask,
             value: RuleValue::with_content("shell_exec", "git push:*"),
         }]);

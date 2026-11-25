@@ -86,7 +86,7 @@ TypeSafe 官方文档把 JEV 定义为 System One 决策模型：
 
 官方入口：[TypeSafe Docs](https://docs.typesafe.ai/introduction)。
 
-现有围绕 JEV 的上下文项目分别验证了不同部分：
+现有围绕 JEV 的上下文文件夹分别验证了不同部分：
 
 #### [jev-gc](https://pypi.org/project/jev-gc/0.1.0/)
 
@@ -126,7 +126,7 @@ TypeSafe 官方文档把 JEV 定义为 System One 决策模型：
 - 面向跨会话长期记忆；
 - 向量检索先粗筛，JEV 再精判；
 - 无关任务可以不注入记忆；
-- 支持本地兼容判断模型，但项目文档明确说明本地模型需要重新校准阈值，筛选质量通常弱于 hosted JEV；
+- 支持本地兼容判断模型，但文件夹文档明确说明本地模型需要重新校准阈值，筛选质量通常弱于 hosted JEV；
 - 不是当前会话尾部压缩器。
 
 这些实现共同采用一个结构：
@@ -137,7 +137,7 @@ JEV 负责模糊判断
 执行器负责截断、归档或摘要
 ```
 
-这些项目用于验证机制，不应直接视为 Wem 的运行时依赖。Wem 需要把判断接口、决策账本、归档和执行动作映射到自己的 Session、AgentRuntime 和 ModelContext。
+这些文件夹用于验证机制，不应直接视为 Wem 的运行时依赖。Wem 需要把判断接口、决策账本、归档和执行动作映射到自己的 Session、AgentRuntime 和 ModelContext。
 
 ## 三、成本基准
 

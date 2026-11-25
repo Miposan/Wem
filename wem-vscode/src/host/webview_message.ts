@@ -26,18 +26,18 @@ export interface RpcMessage {
 
 /** 宿主状态（连接情况 + 工作区）：两个视图同一形状，前端 bridge 只认这一份 */
 export interface HostState {
-  workspace: string | null
+  folder: string | null
   daemon: 'connecting' | 'connected' | 'disconnected'
   error?: string
 }
 
 export function hostState(
   connected: boolean,
-  workspace: string | null,
+  folder: string | null,
   error?: string,
 ): HostState {
   return {
-    workspace,
+    folder,
     daemon: connected ? 'connected' : 'disconnected',
     error: connected ? undefined : error,
   }

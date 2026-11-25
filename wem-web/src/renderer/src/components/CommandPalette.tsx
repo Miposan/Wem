@@ -8,7 +8,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import { FilePlus, FileText, MessagesSquare, Puzzle, Search, Sparkles } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
 import { useTabStore, AGENT_TAB, ASSISTANT_TAB } from '@/stores/tabStore'
-import { useSpaceStore } from '@/stores/spaceStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { usePluginStore } from '@/stores/pluginStore'
 import { useAgentStore } from '@/stores/agentStore'
 import { ensurePluginLoaded, openPluginPage } from '@/plugins/host'
@@ -41,7 +41,7 @@ export function CommandPalette({
     }
   }
   const openTab = useTabStore((s) => s.openTab)
-  const space = useSpaceStore((s) => s.current)
+  const workspace = useWorkspaceStore((s) => s.current)
 
   // 插件命令：manifest 声明的页面（未加载也可打开）+ 已注册命令（已加载插件）
   const pluginManifests = usePluginStore((s) => s.manifests)
@@ -69,30 +69,30 @@ export function CommandPalette({
     return [...pageCmds, ...regCmds]
   }, [pluginManifests, pluginCommands, onClose])
 
-  // 列出来的文档和它们所在的空间；换空间后旧的那份不显示
-  const [docList, setDocList] = useState<{ space: string | null; docs: DocumentSummary[] }>({
-    space: null,
+  // 列出来的文档和它们所在的工作空间；换工作空间后旧的那份不显示
+  const [docList, setDocList] = useState<{ workspace: string | null; docs: DocumentSummary[] }>({
+    workspace: null,
     docs: [],
   })
-  const docs = useMemo(() => (docList.space === space ? docList.docs : []), [docList, space])
+  const docs = useMemo(() => (docList.workspace === workspace ? docList.docs : []), [docList, workspace])
 
-  // 打开时拉取当前空间的文档列表（外部系统订阅，setState 在回调里 = 合法）
+  // 打开时拉取当前工作空间的文档列表（外部系统订阅，setState 在回调里 = 合法）
   useEffect(() => {
-    if (!open || !space) return
+    if (!open || !workspace) return
     let cancelled = false
-    knowledgeApi.listDocuments(space).then((docs) => { if (!cancelled) setDocList({ space, docs }) }).catch(() => {})
+    knowledgeApi.listDocuments(workspace).then((docs) => { if (!cancelled) setDocList({ workspace, docs }) }).catch(() => {})
     return () => { cancelled = true }
-  }, [open, space])
+  }, [open, workspace])
 
-  const handleCreateDoc = useCallback(async (space: string) => {
-    const { document: doc } = await knowledgeApi.createDocument(space, '无标题文档')
-    openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document', space })
+  const handleCreateDoc = useCallback(async (workspace: string) => {
+    const { document: doc } = await knowledgeApi.createDocument(workspace, '无标题文档')
+    openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document', workspace })
     onClose()
   }, [openTab, onClose])
 
   const handleOpenDoc = useCallback(
-    (space: string, doc: DocumentSummary) => {
-      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document', space })
+    (workspace: string, doc: DocumentSummary) => {
+      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document', workspace })
       onClose()
     },
     [openTab, onClose],
@@ -112,32 +112,32 @@ export function CommandPalette({
         },
       },
       {
-        id: 'chat-project',
-        label: '项目对话',
+        id: 'chat-folder',
+        label: '文件夹对话',
         icon: MessagesSquare,
         hint: '对话',
         action: () => {
-          void useAgentStore.getState().ensureProject()
+          void useAgentStore.getState().ensureFolder()
           openTab(AGENT_TAB)
           onClose()
         },
       },
     ]
-    // 没有打开的空间，就没有文档可建、可列
-    const builtIn: Command[] = space
-      ? [{ id: 'new-doc', label: '新建文档', icon: FilePlus, action: () => handleCreateDoc(space) }]
+    // 没有打开的工作空间，就没有文档可建、可列
+    const builtIn: Command[] = workspace
+      ? [{ id: 'new-doc', label: '新建文档', icon: FilePlus, action: () => handleCreateDoc(workspace) }]
       : []
-    const docCmds: Command[] = space
+    const docCmds: Command[] = workspace
       ? docs.map((d) => ({
           id: `doc-${d.doc_id}`,
           label: d.title || '无标题',
           icon: FileText,
-          action: () => handleOpenDoc(space, d),
+          action: () => handleOpenDoc(workspace, d),
           hint: '文档',
         }))
       : []
     return [...builtIn, ...chatCmds, ...docCmds, ...pluginCmds]
-  }, [space, docs, handleCreateDoc, handleOpenDoc, pluginCmds, openTab, onClose])
+  }, [workspace, docs, handleCreateDoc, handleOpenDoc, pluginCmds, openTab, onClose])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

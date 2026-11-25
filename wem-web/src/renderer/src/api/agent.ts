@@ -116,10 +116,11 @@ export interface CreateSessionOpts {
   model?: string
   temperature?: number
   systemPrompt?: string
-  workingDir?: string
+  /** 会话归属的文件夹（绝对路径；不给 = 不归属任何文件夹，也就是全局助手） */
+  folder?: string
   allowedTools?: string[]
   enabledSources?: string[]
-  /** true = 全局助手会话（workspace 归 NULL；锚点由 daemon 填 ~/.wem/workspace） */
+  /** true = 全局助手会话（folder 归 NULL；锚点由 daemon 填 ~/.wem/workspace） */
   global?: boolean
   /** 思考档位（off/low/medium/high；缺省 = 端点默认） */
   thinking?: string
@@ -131,7 +132,7 @@ export async function createSession(opts?: CreateSessionOpts): Promise<{ session
     model: opts?.model,
     temperature: opts?.temperature,
     system_prompt: opts?.systemPrompt,
-    working_dir: opts?.workingDir,
+    folder: opts?.folder,
     allowed_tools: opts?.allowedTools,
     enabled_sources: opts?.enabledSources,
     global: opts?.global,
@@ -144,22 +145,22 @@ export async function destroySession(id: string): Promise<void> {
   await wsClient.rpc('sessions.destroy', { session_id: id })
 }
 
-/** 会话摘要列表（workspace 过滤：传项目目录只看该项目；缺省全部） */
-export async function listSessionSummaries(workspace?: string): Promise<SessionSummary[]> {
+/** 会话摘要列表（folder 过滤：传文件夹只看该文件夹；缺省全部） */
+export async function listSessionSummaries(folder?: string): Promise<SessionSummary[]> {
   const r = await wsClient.rpc<{ sessions: SessionSummary[] }>(rpcMethods.sessions_list, {
-    workspace: workspace || undefined,
+    folder: folder || undefined,
   })
   return r.sessions ?? []
 }
 
-/** 项目聚合列表（projects.list：按最近活跃倒序） */
-export async function listProjects(): Promise<
-  Array<import('./types').ProjectSummary>
+/** 文件夹聚合列表（folder.list：按最近活跃倒序） */
+export async function listFolders(): Promise<
+  Array<import('./types').FolderSummary>
 > {
-  const r = await wsClient.rpc<{ projects: Array<import('./types').ProjectSummary> }>(
-    'projects.list',
+  const r = await wsClient.rpc<{ folder: Array<import('./types').FolderSummary> }>(
+    'folder.list',
   )
-  return r.projects ?? []
+  return r.folder ?? []
 }
 
 /** 建立 Session 订阅并取快照。带上「看到第几条了」：内核补得上就接着补发 */

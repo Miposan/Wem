@@ -1,7 +1,7 @@
 /**
- * chat-kit — 对话领域纯函数与类型（助手 / 项目对话共享内核）
+ * chat-kit — 对话领域纯函数与类型（助手 / 文件夹对话共享内核）
  *
- * 助手会话与项目会话在 store 层完全解耦（各自生命周期、互不引用），
+ * 助手会话与文件夹会话在 store 层完全解耦（各自生命周期、互不引用），
  * 但渲染单元与事件语义是同一套：条目模型、事件归约（applyEvent）、
  * 历史重建（rebuildEntries）全部收在这里——零 zustand、零 API 依赖，
  * 两个 store + ChatView 共用，改一处两端同步。
@@ -41,7 +41,7 @@ export interface PendingApproval {
   suggestions: unknown[]
 }
 
-/** 单个对话上下文的完整状态（一个会话一份；助手/项目各持一份） */
+/** 单个对话上下文的完整状态（一个会话一份；助手/文件夹各持一份） */
 export interface SessionContext {
   sessionId: string | null
   entries: Entry[]

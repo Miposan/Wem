@@ -79,7 +79,7 @@ flowchart TB
 你执行 `claude --resume` 时，恢复的是一份 transcript（对话记录文件），路径大致是：
 
 ```text
-~/.claude/projects/<项目>/<sessionId>.jsonl
+~/.claude/projects/<文件夹>/<sessionId>.jsonl
 ```
 
 恢复会话就是按 session id 把这份 JSONL（每行一个 JSON 对象的记录文件）读回来。

@@ -54,8 +54,8 @@ impl App {
                 }
                 KeyCode::Tab => {
                     landing.scope = match landing.scope {
-                        crate::app::LandingScope::Project => crate::app::LandingScope::All,
-                        crate::app::LandingScope::All => crate::app::LandingScope::Project,
+                        crate::app::LandingScope::Folder => crate::app::LandingScope::All,
+                        crate::app::LandingScope::All => crate::app::LandingScope::Folder,
                     };
                     reload = true;
                 }
@@ -98,7 +98,7 @@ mod tests {
                 title: "会话一".into(),
                 updated_at: "2026-10-03".into(),
                 message_count: 2,
-                workspace: None,
+                folder: None,
             });
     }
 

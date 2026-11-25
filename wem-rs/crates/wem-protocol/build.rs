@@ -2,7 +2,7 @@
 //!
 //! daemon 的 /api/v1/health 和 server.info RPC 对外报告它，客户端连接时对比
 //! 自己的——不一致说明连上了旧版 daemon（常驻进程没重启），提示用户重启。
-//! 放 wem-protocol（所有端都依赖它），一份 build.rs 全 workspace 共享。
+//! 放 wem-protocol（所有端都依赖它），一份 build.rs 全 folder 共享。
 
 use std::process::Command;
 

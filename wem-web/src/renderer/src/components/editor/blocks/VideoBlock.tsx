@@ -34,8 +34,8 @@ function getEmbedUrl(url: string): string | null {
 
 export function VideoBlock({ block }: VideoBlockProps) {
   const docId = useEditorSession((state) => state.docId)
-  const space = useEditorSession((state) => state.space)
-  const url = mediaUrl(space, docId, block.ref)
+  const workspace = useEditorSession((state) => state.workspace)
+  const url = mediaUrl(workspace, docId, block.ref)
   const [error, setError] = useState(false)
   // url 变化时在渲染期重置错误态（官方模式，无级联渲染）
   const [loadedUrl, setLoadedUrl] = useState(url)

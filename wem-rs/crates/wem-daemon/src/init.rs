@@ -57,17 +57,17 @@ pub(crate) async fn init() -> DaemonContext {
     }
 }
 
-/// 打开知识库：照着数据目录里的清单，把打开过的空间再打开一遍。
+/// 打开知识库：照着数据目录里的清单，把打开过的工作空间再打开一遍。
 ///
 /// 旧库还在的话，每次启动都试着把里面的文档导出成包，放进数据目录下的 notes。每一篇都
 /// 导出成功才删旧表；有一篇导不出来，旧表原样留着，那是它唯一的一份。
 ///
 /// 清单还没有的那一次启动，是从上一版升上来的。数据目录下已经有 notes 的，把它打开成
-/// 一个空间，里面的文档一篇不丢。
+/// 一个工作空间，里面的文档一篇不丢。
 fn open_knowledge(db: &Db, data_root: &str) -> Arc<Knowledge> {
     let data = std::path::Path::new(data_root);
     let notes = data.join("notes");
-    let registry = data.join("spaces.json");
+    let registry = data.join("workspaces.json");
     let failed = |what: &str, error: String| -> ! {
         tracing::error!("{what}: {error}");
         std::process::exit(1);
@@ -102,8 +102,8 @@ fn open_knowledge(db: &Db, data_root: &str) -> Arc<Knowledge> {
     let knowledge = Knowledge::load(&registry);
     if first_run && notes.is_dir() {
         knowledge
-            .open(&notes)
-            .unwrap_or_else(|error| failed("打开 notes 这个空间失败", error.to_string()));
+            .init(&notes)
+            .unwrap_or_else(|error| failed("打开 notes 这个工作空间失败", error.to_string()));
     }
     knowledge
 }

@@ -2,6 +2,6 @@
 
 export type DocumentSummary = { doc_id: string, title: string,
 /**
- * 在空间的哪个文件夹里，相对空间根，用斜杠分隔。在根上的是空串。
+ * 在工作空间的哪个文件夹里，相对工作空间根，用斜杠分隔。在根上的是空串。
  */
 folder: string, };

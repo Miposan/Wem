@@ -62,7 +62,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // 右侧环境芯片：model / context%，按**显示顺序**建表
     // 每项带优先级（数值小 = 重要）：宽度不够时从最不重要的开始丢，而不是
     // 整组不画——此前 60 列上一个长分支名就能把 model 和红色 ctx 预警一起
-    // 吞掉，屏幕上只剩项目名
+    // 吞掉，屏幕上只剩文件夹名
     //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、2 = 普通 ctx%、
     //   3 = cache 命中率（省钱信号，最先让位——比上下文占用次要）
     // 上下文阈值与上下文页进度条同源（app::env::CONTEXT_*_PCT），占用率也只
@@ -83,7 +83,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
             )
         }
         // 任务视图不跑模型（后台命令没有 model/窗口），环境维持主视图口径
-        _ => (app.env.context_percent(), app.env.cache_hit_percent()),
+        _ => (app.env.context_percent(), app.env.last_cache_hit_percent()),
     };
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
     // 芯片按**语义顺序**摆放（model → ctx → cache），优先级只决定宽度不够时
@@ -104,8 +104,9 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         };
         chips.push((prio, format!("ctx {pct}%"), Style::default().fg(color)));
     }
-    // 输入缓存命中率（累计命中 / 累计输入）：命中高是省钱信号，给绿色；
-    // 还没观测到请求时 cache_hit_percent 回 None，不显示（而不是显示 0%）
+    // 输入缓存命中率，取**最近一次请求**：命中高是省钱信号，给绿色。累计平均一收敛
+    // 就不动了，压缩、改前缀造成的回退也看不出来，所以芯片用单次值（/status 给累计）。
+    // 还没观测到请求时回 None，不显示（而不是显示 0%）
     if let Some(hit) = cache_pct {
         let color = if hit >= CACHE_HIT_GOOD_PCT {
             theme::success()
@@ -198,6 +199,8 @@ mod tests {
 
         app.env.total_input_tokens = 10_000;
         app.env.total_cached_input_tokens = 7_500;
+        // 芯片取最近一次请求：光有累计值不够
+        app.env.record_request(10_000, 7_500, 10);
         let text = render_text(&app);
         assert!(text.contains("cache 75%"), "应显示缓存命中率: {text:?}");
     }
@@ -266,6 +269,7 @@ mod tests {
         app.env.context_max = 100_000;
         app.env.total_input_tokens = 10_000;
         app.env.total_cached_input_tokens = 7_500;
+        app.env.record_request(10_000, 7_500, 10);
         app.units.apply_roster(roster_with_sub("sub-model"));
         app.units
             .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
@@ -294,6 +298,8 @@ mod tests {
                 context_max: 60_000,
                 total_input_tokens: 8_000,
                 total_cached_input_tokens: 6_000,
+                last_input_tokens: 8_000,
+                last_cached_input_tokens: 6_000,
             },
         );
         let text = render_once(&app);
@@ -303,7 +309,7 @@ mod tests {
         );
         assert!(
             text.contains("cache 75%"),
-            "cache% 应是该 agent 自己的命中率（6000/8000）: {text:?}"
+            "cache% 应是该 agent 自己最近一次请求的命中率（6000/8000）: {text:?}"
         );
 
         // 回主视图：口径回到会话环境

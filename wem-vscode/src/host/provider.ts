@@ -4,7 +4,7 @@
  * - webview → 宿主：{kind:'rpc', id, method, params}（白名单前缀校验后转发 daemon）、
  *   {kind:'pickPath', id}（VSCode 文件对话框）、{kind:'openFile', path, line?}
  * - 宿主 → webview：{kind:'rpc-result'} / {kind:'notification'}（daemon 推送原样转发）/
- *   {kind:'host', state}（连接状态与 workspace）/ {kind:'ide-context'} / {kind:'prefill'}
+ *   {kind:'host', state}（连接状态与 folder）/ {kind:'ide-context'} / {kind:'prefill'}
  *
  * 宿主薄：不持有会话状态、不做方法级分发——只转发、采集（编辑器上下文）、
  * 托管（daemon 进程，见 daemon.ts）。
@@ -27,7 +27,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     /** 取当前 IDE 上下文（Codex 形状 JSON；editor/context.ts 提供） */
     private readonly getIdeContext: () => unknown,
     /** Extension Development Host 未打开 folder 时的源码仓库回退 */
-    private readonly fallbackWorkspace?: string,
+    private readonly fallbackFolder?: string,
   ) {
     // daemon 通知 → 全部转发给 webview（客户端按 focus 自行过滤——既有语义）
     this.rpc.onNotification((params, method) => {
@@ -99,13 +99,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   }
 
   private pushHostState(connected: boolean): void {
-    const workspace =
-      vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.fallbackWorkspace ?? null
+    const folder =
+      vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.fallbackFolder ?? null
     if (connected) this.offlineError = undefined
     else this.offlineError ??= 'daemon WebSocket 未打开'
     this.post({
       kind: 'host',
-      state: hostState(connected, workspace, this.offlineError),
+      state: hostState(connected, folder, this.offlineError),
     })
     if (connected && !this.rpc.connected) {
       this.rpc.connect()

@@ -14,11 +14,11 @@ include!(concat!(env!("OUT_DIR"), "/git_version.rs"));
 pub mod agent;
 pub mod commands;
 pub mod config;
+pub mod folder;
 pub mod jsonrpc;
 pub mod knowledge;
 pub mod paths;
 pub mod plugin;
-pub mod project;
 pub mod rpc;
 
 pub use agent::audio::{

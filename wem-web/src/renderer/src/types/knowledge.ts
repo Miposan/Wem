@@ -13,7 +13,7 @@ export type { DocumentSnapshot } from '@/api/generated/DocumentSnapshot'
 export type { DocumentSummary } from '@/api/generated/DocumentSummary'
 export type { Position } from '@/api/generated/Position'
 export type { SearchHit } from '@/api/generated/SearchHit'
-export type { SpaceInfo } from '@/api/generated/SpaceInfo'
+export type { WorkspaceInfo } from '@/api/generated/WorkspaceInfo'
 
 /** 块的类型名，和协议里 BlockType 的变体一致，snake_case。 */
 export type BlockType = BlockNode['type']

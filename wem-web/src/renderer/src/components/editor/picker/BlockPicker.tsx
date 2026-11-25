@@ -27,14 +27,14 @@ export interface BlockPickerProps {
   onPick: (pick: BlockPick) => void
   /** 按 Esc 时调用；关不关面板由调用方决定。 */
   onCancel?: () => void
-  /** 只在这一篇里搜；不给就搜整个空间。 */
+  /** 只在这一篇里搜；不给就搜整个工作空间。 */
   docId?: string
   placeholder?: string
   className?: string
 }
 
 export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个块…', className }: BlockPickerProps) {
-  const space = useEditorSession((s) => s.space)
+  const workspace = useEditorSession((s) => s.workspace)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [result, setResult] = useState<{ query: string; hits: SearchHit[] } | null>(null)
@@ -50,9 +50,9 @@ export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个�
   }, [trimmed])
 
   useEffect(() => {
-    if (!space) return
+    if (!workspace) return
     let cancelled = false
-    listDocuments(space)
+    listDocuments(workspace)
       .then((docs) => {
         if (!cancelled) setTitles(new Map(docs.map((d) => [d.doc_id, d.title])))
       })
@@ -60,12 +60,12 @@ export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个�
     return () => {
       cancelled = true
     }
-  }, [space])
+  }, [workspace])
 
   useEffect(() => {
-    if (!space || !debounced) return
+    if (!workspace || !debounced) return
     let cancelled = false
-    searchBlocks(space, debounced, docId, SEARCH_LIMIT)
+    searchBlocks(workspace, debounced, docId, SEARCH_LIMIT)
       .then((hits) => {
         if (cancelled) return
         setResult({ query: debounced, hits })
@@ -78,7 +78,7 @@ export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个�
     return () => {
       cancelled = true
     }
-  }, [debounced, docId, space])
+  }, [debounced, docId, workspace])
 
   // 只拿和当前输入对得上的结果，旧词的结果在搜新词时不露面
   const current = result && result.query === trimmed ? result : null
@@ -123,7 +123,7 @@ export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个�
         />
       </div>
       <div ref={listRef} className="max-h-64 overflow-y-auto">
-        {!space ? (
+        {!workspace ? (
           <p className={HINT}>没有打开的文档</p>
         ) : !trimmed ? (
           <p className={HINT}>输入关键词找块</p>

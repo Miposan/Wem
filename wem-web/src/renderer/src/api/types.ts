@@ -70,7 +70,7 @@ export interface QuestionAnswer {
 /** 权限模式 — 后端枚举当前只有 bypass 单值（全自动；deny/ask 规则与危险路径仍拦截） */
 export type PermissionMode = 'bypass'
 export type Behavior = 'allow' | 'deny' | 'ask'
-export type RuleSource = 'global' | 'project' | 'session'
+export type RuleSource = 'global' | 'folder' | 'session'
 
 export interface RuleValue {
   tool_name: string
@@ -104,20 +104,20 @@ export type ApprovalDecision =
 
 // ─── 会话（后端 wem-protocol session.rs SessionSummary） ─
 
-/** 会话摘要（sessions.list 返回；workspace = 归属项目目录，null = 全局会话） */
+/** 会话摘要（sessions.list 返回；folder = 归属文件夹，null = 全局会话） */
 export interface SessionSummary {
   id: string
-  workspace: string | null
+  folder: string | null
   title: string
   updated_at: string
   message_count: number
 }
 
-// ─── 项目聚合（后端 wem-protocol/src/project.rs ProjectSummary）───
+// ─── 文件夹聚合（后端 wem-protocol/src/folder.rs FolderSummary）───
 
-/** projects.list 返回：按 workspace 分组的会话统计（最近活跃倒序） */
-export interface ProjectSummary {
-  workspace: string
+/** folder.list 返回：按 folder 分组的会话统计（最近活跃倒序） */
+export interface FolderSummary {
+  folder: string
   session_count: number
   last_active: string
 }
@@ -215,7 +215,7 @@ export interface AgentStreamEvent {
 
 export interface SessionSnapshot {
   session_id: string
-  workspace: string | null
+  folder: string | null
   roster: SessionRoster
   queued_inputs: Array<{ id: string; text: string; timing: string }>
   tools_generation: number

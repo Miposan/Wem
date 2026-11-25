@@ -82,7 +82,7 @@ pub(crate) fn compact_line_tokens(context_budget: u32, compact_threshold: f32) -
 /// 热区：从历史尾部往回收算的 token 窗口。热区之前的内容是压缩范围，
 /// 热区边界就是范围边界——机械摘要与 LLM 摘要共用这份口径。
 ///
-/// 它不是独立参数：**压缩线之上的空间就是热区**，这样「压完剩下的正好是
+/// 它不是独立参数：**压缩线之上的工作空间就是热区**，这样「压完剩下的正好是
 /// 热区」，两个数说的是同一件事，不给第二个旋钮。夹取只为极端窗口兜底：
 /// 小窗口不能让热区细到一屏都装不下，大窗口也不必让「最近不可压」比缓存块大
 pub(crate) fn hot_window_tokens(context_budget: u32, compact_threshold: f32) -> u32 {

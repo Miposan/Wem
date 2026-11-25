@@ -39,6 +39,10 @@ pub struct SubUsage {
     pub total_input_tokens: u64,
     /// 累计命中缓存的输入 token
     pub total_cached_input_tokens: u64,
+    /// 最近一次请求的输入 token（芯片口径，与主视图一致）
+    pub last_input_tokens: u32,
+    /// 最近一次请求命中缓存的输入 token
+    pub last_cached_input_tokens: u32,
 }
 
 impl SubUsage {
@@ -47,9 +51,12 @@ impl SubUsage {
         crate::app::env::context_percent(self.context_used, self.context_max)
     }
 
-    /// 缓存命中率（与主视图同一个算式；无观测回 None 不显示）
+    /// 缓存命中率：取最近一次请求（与主视图同一个口径；无观测回 None 不显示）
     pub fn cache_hit_percent(&self) -> Option<u32> {
-        crate::app::env::cache_hit_percent(self.total_input_tokens, self.total_cached_input_tokens)
+        crate::app::env::cache_hit_percent(
+            self.last_input_tokens as u64,
+            self.last_cached_input_tokens as u64,
+        )
     }
 }
 

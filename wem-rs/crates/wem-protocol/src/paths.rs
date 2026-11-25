@@ -4,11 +4,11 @@
 //! 手动启动，每次的启动目录都可能不同。
 //!
 //! 开发 / 生产两套位置（is_dev 判定）：
-//! - 开发模式（debug 编译，或设了 WEM_ENV=dev）：全部收在项目根的
+//! - 开发模式（debug 编译，或设了 WEM_ENV=dev）：全部收在仓库根的
 //!   .wem_develop/ 下（wem.json、wem.db、日志）——删掉整个文件夹即清空
 //!   开发数据，不碰个人数据
 //! - 生产模式（release 编译的安装版，或设了 WEM_ENV=prod）：数据放 ~/.wem/
-//!   （全机一份）；配置先看当前目录有没有 wem.json（项目自己的配置优先），
+//!   （全机一份）；配置先看当前目录有没有 wem.json（文件夹自己的配置优先），
 //!   没有再用 ~/.wem/wem.json。~ 指用户主目录（Windows 是
 //!   C:\Users\<用户名>\.wem\，代码里读 USERPROFILE）
 //!
@@ -33,7 +33,7 @@ pub fn is_dev() -> bool {
     }
 }
 
-/// 数据根目录：WEM_DATA_ROOT 显式搬家 > 按模式（dev = 项目 .wem_develop/，
+/// 数据根目录：WEM_DATA_ROOT 显式搬家 > 按模式（dev = 文件夹 .wem_develop/，
 /// prod = ~/.wem/）。首次访问创建目录。
 pub fn data_root() -> PathBuf {
     if let Ok(p) = std::env::var("WEM_DATA_ROOT")
@@ -55,12 +55,12 @@ pub fn data_root() -> PathBuf {
     root
 }
 
-/// 开发模式的数据根：可执行文件所属项目（从 exe 往上找含 .git 的目录，
+/// 开发模式的数据根：可执行文件所属文件夹（从 exe 往上找含 .git 的目录，
 /// 即 git 仓库根）下的 .wem_develop/。不管从哪个目录启动（TUI 拉起 /
 /// 手动跑 / 桌面端开发模式），exe 都编译自同一个仓库，所以数据始终落在
-/// 项目的同一处；找不到 .git（exe 被拷走）就退回启动目录。
+/// 文件夹的同一处；找不到 .git（exe 被拷走）就退回启动目录。
 fn dev_data_root() -> PathBuf {
-    let project = std::env::current_exe()
+    let folder = std::env::current_exe()
         .ok()
         .and_then(|exe| {
             exe.ancestors()
@@ -70,7 +70,7 @@ fn dev_data_root() -> PathBuf {
                 .map(|d| d.to_path_buf())
         })
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let dir = project.join(".wem_develop");
+    let dir = folder.join(".wem_develop");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -111,7 +111,7 @@ pub fn ensure_layout() -> PathBuf {
 /// 找配置文件的位置：
 /// 1. 设了 WEM_CONFIG 环境变量 → 直接用它
 /// 2. 开发模式 → .wem_develop/wem.json（开发配置和数据放一起）
-/// 3. 生产模式：当前目录有 wem.json 就用它（项目自己的配置优先），
+/// 3. 生产模式：当前目录有 wem.json 就用它（文件夹自己的配置优先），
 ///    没有再用 ~/.wem/wem.json（个人默认配置）
 pub fn config_path() -> PathBuf {
     if let Ok(p) = std::env::var("WEM_CONFIG")
@@ -161,7 +161,7 @@ mod tests {
         unsafe { std::env::remove_var("WEM_ENV") };
         unsafe { std::env::remove_var("WEM_CONFIG") };
 
-        // dev（debug 编译默认）：项目根（.git 所在处）的 .wem_develop
+        // dev（debug 编译默认）：仓库根（.git 所在处）的 .wem_develop
         let dev_root = data_root();
         assert!(
             dev_root.ends_with(".wem_develop"),

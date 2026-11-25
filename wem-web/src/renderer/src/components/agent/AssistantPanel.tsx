@@ -43,7 +43,7 @@ export function AssistantPanel() {
       commands={ASSISTANT_COMMANDS}
       placeholder="和助手聊聊…（/ 命令 · @ 引用）"
       emptyTitle="和助手聊点什么"
-      emptyHint="跨项目的事都可以找它：整理知识库、写东西、问问题、协作编辑任意文件"
+      emptyHint="跨文件夹的事都可以找它：整理知识库、写东西、问问题、协作编辑任意文件"
       header={
         <div className="flex-1 flex items-center gap-1.5 text-sm px-2 py-1 min-w-0">
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />

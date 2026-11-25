@@ -214,12 +214,12 @@ impl SessionManager {
     /// 默认成员：user + 一个主 agent（带能力配置，随消息历史持久化）
     pub fn create_session(&self, config: AgentConfig) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().to_string();
-        // 全局助手：归属 NULL（不进项目列表），锚点强制 ~/.wem/workspace
+        // 全局助手：归属 NULL（不进文件夹列表），锚点强制 ~/.wem/workspace
         //（首次创建即落盘；请求方传的 working_dir 对助手无意义，忽略）
         let mut config = config;
         // allowed_tools 保留为筛选策略；每个 Step 再与工具箱解析成 AgentToolSet。
         if config.is_global {
-            let ws = wem_protocol::project::assistant_workspace();
+            let ws = wem_protocol::folder::assistant_working_dir();
             std::fs::create_dir_all(&ws).map_err(|e| format!("创建全局助手工作目录失败：{e}"))?;
             config.working_dir = ws;
         }
@@ -240,7 +240,7 @@ impl SessionManager {
         config: AgentConfig,
         viewed: Vec<wem_protocol::agent::message::Message>,
     ) {
-        let workspace = Session::derive_workspace(&config);
+        let folder = Session::derive_folder(&config);
         let session_cancel = tokio_util::sync::CancellationToken::new();
         let main_agent_id = main_agent_key(&id);
         // 每个 Session 自己拥有事件和元数据通道；daemon 只能显式订阅。
@@ -267,7 +267,7 @@ impl SessionManager {
         )));
         let session = Arc::new(Session::new(super::session::SessionInit {
             id: id.clone(),
-            workspace,
+            folder,
             session_cancel,
             main_runtime,
             event_tx,
@@ -621,22 +621,22 @@ impl SessionManager {
 
     // ─── 信息查询（DB 索引行）────────────────────────────────
 
-    /// 会话摘要列表（DB 索引行；workspace 过滤：None=全部）
-    pub fn list_session_summaries(&self, workspace: Option<&str>) -> Vec<SessionSummary> {
+    /// 会话摘要列表（DB 索引行；folder 过滤：None=全部）
+    pub fn list_session_summaries(&self, folder: Option<&str>) -> Vec<SessionSummary> {
         let Some(db) = self.deps.db.as_ref() else {
             return Vec::new();
         };
         let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::list_session_summaries(&conn, workspace).unwrap_or_default()
+        crate::repo::session_repo::list_session_summaries(&conn, folder).unwrap_or_default()
     }
 
-    /// 项目聚合列表（projects.list）
-    pub fn list_projects(&self) -> Vec<wem_protocol::project::ProjectSummary> {
+    /// 文件夹聚合列表（folders.list）
+    pub fn list_folders(&self) -> Vec<wem_protocol::folder::FolderSummary> {
         let Some(db) = self.deps.db.as_ref() else {
             return Vec::new();
         };
         let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::list_projects(&conn).unwrap_or_default()
+        crate::repo::session_repo::list_folders(&conn).unwrap_or_default()
     }
 
     // ─── 全局操作 ────────────────────────────────────────────
@@ -1113,16 +1113,16 @@ impl Default for SessionManager {
 mod tests {
     use super::*;
 
-    /// 全局助手创建分流：workspace 归 NULL、锚点强制 ~/.wem/workspace（目录落盘）；
-    /// 项目会话维持 workspace 派生不变
+    /// 全局助手创建分流：folder 归 NULL、锚点强制 ~/.wem/workspace（目录落盘）；
+    /// 文件夹会话维持 folder 派生不变
     #[tokio::test]
-    async fn global_session_branches_workspace_and_anchor() {
+    async fn global_session_branches_folder_and_anchor() {
         let mgr = SessionManager::new();
 
         // 助手：请求方 even 带了 working_dir 也被忽略（锚点由 daemon 统一决定）
         let req = wem_protocol::agent::session::CreateSessionRequest {
             global: Some(true),
-            working_dir: Some("C:/somewhere/else".into()),
+            folder: Some("C:/somewhere/else".into()),
             ..Default::default()
         };
         let id = mgr.create_session(req.into()).expect("create session");
@@ -1132,19 +1132,19 @@ mod tests {
         assert!(rt.config.is_global);
         assert_eq!(
             rt.config.working_dir,
-            wem_protocol::project::assistant_workspace()
+            wem_protocol::folder::assistant_working_dir()
         );
         drop(rt);
         // 锚点目录确实落盘
-        assert!(wem_protocol::project::assistant_workspace().is_dir());
+        assert!(wem_protocol::folder::assistant_working_dir().is_dir());
 
-        // 对照：项目会话 working_dir 正常保留
+        // 对照：文件夹会话 working_dir 正常保留
         let proj = mgr
             .create_session(AgentConfig {
                 working_dir: std::path::PathBuf::from("."),
                 ..Default::default()
             })
-            .expect("create project session");
+            .expect("create folder session");
         let proj_rt = mgr.get_session(&proj).unwrap().runtime();
         let pr = proj_rt.lock().await;
         assert!(!pr.config.working_dir.as_os_str().is_empty());

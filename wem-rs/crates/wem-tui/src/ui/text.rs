@@ -272,7 +272,7 @@ mod tests {
         // 装得下原样返回
         assert_eq!(truncate_path("a/b.rs", 20), "a/b.rs");
         // 路径：保头保尾，中间省略——末段文件名要看得见
-        let out = truncate_path("C:\\Users\\Mipo\\projects\\wem\\chat.rs", 20);
+        let out = truncate_path("C:\\Users\\Mipo\\folders\\wem\\chat.rs", 20);
         assert!(out.contains('…'));
         assert!(out.ends_with("chat.rs"), "{out}");
         assert!(unicode_width::UnicodeWidthStr::width(out.as_str()) <= 20);

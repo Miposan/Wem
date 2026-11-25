@@ -1,8 +1,8 @@
 /**
- * 知识库的接口：空间、文档和块都从这里读写。
+ * 知识库的接口：工作空间、文档和块都从这里读写。
  *
- * 空间是一个文件夹，由 daemon 打开，交回一个句柄。下面每个方法都把句柄当第一个参数
- * 显式带着，这里不藏一个「当前空间」；句柄只在这一回 daemon 进程里有效。
+ * 工作空间是一个文件夹，由 daemon 打开，交回一个句柄。下面每个方法都把句柄当第一个参数
+ * 显式带着，这里不藏一个「当前工作空间」；句柄只在这一回 daemon 进程里有效。
  *
  * 打开一篇文档拿到整棵树和版本号。每一次改动都可以带上版本号，交回改完的树和新的
  * 版本号。文档在调用方读过之后被别人改过，带上旧版本号的改动会被拒绝，见 isStale。
@@ -18,66 +18,73 @@ import type {
   DocumentSummary,
   Position,
   SearchHit,
-  SpaceInfo,
+  WorkspaceInfo,
 } from '@/types/knowledge'
 
-// ─── 空间 ────────────────────────────────────────────────────────
+// ─── 工作空间 ────────────────────────────────────────────────────────
 
-/** 打开一个文件夹成为空间。文件夹必须已经在；已经打开着的交回原来的句柄。 */
-export function openSpace(path: string): Promise<SpaceInfo> {
+/** 打开一个文件夹成为工作空间。文件夹必须已经在；已经打开着的交回原来的句柄。 */
+export function openWorkspace(path: string): Promise<WorkspaceInfo> {
   return wsClient
-    .rpc<{ space: SpaceInfo }>(rpcMethods.spaces_open, { path })
-    .then((result) => result.space)
+    .rpc<{ workspace: WorkspaceInfo }>(rpcMethods.workspaces_open, { path })
+    .then((result) => result.workspace)
 }
 
-/** 打开着的全部空间，按路径排。 */
-export function listSpaces(): Promise<SpaceInfo[]> {
+/** 在一个文件夹里初始化工作空间，然后打开它。已经初始化过的直接打开，文件夹里别的东西不动。 */
+export function initWorkspace(path: string): Promise<WorkspaceInfo> {
   return wsClient
-    .rpc<{ spaces: SpaceInfo[] }>(rpcMethods.spaces_list)
-    .then((result) => result.spaces)
+    .rpc<{ workspace: WorkspaceInfo }>(rpcMethods.workspaces_init, { path })
+    .then((result) => result.workspace)
 }
 
-/** 不再打开一个空间。文件夹一个字节不动。 */
-export function closeSpace(space: string): Promise<void> {
+/** 打开着的全部工作空间，按路径排。 */
+export function listWorkspaces(): Promise<WorkspaceInfo[]> {
   return wsClient
-    .rpc(rpcMethods.spaces_close, { space })
+    .rpc<{ workspaces: WorkspaceInfo[] }>(rpcMethods.workspaces_list)
+    .then((result) => result.workspaces)
+}
+
+/** 不再打开一个工作空间。文件夹一个字节不动。 */
+export function closeWorkspace(workspace: string): Promise<void> {
+  return wsClient
+    .rpc(rpcMethods.workspaces_close, { workspace })
     .then(() => undefined)
 }
 
 // ─── 文档 ────────────────────────────────────────────────────────
 
-/** 空间里的全部文档，按所在的路径排。 */
-export function listDocuments(space: string): Promise<DocumentSummary[]> {
+/** 工作空间里的全部文档，按所在的路径排。 */
+export function listDocuments(workspace: string): Promise<DocumentSummary[]> {
   return wsClient
-    .rpc<{ documents: DocumentSummary[] }>(rpcMethods.documents_list, { space })
+    .rpc<{ documents: DocumentSummary[] }>(rpcMethods.documents_list, { workspace })
     .then((result) => result.documents)
 }
 
 /** 打开一篇文档。 */
-export function openDocument(space: string, docId: string): Promise<DocumentSnapshot> {
-  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_get, { space, doc_id: docId })
+export function openDocument(workspace: string, docId: string): Promise<DocumentSnapshot> {
+  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_get, { workspace, doc_id: docId })
 }
 
 /**
- * 新建一篇空文档。folder 是相对空间根的文件夹，空串就是根；文件夹不在会一并建出来。
+ * 新建一篇空文档。folder 是相对工作空间根的文件夹，空串就是根；文件夹不在会一并建出来。
  */
 export function createDocument(
-  space: string,
+  workspace: string,
   title: string,
   folder = '',
 ): Promise<DocumentSnapshot> {
-  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_create, { space, title, folder })
+  return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_create, { workspace, title, folder })
 }
 
 /** 改标题。文件名跟着标题走。 */
 export function renameDocument(
-  space: string,
+  workspace: string,
   docId: string,
   title: string,
   version?: string | null,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_rename, {
-    space,
+    workspace,
     doc_id: docId,
     title,
     version,
@@ -86,13 +93,13 @@ export function renameDocument(
 
 /** 换一个文件夹。 */
 export function moveDocument(
-  space: string,
+  workspace: string,
   docId: string,
   folder: string,
   version?: string | null,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.documents_move, {
-    space,
+    workspace,
     doc_id: docId,
     folder,
     version,
@@ -101,12 +108,12 @@ export function moveDocument(
 
 /** 删掉一篇文档。删除是永久的。 */
 export function deleteDocument(
-  space: string,
+  workspace: string,
   docId: string,
   version?: string | null,
 ): Promise<void> {
   return wsClient
-    .rpc(rpcMethods.documents_delete, { space, doc_id: docId, version })
+    .rpc(rpcMethods.documents_delete, { workspace, doc_id: docId, version })
     .then(() => undefined)
 }
 
@@ -114,14 +121,14 @@ export function deleteDocument(
 
 /** 插入一个块，连同它的子块。block 的 id 由调用方生成。 */
 export function insertBlock(
-  space: string,
+  workspace: string,
   docId: string,
   at: Position,
   block: BlockNode,
   version?: string | null,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.blocks_insert, {
-    space,
+    workspace,
     doc_id: docId,
     at,
     block,
@@ -134,14 +141,14 @@ export function insertBlock(
  * set_props 设属性，remove_props 删属性，先后按这个顺序。
  */
 export function updateBlock(
-  space: string,
+  workspace: string,
   docId: string,
   blockId: string,
   change: BlockChange,
   version?: string | null,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.blocks_update, {
-    space,
+    workspace,
     doc_id: docId,
     block_id: blockId,
     change,
@@ -151,14 +158,14 @@ export function updateBlock(
 
 /** 把一个块连同子块挪到别的位置。 */
 export function moveBlock(
-  space: string,
+  workspace: string,
   docId: string,
   blockId: string,
   to: Position,
   version?: string | null,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.blocks_move, {
-    space,
+    workspace,
     doc_id: docId,
     block_id: blockId,
     to,
@@ -168,13 +175,13 @@ export function moveBlock(
 
 /** 删掉一个块，连同它的子块。 */
 export function deleteBlock(
-  space: string,
+  workspace: string,
   docId: string,
   blockId: string,
   version?: string | null,
 ): Promise<DocumentSnapshot> {
   return wsClient.rpc<DocumentSnapshot>(rpcMethods.blocks_delete, {
-    space,
+    workspace,
     doc_id: docId,
     block_id: blockId,
     version,
@@ -186,36 +193,36 @@ export function deleteBlock(
  * 命中带回正文，界面直接拿它显示。
  */
 export function searchBlocks(
-  space: string,
+  workspace: string,
   query: string,
   docId?: string,
   limit?: number,
 ): Promise<SearchHit[]> {
   return wsClient
-    .rpc<{ hits: SearchHit[] }>(rpcMethods.blocks_search, { space, query, doc_id: docId, limit })
+    .rpc<{ hits: SearchHit[] }>(rpcMethods.blocks_search, { workspace, query, doc_id: docId, limit })
     .then((result) => result.hits)
 }
 
 // ─── 通知 ────────────────────────────────────────────────────────
 
-/** document.changed 和 document.deleted 带的参数：哪个空间里的哪一篇。 */
+/** document.changed 和 document.deleted 带的参数：哪个工作空间里的哪一篇。 */
 export interface DocumentEvent {
-  space: string
+  workspace: string
   doc_id: string
 }
 
 export function isDocumentEvent(params: unknown): params is DocumentEvent {
   if (typeof params !== 'object' || params === null) return false
-  const { space, doc_id } = params as Record<string, unknown>
-  return typeof space === 'string' && typeof doc_id === 'string'
+  const { workspace, doc_id } = params as Record<string, unknown>
+  return typeof workspace === 'string' && typeof doc_id === 'string'
 }
 
 /** 一篇文档变了：新建、改标题、换了文件夹、改了内容。参数见 DocumentEvent。 */
 export const DOCUMENT_CHANGED = rpcNotifications.document_changed
 /** 一篇文档被删了。参数见 DocumentEvent。 */
 export const DOCUMENT_DELETED = rpcNotifications.document_deleted
-/** 打开或关闭了一个空间。不带参数，收到的界面重新列一遍。 */
-export const SPACES_CHANGED = rpcNotifications.spaces_changed
+/** 打开或关闭了一个工作空间。不带参数，收到的界面重新列一遍。 */
+export const WORKSPACES_CHANGED = rpcNotifications.workspaces_changed
 
 // ─── 引用 ────────────────────────────────────────────────────────
 
@@ -224,11 +231,11 @@ export const SPACES_CHANGED = rpcNotifications.spaces_changed
  * 和指向它任意一个块的引用，两个只能给一个。每一条带着引用方的正文和它所在文档的标题。
  */
 export function blockRefs(
-  space: string,
+  workspace: string,
   target: { block_id: string } | { doc_id: string },
 ): Promise<Backlink[]> {
   return wsClient
-    .rpc<{ refs: Backlink[] }>(rpcMethods.blocks_refs, { space, ...target })
+    .rpc<{ refs: Backlink[] }>(rpcMethods.blocks_refs, { workspace, ...target })
     .then((result) => result.refs)
 }
 
@@ -236,15 +243,15 @@ export function blockRefs(
  * 按 ID 找块：它所在的文档，和块本身。给悬浮预览和失效引用检查用。
  * 找不到的块交回 block 为 null。
  */
-export function lookupBlocks(space: string, blockIds: string[]): Promise<BlockLookup[]> {
+export function lookupBlocks(workspace: string, blockIds: string[]): Promise<BlockLookup[]> {
   return wsClient
-    .rpc<{ blocks: BlockLookup[] }>(rpcMethods.blocks_lookup, { space, block_ids: blockIds })
+    .rpc<{ blocks: BlockLookup[] }>(rpcMethods.blocks_lookup, { workspace, block_ids: blockIds })
     .then((result) => result.blocks)
 }
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
-// 后端 jsonrpc.rs 里定的错误码。句柄不对也是 -32001：那个空间没有打开
+// 后端 jsonrpc.rs 里定的错误码。句柄不对也是 -32001：那个工作空间没有打开
 const NOT_FOUND = -32001
 const STALE = -32002
 
@@ -253,7 +260,7 @@ export function isStale(error: unknown): boolean {
   return error instanceof RpcError && error.code === STALE
 }
 
-/** 要改的文档或块已经不在了，或者它所在的空间已经关掉了。 */
+/** 要改的文档或块已经不在了，或者它所在的工作空间已经关掉了。 */
 export function isNotFound(error: unknown): boolean {
   return error instanceof RpcError && error.code === NOT_FOUND
 }

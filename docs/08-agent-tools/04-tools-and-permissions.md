@@ -53,7 +53,7 @@ PermissionEngine::check
 | 来源 | 存储位置 | 生命周期 |
 |---|---|---|
 | Session | `PermissionEngine` 内存 | 当前会话 |
-| Project | `<working_dir>/.wem/permissions.json` | 项目 |
+| Project | `<working_dir>/.wem/permissions.json` | 文件夹 |
 | Global | `~/.wem/permissions.json` | 用户 |
 
 配置文件的形状是：
@@ -76,7 +76,7 @@ PermissionEngine::check
 两个使用细节：
 
 - **加载时机**：配置在会话创建时读入引擎，改完文件后需要新会话（或重启）才生效；
-- **合并方向**：`bypass` 是「任一层开了就开」。项目文件由仓库内容控制，克隆来的第三方仓库也能替用户打开免打扰，因此生效时引擎会打一条 `tracing::warn` 留痕。
+- **合并方向**：`bypass` 是「任一层开了就开」。文件夹文件由仓库内容控制，克隆来的第三方仓库也能替用户打开免打扰，因此生效时引擎会打一条 `tracing::warn` 留痕。
 
 配置文件不存在表示这一层没有规则；文件存在但读不出来或 JSON 解析失败时，`PermissionEngine` 保留错误并 fail-closed，拒绝所有工具调用。错误同时留在引擎的 `config_errors` 中，供启动日志和权限界面展示，不会静默降级成空规则。
 
@@ -95,7 +95,7 @@ shell_exec(git push:*)
 
 同一组规则按 `Session > Project > Global` 的优先级匹配。
 
-文件工具交给权限引擎的是按 `working_dir` 解析后的绝对路径。规则匹配时，相对规则会先解析到同一个 `working_dir` 下，再做词法规范化；绝对规则和工具交出的绝对路径落在同一路径空间。因此项目规则 `src/**` 能匹配 `/work/src/a.rs`，不依赖调用方碰巧传相对路径还是绝对路径。
+文件工具交给权限引擎的是按 `working_dir` 解析后的绝对路径。规则匹配时，相对规则会先解析到同一个 `working_dir` 下，再做词法规范化；绝对规则和工具交出的绝对路径落在同一路径工作空间。因此文件夹规则 `src/**` 能匹配 `/work/src/a.rs`，不依赖调用方碰巧传相对路径还是绝对路径。
 
 ## 三、一次权限判定
 

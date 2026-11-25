@@ -223,10 +223,10 @@ async fn connect_stream(path: &str) -> Option<IoStream> {
 /// 并行探测所有候选路径，整批限时 300ms——本地 IPC 的正常响应是毫秒级，
 /// 300ms 无响应即可视为没有 IDE。调用方在 TUI 后台命令的会话 lane 中执行，
 /// 即使探测变慢也不会阻塞 UI 主循环。用 JoinSet 零新依赖。
-pub async fn fetch_ide_context(workspace_root: &str) -> Option<IdeContext> {
+pub async fn fetch_ide_context(folder_root: &str) -> Option<IdeContext> {
     let mut set = tokio::task::JoinSet::new();
     for path in candidate_paths() {
-        let wr = workspace_root.to_string();
+        let wr = folder_root.to_string();
         set.spawn(async move {
             timeout(Duration::from_millis(300), fetch_inner(&path, &wr))
                 .await
@@ -243,7 +243,7 @@ pub async fn fetch_ide_context(workspace_root: &str) -> Option<IdeContext> {
     None
 }
 
-async fn fetch_inner(path: &str, workspace_root: &str) -> Option<IdeContext> {
+async fn fetch_inner(path: &str, folder_root: &str) -> Option<IdeContext> {
     let mut stream = connect_stream(path).await?;
 
     // 请求帧：u32 LE 长度 + JSON
@@ -253,7 +253,7 @@ async fn fetch_inner(path: &str, workspace_root: &str) -> Option<IdeContext> {
         "sourceClientId": "wem-tui",
         "version": 0,
         "method": "ide-context",
-        "params": { "workspaceRoot": workspace_root },
+        "params": { "folderRoot": folder_root },
     });
     let payload = serde_json::to_vec(&request).ok()?;
     stream
@@ -376,7 +376,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_without_server_returns_none() {
         // 无扩展运行：连接失败应快速返回 None（不 panic、不阻塞）
-        let ctx = fetch_ide_context("/tmp/nonexistent-workspace").await;
+        let ctx = fetch_ide_context("/tmp/nonexistent-folder").await;
         assert!(ctx.is_none(), "无 server 时返回 None");
     }
 

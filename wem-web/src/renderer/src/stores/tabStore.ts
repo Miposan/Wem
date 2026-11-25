@@ -19,8 +19,8 @@ export interface TabInfo {
   icon?: string
   type: TabType
   filePath?: string
-  /** 文档标签页所在的空间；别的类型的标签页没有。 */
-  space?: string
+  /** 文档标签页所在的工作空间；别的类型的标签页没有。 */
+  workspace?: string
 }
 
 export interface TabGroup {
@@ -44,12 +44,12 @@ interface TabStore {
   updateTab: (tabId: string, updates: Partial<TabInfo>) => void
   closeAllTabs: () => void
   closeOtherTabs: (tabId: string) => void
-  /** 关掉一个空间里的全部文档标签页。空间关掉之后留着也打不开。 */
-  closeTabsOfSpace: (space: string) => void
+  /** 关掉一个工作空间里的全部文档标签页。工作空间关掉之后留着也打不开。 */
+  closeTabsOfWorkspace: (workspace: string) => void
 }
 
 export const AGENT_TAB: TabInfo = { id: 'agent', title: '对话', type: 'agent' }
-/** 全局助手 tab（跨项目陪伴对话；与项目对话 tab 并存，可分栏同屏） */
+/** 全局助手 tab（跨文件夹陪伴对话；与文件夹对话 tab 并存，可分栏同屏） */
 export const ASSISTANT_TAB: TabInfo = { id: 'assistant', title: '助手', type: 'assistant' }
 
 let groupSeq = 1
@@ -226,6 +226,6 @@ export const useTabStore = create<TabStore>()((set) => ({
       ),
     })),
 
-  closeTabsOfSpace: (space) =>
-    set((state) => ({ groups: withoutTabs(state.groups, (t) => t.space === space) })),
+  closeTabsOfWorkspace: (workspace) =>
+    set((state) => ({ groups: withoutTabs(state.groups, (t) => t.workspace === workspace) })),
 }))

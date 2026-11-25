@@ -62,7 +62,7 @@ pub struct Session {
 }
 ```
 
-它记着自己的身份和所属项目，全局助手的项目为空。成员表里主 Agent 固定存在，子 Agent 按需创建。关闭门与取消令牌只服务生命周期。
+它记着自己的身份和所属文件夹，全局助手的文件夹为空。成员表里主 Agent 固定存在，子 Agent 按需创建。关闭门与取消令牌只服务生命周期。
 
 ### 1.1 成员表（AgentEntry）
 
@@ -378,13 +378,13 @@ flowchart LR
 
 | 内容                                                             | 作用域               | 保存与生效方式                                                         |
 | ---------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------- |
-| `workspace`                                                    | Session              | 随 `sessions` 索引保存，决定会话归属哪个项目                         |
+| `workspace`                                                    | Session              | 随 `sessions` 索引保存，决定会话归属哪个文件夹                         |
 | `working_dir`                                                  | AgentConfig          | 随 Agent 配置保存，决定实际执行目录                                    |
 | 模型、温度、思考档位、工具范围、上下文策略、fallback、token 预算 | 单个 Agent           | 写入 `agents`；下一 Turn 读取当前配置                                |
-| 权限规则                                                         | AgentRuntime         | 全局与项目规则在 Runtime 建立时加载，会话级规则随 Runtime 生命周期生效 |
+| 权限规则                                                         | AgentRuntime         | 全局与文件夹规则在 Runtime 建立时加载，会话级规则随 Runtime 生命周期生效 |
 | 当前文件、光标、选区等 IDE 信息                                  | 当前 Step            | 从 `UserContext` 采集，进入环境上下文                                |
 | git 状态和系统环境                                               | 当前 Step            | 每步重新采集，变化作为运行时消息注入                                   |
-| 项目说明书                                                       | 工作区               | 从用户级、项目根和子目录的 `AGENTS.md` 等文件加载                    |
+| 文件夹说明书                                                       | 工作区               | 从用户级、仓库根和子目录的 `AGENTS.md` 等文件加载                    |
 | 用户附件                                                         | Session              | 复制到 `sessions/<session_id>/uploads/`，消息中引用副本              |
 | 编辑快照和大工具结果                                             | Session              | 保存在 Session 数据目录，供 rewind 和后续读取                          |
 | 后台任务输出                                                     | Session 与发起 Agent | 登记中包含 `origin_agent`，输出按任务 id 读取                        |

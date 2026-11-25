@@ -1,4 +1,4 @@
-//! 知识库变更广播：空间里发生的事 → 发给全部连接的 notification。
+//! 知识库变更广播：工作空间里发生的事 → 发给全部连接的 notification。
 //!
 //! 变更只有一个来源，就是知识库（crate::knowledge）：接口处理完一次改动会发一条，
 //! 监听扫出磁盘上的变化也会发一条。这里只做转发，不自己判断什么变了。
@@ -23,24 +23,24 @@ pub(crate) fn spawn_knowledge_broadcaster(
         loop {
             match rx.recv().await {
                 Ok(event) => match event {
-                    KnowledgeEvent::Changed { space, doc_id } => {
+                    KnowledgeEvent::Changed { workspace, doc_id } => {
                         broadcast(
                             &connections,
                             notifications::DOCUMENT_CHANGED,
-                            json!({ "space": space, "doc_id": doc_id }),
+                            json!({ "workspace": workspace, "doc_id": doc_id }),
                         )
                         .await;
                     }
-                    KnowledgeEvent::Deleted { space, doc_id } => {
+                    KnowledgeEvent::Deleted { workspace, doc_id } => {
                         broadcast(
                             &connections,
                             notifications::DOCUMENT_DELETED,
-                            json!({ "space": space, "doc_id": doc_id }),
+                            json!({ "workspace": workspace, "doc_id": doc_id }),
                         )
                         .await;
                     }
-                    KnowledgeEvent::SpacesChanged => {
-                        broadcast(&connections, notifications::SPACES_CHANGED, json!({})).await;
+                    KnowledgeEvent::WorkspacesChanged => {
+                        broadcast(&connections, notifications::WORKSPACES_CHANGED, json!({})).await;
                     }
                 },
                 // 落后是丢帧，不是关闭。丢掉的那几条只是说「这篇变了」，界面重新拉一次就对；

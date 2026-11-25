@@ -13,7 +13,7 @@ import { TabBar } from '@/components/layout/TabBar'
 import EditorPage from '@/pages/EditorPage'
 import { FileViewer } from '@/components/file-viewer/FileViewer'
 import { AssistantPanel } from '@/components/agent/AssistantPanel'
-import { ProjectChatPanel } from '@/components/agent/ProjectChatPanel'
+import { FolderChatPanel } from '@/components/agent/FolderChatPanel'
 import { PluginPage } from '@/plugins/PluginPage'
 
 const EDGE_RATIO = 0.08
@@ -22,11 +22,11 @@ const CLICK_SUPPRESS_MS = 300
 function TabContent({ tab }: { tab: TabInfo }) {
   switch (tab.type) {
     case 'document':
-      return tab.space ? <EditorPage documentId={tab.id} space={tab.space} /> : null
+      return tab.workspace ? <EditorPage documentId={tab.id} workspace={tab.workspace} /> : null
     case 'file':
       return tab.filePath ? <FileViewer filePath={tab.filePath} /> : null
     case 'agent':
-      return <ProjectChatPanel />
+      return <FolderChatPanel />
     case 'assistant':
       return <AssistantPanel />
     case 'plugin':

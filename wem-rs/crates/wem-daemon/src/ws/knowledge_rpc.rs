@@ -1,16 +1,16 @@
-//! spaces.* / documents.* / blocks.* / assets.* 的处理：解参数，找到空间，调空间或索引，
+//! workspaces.* / documents.* / blocks.* / assets.* 的处理：解参数，找到工作空间，调工作空间或索引，
 //! 交结果。
 //!
-//! 这里没有业务规则。树合不合法、位置找不找得到、版本新不新，都是空间和块操作的事，
-//! 它们报的错由 AppError 翻译成错误码。句柄对不上是空间没有打开，也翻译成「找不到」。
+//! 这里没有业务规则。树合不合法、位置找不找得到、版本新不新，都是工作空间和块操作的事，
+//! 它们报的错由 AppError 翻译成错误码。句柄对不上是工作空间没有打开，也翻译成「找不到」。
 //!
-//! 空间是一个文件夹加它的 .wem。先打开一个文件夹成为空间，拿到它的句柄，下面的方法
+//! 工作空间是一个文件夹加它的 .wem。先打开一个文件夹成为工作空间，拿到它的句柄，下面的方法
 //! 都带着这个句柄。
 //!
 //! 一篇文档是一棵块树。打开它拿整棵树。每个改动做完，把新的树和新的版本号一起交回来，
 //! 调用方不用自己算改动落在了哪里。
 //!
-//! 查反链、搜正文只碰索引，取块只碰索引和包，都不占空间的锁：一个正在改文档的人
+//! 查反链、搜正文只碰索引，取块只碰索引和包，都不占工作空间的锁：一个正在改文档的人
 //! 不该挡住别人看反链和预览。
 //!
 //! 改动的请求都可以带 version，是调用方读到的版本。带了，而文档此后被别人改过，
@@ -26,40 +26,40 @@ use wem_knowledge::ops::{self, OpError};
 use wem_protocol::knowledge::{
     AssetsPutParams, BlockChange, BlockNode, BlocksLookupParams, BlocksLookupResult,
     BlocksRefsParams, BlocksRefsResult, DocTree, DocumentSummary, Position, SearchHit,
-    SpacesCloseParams, SpacesListResult, SpacesOpenParams, SpacesOpenResult,
+    WorkspacesCloseParams, WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
 };
 use wem_protocol::rpc::methods as m;
 
 use super::handler::{decode, decode_base64, to_value};
 use crate::error::AppError;
-use crate::knowledge::{Knowledge, KnowledgeEvent, OpenSpace};
+use crate::knowledge::{Knowledge, KnowledgeEvent, OpenWorkspace};
 
 // ─── 参数 ────────────────────────────────────────────────────────
 
-/// 只带空间的句柄的方法。
+/// 只带工作空间的句柄的方法。
 #[derive(Deserialize)]
-struct SpaceParams {
-    space: String,
+struct WorkspaceParams {
+    workspace: String,
 }
 
 #[derive(Deserialize)]
 struct DocParams {
-    space: String,
+    workspace: String,
     doc_id: String,
 }
 
 #[derive(Deserialize)]
 struct CreateDocumentParams {
-    space: String,
+    workspace: String,
     title: String,
-    /// 放进哪个文件夹，相对空间根。不给就是根。
+    /// 放进哪个文件夹，相对工作空间根。不给就是根。
     #[serde(default)]
     folder: String,
 }
 
 #[derive(Deserialize)]
 struct RenameDocumentParams {
-    space: String,
+    workspace: String,
     doc_id: String,
     title: String,
     #[serde(default)]
@@ -68,7 +68,7 @@ struct RenameDocumentParams {
 
 #[derive(Deserialize)]
 struct MoveDocumentParams {
-    space: String,
+    workspace: String,
     doc_id: String,
     folder: String,
     #[serde(default)]
@@ -77,7 +77,7 @@ struct MoveDocumentParams {
 
 #[derive(Deserialize)]
 struct DeleteDocumentParams {
-    space: String,
+    workspace: String,
     doc_id: String,
     #[serde(default)]
     version: Option<String>,
@@ -85,7 +85,7 @@ struct DeleteDocumentParams {
 
 #[derive(Deserialize)]
 struct InsertBlockParams {
-    space: String,
+    workspace: String,
     doc_id: String,
     #[serde(default)]
     version: Option<String>,
@@ -97,7 +97,7 @@ struct InsertBlockParams {
 
 #[derive(Deserialize)]
 struct UpdateBlockParams {
-    space: String,
+    workspace: String,
     doc_id: String,
     block_id: String,
     #[serde(default)]
@@ -108,7 +108,7 @@ struct UpdateBlockParams {
 
 #[derive(Deserialize)]
 struct MoveBlockParams {
-    space: String,
+    workspace: String,
     doc_id: String,
     block_id: String,
     #[serde(default)]
@@ -118,7 +118,7 @@ struct MoveBlockParams {
 
 #[derive(Deserialize)]
 struct DeleteBlockParams {
-    space: String,
+    workspace: String,
     doc_id: String,
     block_id: String,
     #[serde(default)]
@@ -130,37 +130,42 @@ const DEFAULT_SEARCH_LIMIT: usize = 50;
 
 #[derive(Deserialize)]
 struct SearchParams {
-    space: String,
+    workspace: String,
     query: String,
-    /// 只搜这一篇。不给就搜整个空间。
+    /// 只搜这一篇。不给就搜整个工作空间。
     doc_id: Option<String>,
     /// 最多回几条。默认 DEFAULT_SEARCH_LIMIT。
     limit: Option<usize>,
 }
 
-// ─── spaces ──────────────────────────────────────────────────────
+// ─── workspaces ──────────────────────────────────────────────────────
 
-/// spaces.<method> 的处理。
-pub(super) fn handle_space(
+/// workspaces.<method> 的处理。
+pub(super) fn handle_workspace(
     method: &str,
     params: &Value,
     knowledge: &Knowledge,
 ) -> Result<Value, AppError> {
     match method {
-        m::SPACES_OPEN => {
-            let p: SpacesOpenParams = decode(params)?;
-            let space = knowledge.open(Path::new(&p.path))?;
-            to_value(SpacesOpenResult { space })
+        m::WORKSPACES_OPEN => {
+            let p: WorkspacesOpenParams = decode(params)?;
+            let workspace = knowledge.open(Path::new(&p.path))?;
+            to_value(WorkspacesOpenResult { workspace })
         }
-        m::SPACES_LIST => to_value(SpacesListResult {
-            spaces: knowledge.list(),
+        m::WORKSPACES_INIT => {
+            let p: WorkspacesOpenParams = decode(params)?;
+            let workspace = knowledge.init(Path::new(&p.path))?;
+            to_value(WorkspacesOpenResult { workspace })
+        }
+        m::WORKSPACES_LIST => to_value(WorkspacesListResult {
+            workspaces: knowledge.list(),
         }),
-        m::SPACES_CLOSE => {
-            let p: SpacesCloseParams = decode(params)?;
-            if !knowledge.close(&p.space) {
+        m::WORKSPACES_CLOSE => {
+            let p: WorkspacesCloseParams = decode(params)?;
+            if !knowledge.close(&p.workspace) {
                 return Err(AppError::NotFound(format!(
-                    "没有打开句柄是 {} 的空间",
-                    p.space
+                    "没有打开句柄是 {} 的工作空间",
+                    p.workspace
                 )));
             }
             to_value(json!({ "ok": true }))
@@ -179,8 +184,8 @@ pub(super) fn handle_document(
 ) -> Result<Value, AppError> {
     match method {
         m::DOCUMENTS_LIST => {
-            let p: SpaceParams = decode(params)?;
-            let documents: Vec<DocumentSummary> = opened(knowledge, &p.space)?
+            let p: WorkspaceParams = decode(params)?;
+            let documents: Vec<DocumentSummary> = opened(knowledge, &p.workspace)?
                 .read()
                 .index()
                 .docs()?
@@ -191,44 +196,47 @@ pub(super) fn handle_document(
         }
         m::DOCUMENTS_GET => {
             let p: DocParams = decode(params)?;
-            to_value(opened(knowledge, &p.space)?.edit(|space| space.open_document(&p.doc_id))?)
+            to_value(
+                opened(knowledge, &p.workspace)?
+                    .edit(|workspace| workspace.open_document(&p.doc_id))?,
+            )
         }
         m::DOCUMENTS_CREATE => {
             let p: CreateDocumentParams = decode(params)?;
-            let opened =
-                opened(knowledge, &p.space)?.edit(|space| space.create(&p.folder, &p.title))?;
+            let opened = opened(knowledge, &p.workspace)?
+                .edit(|workspace| workspace.create(&p.folder, &p.title))?;
             knowledge.announce(KnowledgeEvent::Changed {
-                space: p.space,
+                workspace: p.workspace,
                 doc_id: opened.document.id.clone(),
             });
             to_value(opened)
         }
         m::DOCUMENTS_RENAME => {
             let p: RenameDocumentParams = decode(params)?;
-            let opened = opened(knowledge, &p.space)?
-                .edit(|space| space.rename(&p.doc_id, p.version.as_deref(), &p.title))?;
+            let opened = opened(knowledge, &p.workspace)?
+                .edit(|workspace| workspace.rename(&p.doc_id, p.version.as_deref(), &p.title))?;
             knowledge.announce(KnowledgeEvent::Changed {
-                space: p.space,
+                workspace: p.workspace,
                 doc_id: p.doc_id,
             });
             to_value(opened)
         }
         m::DOCUMENTS_MOVE => {
             let p: MoveDocumentParams = decode(params)?;
-            let opened = opened(knowledge, &p.space)?
-                .edit(|space| space.move_to(&p.doc_id, p.version.as_deref(), &p.folder))?;
+            let opened = opened(knowledge, &p.workspace)?
+                .edit(|workspace| workspace.move_to(&p.doc_id, p.version.as_deref(), &p.folder))?;
             knowledge.announce(KnowledgeEvent::Changed {
-                space: p.space,
+                workspace: p.workspace,
                 doc_id: p.doc_id,
             });
             to_value(opened)
         }
         m::DOCUMENTS_DELETE => {
             let p: DeleteDocumentParams = decode(params)?;
-            opened(knowledge, &p.space)?
-                .edit(|space| space.delete(&p.doc_id, p.version.as_deref()))?;
+            opened(knowledge, &p.workspace)?
+                .edit(|workspace| workspace.delete(&p.doc_id, p.version.as_deref()))?;
             knowledge.announce(KnowledgeEvent::Deleted {
-                space: p.space,
+                workspace: p.workspace,
                 doc_id: p.doc_id,
             });
             to_value(json!({ "ok": true }))
@@ -250,7 +258,7 @@ pub(super) fn handle_block(
             let p: InsertBlockParams = decode(params)?;
             change(
                 knowledge,
-                &p.space,
+                &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
                 |tree| ops::insert(tree, p.at, p.block),
@@ -260,7 +268,7 @@ pub(super) fn handle_block(
             let p: UpdateBlockParams = decode(params)?;
             change(
                 knowledge,
-                &p.space,
+                &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
                 |tree| ops::update(tree, &p.block_id, p.change),
@@ -270,7 +278,7 @@ pub(super) fn handle_block(
             let p: MoveBlockParams = decode(params)?;
             change(
                 knowledge,
-                &p.space,
+                &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
                 |tree| ops::r#move(tree, &p.block_id, p.to),
@@ -280,7 +288,7 @@ pub(super) fn handle_block(
             let p: DeleteBlockParams = decode(params)?;
             change(
                 knowledge,
-                &p.space,
+                &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
                 |tree| ops::delete(tree, &p.block_id),
@@ -289,7 +297,7 @@ pub(super) fn handle_block(
         m::BLOCKS_SEARCH => {
             let p: SearchParams = decode(params)?;
             let limit = p.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
-            let hits: Vec<SearchHit> = opened(knowledge, &p.space)?.read().index().search(
+            let hits: Vec<SearchHit> = opened(knowledge, &p.workspace)?.read().index().search(
                 &p.query,
                 p.doc_id.as_deref(),
                 limit,
@@ -309,7 +317,7 @@ pub(super) fn handle_block(
                 }
             };
             to_value(BlocksRefsResult {
-                refs: opened(knowledge, &p.space)?
+                refs: opened(knowledge, &p.workspace)?
                     .read()
                     .index()
                     .refs_to(&target, kind)?,
@@ -318,7 +326,9 @@ pub(super) fn handle_block(
         m::BLOCKS_LOOKUP => {
             let p: BlocksLookupParams = decode(params)?;
             to_value(BlocksLookupResult {
-                blocks: opened(knowledge, &p.space)?.read().lookup(&p.block_ids)?,
+                blocks: opened(knowledge, &p.workspace)?
+                    .read()
+                    .lookup(&p.block_ids)?,
             })
         }
         _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
@@ -338,11 +348,11 @@ pub(super) fn handle_asset(
             let p: AssetsPutParams = decode(params)?;
             let bytes = decode_base64(&p.data)
                 .map_err(|error| AppError::BadRequest(format!("data 解不开 base64: {error}")))?;
-            let put = opened(knowledge, &p.space)?.edit(|space| {
-                space.put_asset(&p.doc_id, p.version.as_deref(), bytes, p.mime.as_deref())
+            let put = opened(knowledge, &p.workspace)?.edit(|workspace| {
+                workspace.put_asset(&p.doc_id, p.version.as_deref(), bytes, p.mime.as_deref())
             })?;
             knowledge.announce(KnowledgeEvent::Changed {
-                space: p.space,
+                workspace: p.workspace,
                 doc_id: p.doc_id,
             });
             to_value(put)
@@ -353,24 +363,25 @@ pub(super) fn handle_asset(
 
 // ─── 辅助 ────────────────────────────────────────────────────────
 
-/// 按句柄找打开着的空间。找不到是句柄不对，比如这个空间已经被关掉。
-fn opened(knowledge: &Knowledge, handle: &str) -> Result<Arc<OpenSpace>, AppError> {
+/// 按句柄找打开着的工作空间。找不到是句柄不对，比如这个工作空间已经被关掉。
+fn opened(knowledge: &Knowledge, handle: &str) -> Result<Arc<OpenWorkspace>, AppError> {
     knowledge
         .opened(handle)
-        .ok_or_else(|| AppError::NotFound(format!("没有打开句柄是 {handle} 的空间")))
+        .ok_or_else(|| AppError::NotFound(format!("没有打开句柄是 {handle} 的工作空间")))
 }
 
 /// 在一篇文档上做一个块操作，把改完的树交回去，再告诉所有连接这篇文档变了。
 fn change(
     knowledge: &Knowledge,
-    space: &str,
+    workspace: &str,
     doc_id: &str,
     version: Option<&str>,
     operation: impl FnOnce(&mut DocTree) -> Result<(), OpError>,
 ) -> Result<Value, AppError> {
-    let opened = opened(knowledge, space)?.edit(|space| space.edit(doc_id, version, operation))?;
+    let opened = opened(knowledge, workspace)?
+        .edit(|workspace| workspace.edit(doc_id, version, operation))?;
     knowledge.announce(KnowledgeEvent::Changed {
-        space: space.to_string(),
+        workspace: workspace.to_string(),
         doc_id: doc_id.to_string(),
     });
     to_value(opened)
@@ -403,38 +414,38 @@ mod tests {
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
 
-    /// 一个建在临时目录里的知识库，那个目录自己就是一个空间。
+    /// 一个建在临时目录里的知识库，那个目录自己就是一个工作空间。
     /// 用例里先建目录、后建它。后建的先放手，目录才删得掉。
     struct Fixture {
         knowledge: Arc<Knowledge>,
-        space: String,
+        workspace: String,
     }
 
     impl Fixture {
-        /// 只读地拿这个空间。
-        fn opened(&self) -> Arc<OpenSpace> {
-            self.knowledge.opened(&self.space).unwrap()
+        /// 只读地拿这个工作空间。
+        fn opened(&self) -> Arc<OpenWorkspace> {
+            self.knowledge.opened(&self.workspace).unwrap()
         }
     }
 
     fn knowledge(root: &Path) -> Fixture {
-        let knowledge = Knowledge::load(&root.join("spaces.json"));
-        let space = knowledge.open(root).unwrap();
+        let knowledge = Knowledge::load(&root.join("workspaces.json"));
+        let workspace = knowledge.init(root).unwrap();
         Fixture {
             knowledge,
-            space: space.id,
+            workspace: workspace.id,
         }
     }
 
-    /// 调一个方法。空间的句柄自动带上，用例只写和这一步有关的参数。
+    /// 调一个方法。工作空间的句柄自动带上，用例只写和这一步有关的参数。
     fn call(method: &str, mut params: Value, knowledge: &Fixture) -> Result<Value, AppError> {
-        params["space"] = json!(knowledge.space);
+        params["workspace"] = json!(knowledge.workspace);
         if method.starts_with(m::BLOCKS_PREFIX) {
             handle_block(method, &params, &knowledge.knowledge)
         } else if method.starts_with(m::ASSETS_PREFIX) {
             handle_asset(method, &params, &knowledge.knowledge)
-        } else if method.starts_with(m::SPACES_PREFIX) {
-            handle_space(method, &params, &knowledge.knowledge)
+        } else if method.starts_with(m::WORKSPACES_PREFIX) {
+            handle_workspace(method, &params, &knowledge.knowledge)
         } else {
             handle_document(method, &params, &knowledge.knowledge)
         }
@@ -660,7 +671,7 @@ mod tests {
         assert_eq!(put["snapshot"], doc, "正文没动，交回的还是这一版");
         assert!(matches!(
             events.try_recv().unwrap(),
-            KnowledgeEvent::Changed { space, doc_id: changed } if space == knowledge.space && changed == doc_id
+            KnowledgeEvent::Changed { workspace, doc_id: changed } if workspace == knowledge.workspace && changed == doc_id
         ));
 
         let asset = knowledge.opened().read().asset(doc_id, asset_id).unwrap();
@@ -880,7 +891,7 @@ mod tests {
         assert_eq!(
             announced.last(),
             Some(&KnowledgeEvent::Deleted {
-                space: knowledge.space.clone(),
+                workspace: knowledge.workspace.clone(),
                 doc_id: doc_id.to_string(),
             })
         );
@@ -900,7 +911,7 @@ mod tests {
         package.doc.title = "在磁盘上改过的标题".to_string();
         package.save(&path).unwrap();
 
-        knowledge.knowledge.rescan(&knowledge.space);
+        knowledge.knowledge.rescan(&knowledge.workspace);
         let opened = call(m::DOCUMENTS_GET, json!({ "doc_id": doc_id }), &knowledge).unwrap();
         assert_eq!(opened["document"]["title"], "在磁盘上改过的标题");
         assert!(matches!(
@@ -934,30 +945,38 @@ mod tests {
         let _ = doc;
     }
 
-    /// 在指定的空间里建一篇文档。测多个空间时用，平时用 create。
-    fn create_in(knowledge: &Knowledge, space: &str, title: &str) -> Value {
+    /// 在指定的工作空间里建一篇文档。测多个工作空间时用，平时用 create。
+    fn create_in(knowledge: &Knowledge, workspace: &str, title: &str) -> Value {
         handle_document(
             m::DOCUMENTS_CREATE,
-            &json!({ "space": space, "title": title }),
+            &json!({ "workspace": workspace, "title": title }),
             knowledge,
         )
         .unwrap()
     }
 
     #[tokio::test]
-    async fn a_folder_becomes_a_space_and_spaces_keep_to_themselves() {
+    async fn initializing_a_folder_makes_it_a_workspace_and_workspaces_keep_to_themselves() {
         let home = tempfile::tempdir().unwrap();
         let first = home.path().join("甲");
         let second = home.path().join("乙");
         std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&second).unwrap();
-        let knowledge = Knowledge::load(&home.path().join("spaces.json"));
-        assert!(knowledge.list().is_empty(), "还没打开任何空间");
+        let knowledge = Knowledge::load(&home.path().join("workspaces.json"));
+        assert!(knowledge.list().is_empty(), "还没打开任何工作空间");
 
-        // 打开一个文件夹：里面多出 .wem 和索引，交回一个句柄
-        let opened = handle_space(m::SPACES_OPEN, &json!({ "path": first }), &knowledge).unwrap();
-        let first_id = opened["space"]["id"].as_str().unwrap().to_string();
-        assert_eq!(opened["space"]["name"], "甲");
+        // 还没初始化：打开它会被拒，界面凭这个错误码提示「在这里初始化」
+        assert!(matches!(
+            handle_workspace(m::WORKSPACES_OPEN, &json!({ "path": first }), &knowledge),
+            Err(AppError::NotInitialized(_))
+        ));
+        assert!(!first.join(".wem").exists(), "打开不写任何东西");
+
+        // 初始化一个文件夹：里面多出 .wem 和索引，交回一个句柄
+        let opened =
+            handle_workspace(m::WORKSPACES_INIT, &json!({ "path": first }), &knowledge).unwrap();
+        let first_id = opened["workspace"]["id"].as_str().unwrap().to_string();
+        assert_eq!(opened["workspace"]["name"], "甲");
         assert!(first.join(".wem").join("index.sqlite").is_file());
         assert_eq!(
             std::fs::read_to_string(first.join(".wem").join(".gitignore")).unwrap(),
@@ -965,18 +984,20 @@ mod tests {
             "自带一条星号的忽略规则"
         );
         // 同一个文件夹再打开，还是原来的句柄
-        let again = handle_space(m::SPACES_OPEN, &json!({ "path": first }), &knowledge).unwrap();
-        assert_eq!(again["space"]["id"], opened["space"]["id"]);
+        let again =
+            handle_workspace(m::WORKSPACES_OPEN, &json!({ "path": first }), &knowledge).unwrap();
+        assert_eq!(again["workspace"]["id"], opened["workspace"]["id"]);
 
-        let other = handle_space(m::SPACES_OPEN, &json!({ "path": second }), &knowledge).unwrap();
-        let second_id = other["space"]["id"].as_str().unwrap().to_string();
-        assert_ne!(second_id, first_id, "两个空间两个句柄");
-        let listed = handle_space(m::SPACES_LIST, &json!({}), &knowledge).unwrap();
-        let roots: Vec<&str> = listed["spaces"]
+        let other =
+            handle_workspace(m::WORKSPACES_INIT, &json!({ "path": second }), &knowledge).unwrap();
+        let second_id = other["workspace"]["id"].as_str().unwrap().to_string();
+        assert_ne!(second_id, first_id, "两个工作空间两个句柄");
+        let listed = handle_workspace(m::WORKSPACES_LIST, &json!({}), &knowledge).unwrap();
+        let roots: Vec<&str> = listed["workspaces"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|space| space["root"].as_str().unwrap())
+            .map(|workspace| workspace["root"].as_str().unwrap())
             .collect();
         assert_eq!(roots.len(), 2);
         let mut sorted = roots.clone();
@@ -985,47 +1006,64 @@ mod tests {
         assert!(
             roots.iter().any(|root| root.ends_with("甲"))
                 && roots.iter().any(|root| root.ends_with("乙")),
-            "两个空间都在: {roots:?}"
+            "两个工作空间都在: {roots:?}"
         );
 
         // 各有各的文档：拿乙的句柄去开甲的文档，找不到
         let mine = create_in(&knowledge, &first_id, "甲的笔记");
         create_in(&knowledge, &second_id, "乙的笔记");
-        let count = |space: &str| {
-            handle_document(m::DOCUMENTS_LIST, &json!({ "space": space }), &knowledge).unwrap()
-                ["documents"]
+        let count = |workspace: &str| {
+            handle_document(
+                m::DOCUMENTS_LIST,
+                &json!({ "workspace": workspace }),
+                &knowledge,
+            )
+            .unwrap()["documents"]
                 .as_array()
                 .unwrap()
                 .len()
         };
         assert_eq!(count(&first_id), 1);
         assert_eq!(count(&second_id), 1);
-        let wrong_space = handle_document(
+        let wrong_workspace = handle_document(
             m::DOCUMENTS_GET,
-            &json!({ "space": second_id, "doc_id": mine["document"]["id"] }),
+            &json!({ "workspace": second_id, "doc_id": mine["document"]["id"] }),
             &knowledge,
         )
         .unwrap_err();
         assert!(
-            matches!(wrong_space, AppError::NotFound(_)),
-            "{wrong_space}"
+            matches!(wrong_workspace, AppError::NotFound(_)),
+            "{wrong_workspace}"
         );
 
-        // 句柄不对：空间没有打开，或者已经被关掉
-        let unknown =
-            handle_document(m::DOCUMENTS_LIST, &json!({ "space": "s99" }), &knowledge).unwrap_err();
+        // 句柄不对：工作空间没有打开，或者已经被关掉
+        let unknown = handle_document(
+            m::DOCUMENTS_LIST,
+            &json!({ "workspace": "s99" }),
+            &knowledge,
+        )
+        .unwrap_err();
         assert!(matches!(unknown, AppError::NotFound(_)), "{unknown}");
 
         // 关掉一个：列表里没了，文件夹一点不动
         assert_eq!(
-            handle_space(m::SPACES_CLOSE, &json!({ "space": first_id }), &knowledge).unwrap(),
+            handle_workspace(
+                m::WORKSPACES_CLOSE,
+                &json!({ "workspace": first_id }),
+                &knowledge
+            )
+            .unwrap(),
             json!({ "ok": true })
         );
         assert_eq!(knowledge.list().len(), 1);
-        assert!(first.join(".wem").is_dir(), "关掉空间不动文件夹");
+        assert!(first.join(".wem").is_dir(), "关掉工作空间不动文件夹");
         assert!(
             matches!(
-                handle_space(m::SPACES_CLOSE, &json!({ "space": first_id }), &knowledge),
+                handle_workspace(
+                    m::WORKSPACES_CLOSE,
+                    &json!({ "workspace": first_id }),
+                    &knowledge
+                ),
                 Err(AppError::NotFound(_))
             ),
             "关过的再关，找不到"
@@ -1034,24 +1072,24 @@ mod tests {
         // 不存在的地方、不是一个文件夹的地方，都打不开
         for path in [
             home.path().join("没有这个"),
-            home.path().join("spaces.json"),
+            home.path().join("workspaces.json"),
         ] {
-            let error =
-                handle_space(m::SPACES_OPEN, &json!({ "path": path }), &knowledge).unwrap_err();
+            let error = handle_workspace(m::WORKSPACES_OPEN, &json!({ "path": path }), &knowledge)
+                .unwrap_err();
             assert!(matches!(error, AppError::BadRequest(_)), "{error}");
         }
     }
 
     #[tokio::test]
-    async fn opened_spaces_are_remembered_across_a_restart() {
+    async fn opened_workspaces_are_remembered_across_a_restart() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("笔记");
         std::fs::create_dir_all(&folder).unwrap();
-        let registry = home.path().join("spaces.json");
+        let registry = home.path().join("workspaces.json");
 
         let first = Knowledge::load(&registry);
-        assert!(first.list().is_empty(), "清单还没有，一个空间都没有");
-        let info = first.open(&folder).unwrap();
+        assert!(first.list().is_empty(), "清单还没有，一个工作空间都没有");
+        let info = first.init(&folder).unwrap();
         assert!(registry.is_file(), "打开过就记进清单");
         assert!(std::fs::read_to_string(&registry).unwrap().contains("笔记"));
         assert!(info.root.ends_with("笔记"));
@@ -1070,7 +1108,7 @@ mod tests {
         assert_eq!(listed[0].name, "笔记");
 
         // 清单里的文件夹这会儿打不开：记一条警告照常起，清单不动它，下次还在
-        let missing = r#"{"spaces":["Z:/没有这个文件夹"]}"#;
+        let missing = r#"{"workspaces":["Z:/没有这个文件夹"]}"#;
         std::fs::write(&registry, missing).unwrap();
         let third = Knowledge::load(&registry);
         assert!(third.list().is_empty());

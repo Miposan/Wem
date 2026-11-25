@@ -1,7 +1,7 @@
 /**
  * 文档包里的资源：图片、音频这些插进文档时存进包里。
  *
- * 存放走接口 assets.put，和别的改动一样带版本号。读的时候按空间、文档和资源 ID 向 daemon
+ * 存放走接口 assets.put，和别的改动一样带版本号。读的时候按工作空间、文档和资源 ID 向 daemon
  * 取，地址和 WebSocket 用同一个端口。
  */
 import type { DocumentSnapshot } from '@/types/knowledge'
@@ -10,7 +10,7 @@ import { daemonHttpBase, wsClient } from './ws'
 
 /** 把一个文件存进一篇文档的包里。交回改完的文档和这个资源的 ID。 */
 export async function putAsset(
-  space: string,
+  workspace: string,
   docId: string,
   file: Blob,
   version: string | null = null,
@@ -18,7 +18,7 @@ export async function putAsset(
   const result = await wsClient.rpc<{ snapshot: DocumentSnapshot; asset_id: string }>(
     rpcMethods.assets_put,
     {
-      space,
+      workspace,
       doc_id: docId,
       version,
       mime: file.type || 'application/octet-stream',
@@ -29,20 +29,20 @@ export async function putAsset(
 }
 
 /** 一个资源在 daemon 上的地址。 */
-export function assetUrl(space: string, docId: string, assetId: string): string {
+export function assetUrl(workspace: string, docId: string, assetId: string): string {
   const part = encodeURIComponent
-  return `${daemonHttpBase()}/assets/${part(space)}/${part(docId)}/${part(assetId)}`
+  return `${daemonHttpBase()}/assets/${part(workspace)}/${part(docId)}/${part(assetId)}`
 }
 
 /** 一个媒体块的地址：ref 是网址就用它，是资源 ID 就向 daemon 取。 */
 export function mediaUrl(
-  space: string | null,
+  workspace: string | null,
   docId: string | null,
   ref: string | undefined,
 ): string {
   if (!ref) return ''
   if (/^https?:\/\//.test(ref)) return ref
-  return space && docId ? assetUrl(space, docId, ref) : ''
+  return workspace && docId ? assetUrl(workspace, docId, ref) : ''
 }
 
 async function base64(blob: Blob): Promise<string> {

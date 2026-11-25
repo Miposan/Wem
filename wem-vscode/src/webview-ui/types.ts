@@ -18,7 +18,7 @@ export type ApprovalDecision =
 /** 会话列表项：sessions.list 的响应形状，后端未生成对应 TS 类型。 */
 export interface SessionSummary {
   id: string
-  workspace: string | null
+  folder: string | null
   title: string
   updated_at: string
   message_count: number

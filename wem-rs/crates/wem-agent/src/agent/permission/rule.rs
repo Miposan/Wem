@@ -104,8 +104,8 @@ fn preceding_backslashes(bytes: &[u8], i: usize) -> usize {
 /// 路径模式匹配 — 对照 matchingRuleForInput。
 ///
 /// 工具事实和规则先分别按 working_dir 解析为绝对路径，再做词法规范化。
-/// 因此项目规则 src/** 能匹配工具给出的 /work/src/a.rs，绝对规则也落在
-/// 同一个路径空间；不依赖调用方碰巧传相对还是绝对形式。
+/// 因此文件夹规则 src/** 能匹配工具给出的 /work/src/a.rs，绝对规则也落在
+/// 同一个路径工作空间；不依赖调用方碰巧传相对还是绝对形式。
 ///
 /// pattern 支持 glob：src/**、*.ts、/abs/path、~/.wem/**。
 /// 无效模式返回 false（fail-closed：匹配失败 → 不会误放行）。

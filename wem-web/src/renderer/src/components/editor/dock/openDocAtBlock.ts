@@ -6,7 +6,7 @@ import { goTo } from '@/components/editor/core/session'
 import { useTabStore } from '@/stores/tabStore'
 
 export function openDocAtBlock(
-  space: string,
+  workspace: string,
   docId: string,
   title: string,
   blockId: string | null = null,
@@ -14,6 +14,6 @@ export function openDocAtBlock(
   // 已经是活动标签页时 openTab 只是再置一次活动，不会重复打开
   useTabStore
     .getState()
-    .openTab({ id: docId, title: title || '无标题', icon: '📄', type: 'document', space })
-  goTo(space, docId, blockId)
+    .openTab({ id: docId, title: title || '无标题', icon: '📄', type: 'document', workspace })
+  goTo(workspace, docId, blockId)
 }

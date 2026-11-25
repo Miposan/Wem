@@ -8,7 +8,7 @@
 //!       wem daemon [--host H] [--port P]    服务模式（常驻后台）
 //!       wem run -p "<prompt>"               非交互执行（脚本/CI）
 //!
-//! 工作目录是项目的锚点（对齐 Codex -C/--cd）：会话归属、列表过滤、接续校验都基于它。
+//! 工作目录是文件夹的锚点（对齐 Codex -C/--cd）：会话归属、列表过滤、接续校验都基于它。
 
 mod client;
 mod env;
@@ -26,7 +26,7 @@ use clap::{Parser, Subcommand};
     about = "Wem — 终端客户端 + 常驻后台（daemon 子命令）"
 )]
 struct Args {
-    /// 指定工作目录（项目锚点：会话归属/列表过滤基于它）
+    /// 指定工作目录（文件夹锚点：会话归属/列表过滤基于它）
     #[arg(short = 'C', long = "cd", value_name = "DIR")]
     cd: Option<PathBuf>,
 

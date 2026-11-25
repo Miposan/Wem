@@ -61,7 +61,7 @@ mod tests {
 
     /// 零高度区块不占位（提问挂起时计划 / 排队 / 输入框归零让位）
     #[test]
-    fn zero_height_bands_take_no_space() {
+    fn zero_height_bands_take_no_workspace() {
         let area = Rect::new(0, 0, 40, 10);
         let b = stack(area, &[("empty", 0), ("input", 3), ("units", 1)]);
         assert_eq!(b[0].area.height, 0);

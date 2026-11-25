@@ -303,7 +303,7 @@ impl App {
                 };
                 self.main.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!(
-                        "project  {}
+                        "folder  {}
 session     {}
 model    {}
 context  {}
@@ -311,7 +311,7 @@ tokens   in {} · out {}
 cache    {}
 git      {} · {} dirty
 entries  {}{}{}",
-                        self.env.project_name.clone(),
+                        self.env.folder_name.clone(),
                         self.agent.session_id,
                         self.env.model,
                         ctx,
@@ -347,7 +347,7 @@ entries  {}{}{}",
             }
             "/diff" => self.request_diff(),
             "/init" => {
-                // 学 Claude Code /init：让 agent 分析项目生成 AGENTS.md（走普通消息链路，
+                // 学 Claude Code /init：让 agent 分析文件夹生成 AGENTS.md（走普通消息链路，
                 // 工具/权限/上下文全套享受；已存在则先读再改进）
                 self.request_outgoing(Outgoing::to_main(
                     "Analyze this codebase and create an AGENTS.md file at the working directory root. \
@@ -409,8 +409,8 @@ pub struct CustomCommand {
     pub template: String,
 }
 
-/// 自定义命令目录：项目级 + 用户级（同名时项目级优先——离任务更近的定义赢）。
-/// 项目级目录基于会话工作目录（-C 换项目时跟着走，不认进程 cwd）；
+/// 自定义命令目录：文件夹级 + 用户级（同名时文件夹级优先——离任务更近的定义赢）。
+/// 文件夹级目录基于会话工作目录（-C 换文件夹时跟着走，不认进程 cwd）；
 /// 用户级走 paths::data_root（认 WEM_DATA_ROOT 与 dev 根，不再手拼 ~/.wem）
 fn custom_command_dirs(working_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     vec![
@@ -455,12 +455,12 @@ fn parse_custom_command(path: &std::path::Path) -> Option<CustomCommand> {
     })
 }
 
-/// 读全部自定义命令（项目级覆盖用户级同名；目录不存在 = 空贡献）。
-/// working_dir = 会话工作目录（项目级命令的锚点）
+/// 读全部自定义命令（文件夹级覆盖用户级同名；目录不存在 = 空贡献）。
+/// working_dir = 会话工作目录（文件夹级命令的锚点）
 pub fn load_custom_commands(working_dir: &std::path::Path) -> Vec<CustomCommand> {
     let mut out: Vec<CustomCommand> = Vec::new();
     for dir in custom_command_dirs(working_dir).into_iter().rev() {
-        // 用户级先入列（rev 后项目级后入，同名列内去重保留后者 = 项目级优先）
+        // 用户级先入列（rev 后文件夹级后入，同名列内去重保留后者 = 文件夹级优先）
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };

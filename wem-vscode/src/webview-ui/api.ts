@@ -22,21 +22,21 @@ export async function listModels(): Promise<ModelList> {
   return { models, defaultModel: result.default_model ?? models[0] ?? '' }
 }
 
-export async function listSessions(workspace: string): Promise<SessionSummary[]> {
+export async function listSessions(folder: string): Promise<SessionSummary[]> {
   const result = await rpc<{ sessions?: SessionSummary[] }>('sessions.list', {
-    workspace,
+    folder,
   })
-  return (result.sessions ?? []).filter((session) => session.workspace)
+  return (result.sessions ?? []).filter((session) => session.folder)
 }
 
 export async function createSession(input: {
-  workspace: string
+  folder: string
   model?: string
   thinking?: string | null
   enabledSources?: string[]
 }): Promise<string> {
   const result = await rpc<{ session_id: string }>(rpcMethods.sessions_create, {
-    working_dir: input.workspace,
+    folder: input.folder,
     model: input.model,
     thinking: input.thinking ?? undefined,
     enabled_sources: input.enabledSources,

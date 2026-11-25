@@ -70,7 +70,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
         ]),
         Line::raw(""),
         Line::from(Span::styled("直接输入对话即可开始，比如：", text)),
-        Line::from(Span::styled("  解释这个项目的结构", subtle)),
+        Line::from(Span::styled("  解释这个文件夹的结构", subtle)),
         Line::from(Span::styled("  帮我找到失败的测试并修复", subtle)),
         Line::raw(""),
     ];
@@ -93,7 +93,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
         ]));
     }
 
-    // 居中面板（宽高不够时缩到可用空间），垂直位置居中偏上
+    // 居中面板（宽高不够时缩到可用工作空间），垂直位置居中偏上
     let panel_h = (lines.len() as u16 + 4).min(area.height.saturating_sub(2)); // 4 = 上下边框+内衬
     let panel = Rect {
         x: area.x + (area.width.saturating_sub(panel_w)) / 2,

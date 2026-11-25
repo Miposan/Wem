@@ -1,8 +1,8 @@
 /**
- * agentStore — 项目对话（● tab）的会话状态
+ * agentStore — 文件夹对话（● tab）的会话状态
  *
- * 与全局助手（assistantStore）完全解耦：本店只管绑定工作空间的项目
- * 会话——多会话列表 / 切换 / 新建 / 删除；助手会话（workspace NULL）
+ * 与全局助手（assistantStore）完全解耦：本店只管绑定文件夹的文件夹
+ * 会话——多会话列表 / 切换 / 新建 / 删除；助手会话（folder NULL）
  * 不在本店视野内（列表过滤掉）。共享的纯领域内核在 chat-kit。
  *
  * 模型与思考档位是当前会话的设置（sessions.set_model 运行时覆盖）。
@@ -26,7 +26,7 @@ import {
   resolveQuestions,
   setSessionModel,
 } from '@/api/agent'
-import { useProjectStore } from '@/stores/projectStore'
+import { useFolderStore } from '@/stores/folderStore'
 import { useModelStore } from '@/stores/modelStore'
 import {
   type SessionContext,
@@ -48,9 +48,9 @@ import type { RosterEntry } from '@/api/generated/RosterEntry'
 import type { SessionMetadataNotification } from '@/api/generated/SessionMetadataNotification'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
 
-/** projectStore 的目录（项目会话绑定工作空间；惰性读快照） */
-function projectDir(): string | undefined {
-  return useProjectStore.getState().dir ?? undefined
+/** folderStore 的目录（文件夹会话绑定文件夹；惰性读快照） */
+function currentFolder(): string | undefined {
+  return useFolderStore.getState().dir ?? undefined
 }
 
 type SetState = (partial: Partial<AgentStore>) => void
@@ -98,20 +98,20 @@ function showAgent(
 
 interface AgentStore {
   ctx: SessionContext
-  /** 项目会话列表（当前过滤视图；不含助手会话） */
+  /** 文件夹会话列表（当前过滤视图；不含助手会话） */
   sessions: SessionSummary[]
   model: string
   thinking: ThinkingLevel
   agents: RosterEntry[]
   selectedAgent: string
 
-  /** 面板挂载入口：订阅事件 + 拉模型 + 恢复项目会话（幂等） */
+  /** 面板挂载入口：订阅事件 + 拉模型 + 恢复文件夹会话（幂等） */
   init(): Promise<void>
-  /** 项目 tab 打开 / 切目录时幂等恢复：该项目最近会话或新建 */
-  ensureProject(): Promise<void>
+  /** 文件夹 tab 打开 / 切目录时幂等恢复：该文件夹最近会话或新建 */
+  ensureFolder(): Promise<void>
   newSession(): Promise<void>
-  refreshSessions(scope?: 'project' | 'all'): Promise<void>
-  switchProject(dir: string | null | undefined, opts?: { force?: boolean }): Promise<void>
+  refreshSessions(scope?: 'folder' | 'all'): Promise<void>
+  openFolder(dir: string | null | undefined, opts?: { force?: boolean }): Promise<void>
   switchSession(id: string): Promise<void>
   selectAgent(id: string): Promise<void>
   /** 断线重连后重新订阅当前会话 */
@@ -172,59 +172,46 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     })
     await useModelStore.getState().init()
     if (!get().model) set({ model: useModelStore.getState().defaultModel })
-    await get().ensureProject()
+    await get().ensureFolder()
   },
 
-  async ensureProject() {
+  async ensureFolder() {
     if (get().ctx.sessionId) return
-    const dir = projectDir()
-    if (!dir) return // 未选工作空间：项目 tab 显示引导（ProjectChatPanel 处理）
+    const dir = currentFolder()
+    if (!dir) return // 未打开文件夹：文件夹 tab 显示引导（FolderChatPanel 处理）
     const mine = await listSessionSummaries(dir).catch(() => [])
-    const latest = mine.find((s) => s.workspace === dir)
+    const latest = mine.find((s) => s.folder === dir)
     if (latest) {
       await get().switchSession(latest.id)
     } else {
-      await get().newSession()
+      // 没有会话就是一块空地：不替用户建，第一句话发出时才建（见 send）
+      set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
     }
   },
 
   async newSession() {
-    const { thinking } = get()
-    const { sessionId } = await createSession({
-      workingDir: projectDir(),
-      model: get().model || undefined,
-      thinking: thinkingToRpc(thinking) ?? undefined,
-    })
-    const snapshot = await subscribeSession(sessionId)
-    resetEntrySeq()
-    set({
-      ctx: { ...emptyContext(), sessionId },
-      agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
-      selectedAgent: 'main',
-    })
-    await get().refreshSessions()
+    // 只是界面上的一个空白对话：会话在第一句话发出时才建立（见 send）
+    set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
   },
 
-  async refreshSessions(scope = 'project') {
-    const ws = scope === 'all' ? undefined : projectDir()
+  async refreshSessions(scope = 'folder') {
+    const ws = scope === 'all' ? undefined : currentFolder()
     const all = await listSessionSummaries(ws).catch(() => get().sessions)
-    // 助手会话（workspace NULL）归 assistantStore 域，这里一律过滤
-    set({ sessions: all.filter((s) => s.workspace) })
+    // 助手会话（folder NULL）归 assistantStore 域，这里一律过滤
+    set({ sessions: all.filter((s) => s.folder) })
   },
 
-  async switchProject(dir, opts) {
-    const prev = projectDir()
-    useProjectStore.getState().setDir(dir ?? null)
+  async openFolder(dir, opts) {
+    const prev = currentFolder()
+    useFolderStore.getState().setDir(dir ?? null)
     if (!opts?.force && prev === dir) return
     const sessions = (await listSessionSummaries(dir ?? undefined).catch(() => [])).filter(
-      (s) => s.workspace,
+      (s) => s.folder,
     )
     set({ sessions })
-    // 项目上下文重接管：最近项目会话或新建
+    // 上下文重接管：最近一个会话；没有就留一块空地，不替用户建
     if (sessions.length > 0) {
       await get().switchSession(sessions[0].id)
-    } else if (dir) {
-      await get().newSession()
     } else {
       set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
     }
@@ -269,17 +256,39 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   async send(text) {
+    const trimmed = text.trim()
+    if (get().ctx.streaming || !trimmed) return
+    // 空白对话：第一句话在这里把会话建出来，之前它只是界面上的一块空地
+    if (!get().ctx.sessionId) {
+      const folder = currentFolder()
+      if (!folder) return
+      try {
+        const { sessionId } = await createSession({
+          folder,
+          model: get().model || undefined,
+          thinking: thinkingToRpc(get().thinking) ?? undefined,
+        })
+        // 先订阅再发：daemon 的事件只投给订阅过的连接
+        await subscribeSession(sessionId)
+        resetEntrySeq()
+        set({ ctx: { ...emptyContext(), sessionId } })
+        await get().refreshSessions()
+      } catch (e) {
+        console.error('[agent] create session', e)
+        return
+      }
+    }
     const ctx = get().ctx
-    if (!ctx.sessionId || ctx.streaming || !text.trim()) return
-    const user: Entry = { kind: 'user', id: nextId('u'), content: text.trim() }
+    if (!ctx.sessionId) return
+    const user: Entry = { kind: 'user', id: nextId('u'), content: trimmed }
     set({
       ctx: { ...ctx, entries: [...ctx.entries, user], streaming: true, activity: '思考中…' },
     })
     try {
       if (get().selectedAgent === 'main') {
-        await sendMessage(ctx.sessionId, text.trim())
+        await sendMessage(ctx.sessionId, trimmed)
       } else {
-        await sendSubAgentMessage(ctx.sessionId, get().selectedAgent, text.trim())
+        await sendSubAgentMessage(ctx.sessionId, get().selectedAgent, trimmed)
       }
     } catch (e) {
       console.error('[agent] send', e)

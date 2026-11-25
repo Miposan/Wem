@@ -53,7 +53,7 @@ WS 通知  →  store 的 action 改状态  →  组件订阅 store 渲染
 **组件不直接发 RPC**，一律走 store 的 action。这样同一个请求不会被两个组件各写一遍，状态也只有一个改动入口。几个主要的 store：
 
 - **agentStore**：会话和消息流。`init` 里有单例守卫（防止重复订阅事件），通知按 sessionId 和 agentId 过滤。
-- **projectStore**：工作空间目录，也就是文件树的根。
+- **folderStore**：工作空间目录，也就是文件树的根。
 - **settingsStore**：用户设置，走 WS 的 `settings.get` / `settings.set` 读写。
 - **布局和 tab 相关的 store**：管面板怎么摆。
 
@@ -72,12 +72,12 @@ WS 通知  →  store 的 action 改状态  →  组件订阅 store 渲染
 
 差别只在体验层，不在能力层：
 
-- TUI 的会话接续按**启动目录**锚定：你在哪个目录打开，就是哪个项目。
-- 桌面端有**工作空间**这个概念：它能看到所有项目，并点击进入（`projects.list` 聚合出来的）。
+- TUI 的会话接续按**启动目录**锚定：你在哪个目录打开，就是哪个文件夹。
+- 桌面端有**文件夹**这个概念：它能看到所有文件夹，并点击进入（`folders.list` 聚合出来的）。
 
-**项目切换器**就是为这件事做的，位置在 WorkspaceBar 左上角，用的是 shadcn 的 Popover：里面是最近项目列表（每项显示项目名、全路径、会话数、活跃时间，当前那个高亮），底部一项「打开其他项目…」走系统目录框。切换的实现在 `agentStore.switchProject`：`setDir` 换目录、按新目录过滤会话、接续该项目最近的会话（没有就新建一个并绑定）。会话列表头部同样带着过滤状态和「显示全部项目」的切换，语义对齐 TUI 浮层里的 scope。
+**文件夹切换器**就是为这件事做的，位置在 FolderBar 左上角，用的是 shadcn 的 Popover：里面是最近文件夹列表（每项显示文件夹名、全路径、会话数、活跃时间，当前那个高亮），底部一项「打开其他文件夹…」走系统目录框。切换的实现在 `agentStore.openFolder`：`setDir` 换目录、按新目录过滤会话、接续该文件夹最近的会话；没有会话就留一块空地，不替用户建，第一句话发出去时会话才建立。会话列表头部同样带着过滤状态和「显示全部文件夹」的切换，语义对齐 TUI 浮层里的 scope。
 
-还有一处现状值得记下来：**斜杠命令表现在还是两份维护的**：TUI 的 `commands.rs` 已经从协议层 `wem_protocol::commands::BUILTIN_COMMANDS` 取清单，桌面端仍是各面板手写（`PROJECT_COMMANDS` / `ASSISTANT_COMMANDS`）。长期的解法是两端都从协议清单渲染，命令集自动一致，已经记在待办里。
+还有一处现状值得记下来：**斜杠命令表现在还是两份维护的**：TUI 的 `commands.rs` 已经从协议层 `wem_protocol::commands::BUILTIN_COMMANDS` 取清单，桌面端仍是各面板手写（`FOLDER_COMMANDS` / `ASSISTANT_COMMANDS`）。长期的解法是两端都从协议清单渲染，命令集自动一致，已经记在待办里。
 
 ## 待办
 

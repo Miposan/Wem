@@ -229,6 +229,8 @@ impl App {
                 usage.context_max = *context_max;
                 usage.total_input_tokens += *input_tokens as u64;
                 usage.total_cached_input_tokens += *cached_input_tokens as u64;
+                usage.last_input_tokens = *input_tokens;
+                usage.last_cached_input_tokens = *cached_input_tokens;
             }
             if settled {
                 view.chat.finalize_streaming();
@@ -506,12 +508,17 @@ impl App {
         }
     }
 
-    fn request_main_agent(&mut self, text: String) {
+    pub(crate) fn request_main_agent(&mut self, text: String) {
+        // 空白对话：第一句话在这里把会话建出来。建好、订上之后由加载回调把这句话发出去
+        //（见 apply_loaded_session）。会话不再由「打开界面」或「点新建」提前创建。
         if self.agent.session_id.is_empty() {
-            self.main.chat.push_entry(ChatEntry::Error {
-                text: "当前没有可用会话".into(),
-            });
-            self.phase = AppPhase::Idle;
+            self.agent.pending_prompt = Some(text);
+            let request = wem_protocol::agent::session::CreateSessionRequest {
+                model: Some(self.env.model.clone()),
+                folder: Some(self.env.working_dir.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let _ = self.request_backend(BackendCommand::CreateSession { request });
             return;
         }
         let session_id = self.agent.session_id.clone();
@@ -920,7 +927,7 @@ mod tests {
             assert!(matches!(command.command, BackendCommand::Question { .. }));
             bus.send(command).unwrap();
         }
-        let result = bus.result().await.expect("后台结果");
+        let result = bus.test_result().await.expect("后台结果");
         app.apply_backend_result(result);
         let q = app
             .agent

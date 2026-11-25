@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { SidebarSlot } from '@/components/layout/SidebarSlot'
 import { ActivityBar } from '@/components/layout/ActivityBar'
-import { WorkspaceBar } from '@/components/layout/WorkspaceBar'
+import { FolderBar } from '@/components/layout/FolderBar'
 import { CommandPalette } from '@/components/CommandPalette'
 import { useTabStore } from '@/stores/tabStore'
 import { useLayoutStore } from '@/stores/layoutStore'
-import { useSpaceStore } from '@/stores/spaceStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
-import { EditorArea } from '@/components/workspace'
+import { EditorArea } from '@/components/editor-area'
 import { setManifests } from '@/plugins'
 
 function AppInner() {
@@ -46,12 +46,12 @@ function AppInner() {
     return () => window.removeEventListener('wem:navigate-doc', handler)
   }, [switchTab])
 
-  // 空间列表是全局的：文档侧栏、命令面板、对话里的 @ 引用都要知道当前在哪一个空间里，
+  // 工作空间列表是全局的：文档侧栏、命令面板、对话里的 @ 引用都要知道当前在哪一个工作空间里，
   // 所以在这里起一次，不等哪个面板挂载
-  const initSpaces = useSpaceStore((s) => s.init)
+  const initWorkspaces = useWorkspaceStore((s) => s.init)
   useEffect(() => {
-    void initSpaces()
-  }, [initSpaces])
+    void initWorkspaces()
+  }, [initWorkspaces])
 
   const loadRemote = useSettingsStore((s) => s.loadRemote)
   useEffect(() => {
@@ -82,7 +82,7 @@ function AppInner() {
 
   return (
     <div className="flex flex-col h-screen overflow-hidden bg-background text-foreground">
-      <WorkspaceBar />
+      <FolderBar />
       <div className="flex flex-1 min-h-0">
         {hasLeft && <ActivityBar side="left" />}
         {hasLeft && <SidebarSlot side="left" {...sidebarContentProps} />}

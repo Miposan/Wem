@@ -1,16 +1,16 @@
 /**
- * FileTree — 项目面板（工作空间本地目录树）
+ * FileTree — 文件夹面板（本地文件夹树）
  *
- * 文件功能即项目功能：顶部是项目对话入口（chat session——该项目与 AI
+ * 文件功能即文件夹功能：顶部是文件夹对话入口（chat session——该文件夹与 AI
  * 协作的会话，点击打开对话标签页），下方懒加载递归列出目录
  * （展开时才 readdir）。点击文件 → openTab({ type: 'file' })。
- * 无工作空间时提示选择目录。
+ * 无文件夹时提示选择目录。
  */
 
 import { useEffect, useState } from 'react'
 import { ChevronRight, File, Folder, FolderOpen, MessagesSquare } from 'lucide-react'
 import { readDir, type DirEntry } from '@/api/fs'
-import { useProjectStore } from '@/stores/projectStore'
+import { useFolderStore } from '@/stores/folderStore'
 import { useTabStore, AGENT_TAB } from '@/stores/tabStore'
 import { useAgentStore } from '@/stores/agentStore'
 
@@ -75,9 +75,9 @@ function TreeNode({ entry, depth }: { entry: DirEntry; depth: number }) {
   )
 }
 
-/** 工作空间目录树顶层：读 projectStore.dir 列出根条目 */
+/** 文件夹目录树顶层：读 folderStore.dir 列出根条目 */
 export function FileTree() {
-  const dir = useProjectStore((s) => s.dir)
+  const dir = useFolderStore((s) => s.dir)
   const openTab = useTabStore((s) => s.openTab)
   const [roots, setRoots] = useState<DirEntry[] | null>(null)
   // 切换目录时在渲染期清空旧树（官方模式，无级联渲染）
@@ -100,8 +100,8 @@ export function FileTree() {
   if (!dir) {
     return (
       <div className="px-2 py-4 text-center">
-        <p className="text-sm text-muted-foreground mb-2">尚未选择工作空间</p>
-        <p className="text-xs text-muted-foreground/60">点击顶部「选择工作空间」打开本地目录</p>
+        <p className="text-sm text-muted-foreground mb-2">尚未打开文件夹</p>
+        <p className="text-xs text-muted-foreground/60">点击顶部「打开文件夹」打开本地目录</p>
       </div>
     )
   }
@@ -112,14 +112,14 @@ export function FileTree() {
 
   return (
     <div className="p-2">
-      {/* 项目对话入口：恢复本项目会话并打开项目对话 tab（与助手 tab 分开） */}
+      {/* 文件夹对话入口：恢复本文件夹会话并打开文件夹对话 tab（与助手 tab 分开） */}
       <button
         onClick={() => {
-          void useAgentStore.getState().ensureProject()
+          void useAgentStore.getState().ensureFolder()
           openTab(AGENT_TAB)
         }}
         className="mb-2 w-full flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-2 text-sm text-foreground hover:bg-primary/20 transition-colors cursor-pointer"
-        title="打开本项目的对话"
+        title="打开本文件夹的对话"
       >
         <MessagesSquare className="h-4 w-4 shrink-0 text-primary" />
         <span className="font-medium">对话</span>
