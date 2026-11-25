@@ -129,7 +129,7 @@ mod tests {
         let lines = code_body_lines(&[Span::raw(source.clone())], 10);
         assert_eq!(lines.len(), 20, "200 列内容按 10 列折成 20 行");
         for line in &lines {
-            assert_eq!(width_of(line), 10, "{}", line.to_string());
+            assert_eq!(width_of(line), 10, "{line}");
             for span in &line.spans {
                 assert_eq!(span.style.bg, Some(theme::code_bg()));
             }

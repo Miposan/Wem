@@ -1841,8 +1841,10 @@ mod tests {
     /// 启动页/欢迎卡上——「明明有记录却像空的」
     #[test]
     fn load_result_survives_session_generation_bump() {
-        let mut state = AsyncState::default();
-        state.pending_load = Some("s2".into());
+        let mut state = AsyncState {
+            pending_load: Some("s2".into()),
+            ..AsyncState::default()
+        };
         assert!(state.enqueue(BackendCommand::LoadSession {
             session_id: "s2".into(),
         }));

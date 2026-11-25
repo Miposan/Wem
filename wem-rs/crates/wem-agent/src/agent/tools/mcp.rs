@@ -597,7 +597,10 @@ mod tests {
     #[test]
     fn unchanged_servers_are_left_alone() {
         let a = config("a", &["--x"]);
-        assert_eq!(plan_sync(&[a.clone()], &[a]), SyncPlan::default());
+        assert_eq!(
+            plan_sync(std::slice::from_ref(&a), std::slice::from_ref(&a)),
+            SyncPlan::default()
+        );
     }
 
     #[test]
@@ -614,7 +617,7 @@ mod tests {
     fn added_and_removed_servers_follow_the_config() {
         let a = config("a", &[]);
         let b = config("b", &[]);
-        let plan = plan_sync(&[a], &[b.clone()]);
+        let plan = plan_sync(&[a], std::slice::from_ref(&b));
         assert_eq!(plan.remove, vec!["a".to_string()]);
         assert_eq!(plan.connect, vec![b]);
     }
@@ -622,7 +625,8 @@ mod tests {
     #[test]
     fn duplicated_names_are_reported_and_never_connected() {
         let a = config("a", &[]);
-        let plan = plan_sync(&[a.clone()], &[a.clone(), a]);
+        let copy = a.clone();
+        let plan = plan_sync(&[copy], &[a.clone(), a]);
         assert_eq!(plan.remove, vec!["a".to_string()]);
         assert!(plan.connect.is_empty());
         assert_eq!(
