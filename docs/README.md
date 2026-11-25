@@ -4,7 +4,20 @@
 
 ## Wem 是什么
 
-Wem 是一个让你和 AI 一起工作、学习、记录的应用：一个 Coding Agent，一种叫 wemd 的文档，一个能靠插件扩展的桌面工作台。它由一个常驻内核和三个界面组成，终端、桌面、VSCode 连的是同一个内核。它要做成什么、是怎么搭起来的，在「Wem 的愿景与架构」里。
+Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、在网页上、在 VSCode 里跟它说话，它帮你读写代码、执行命令、查资料，同时把每一次对话、每一份知识都记下来。
+
+它有一个**常驻内核**（叫 daemon），所有真正的工作都在它里面做：跟模型对话、执行工具、保存会话、管理知识库。你会直接接触三个界面：终端界面（wem-tui）、网页桌面端（wem-web）、VSCode 插件端。三个界面连的是**同一个内核**，看到的是**同一份会话**：你在终端里发一条消息，网页上也能看到。
+
+```mermaid
+flowchart TB
+    tui["终端界面<br/>wem-tui"]
+    web["网页桌面端<br/>wem-web"]
+    vsc["VSCode 插件<br/>wem-vscode"]
+    daemon["内核 daemon<br/>会话 / 模型接入 / 工具 / 知识库<br/>常驻进程 · 唯一的状态权威"]
+    tui -- "同一条 WebSocket" --> daemon
+    web --> daemon
+    vsc --> daemon
+```
 
 ## 这套文档怎么组织
 
@@ -57,7 +70,7 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [01-overview/01-overview.md](01-overview/01-overview.md) | Wem 的愿景与架构：要做成什么、一个内核三个界面、七块代码和依赖的方向、一句话走过的路、事实放在哪、仓库的目录 | 定稿 |
+| [01-overview/01-overview.md](01-overview/01-overview.md) | Wem 是一个什么样的产品，以及整体架构：一个内核三个界面、七块代码和依赖的方向、一句话走过的路、事实放在哪、仓库的目录 | 定稿 |
 | [01-overview/02-agent-framework.md](01-overview/02-agent-framework.md) | agent 的框架：会话、执行体、循环各管什么，一轮对话怎么走完，四样外部能力与状态边界 | 定稿 |
 
 ### 02 协议
