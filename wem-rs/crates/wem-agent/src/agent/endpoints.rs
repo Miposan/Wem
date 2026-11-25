@@ -6,12 +6,13 @@
 //! provider 模块本身只收合流后的参数，不认识 AgentSettings。
 
 use wem_protocol::agent::provider::ProviderInfo;
+use wem_protocol::config::AgentSettings;
 
 use crate::agent::provider::{ModelRegistry, ProviderConfig};
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
-pub fn build_registry(cfg: &crate::config::AgentSettings) -> Result<ModelRegistry, String> {
+pub fn build_registry(cfg: &AgentSettings) -> Result<ModelRegistry, String> {
     let providers = build_endpoints(cfg)?;
     ModelRegistry::from_providers(providers, cfg.default_model.clone())
 }
@@ -20,7 +21,7 @@ pub fn build_registry(cfg: &crate::config::AgentSettings) -> Result<ModelRegistr
 type EndpointRoute = (ProviderConfig, ProviderInfo);
 
 /// 逐个服务商合流出 Turn 配置模板
-fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointRoute>, String> {
+fn build_endpoints(cfg: &AgentSettings) -> Result<Vec<EndpointRoute>, String> {
     let infos = resolve_infos(cfg)?;
 
     let mut providers = Vec::new();
@@ -64,7 +65,7 @@ fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointRou
 }
 
 /// providers 未配置 = 配置缺失（无内置表，端点定义全在用户配置）
-fn resolve_infos(cfg: &crate::config::AgentSettings) -> Result<Vec<ProviderInfo>, String> {
+fn resolve_infos(cfg: &AgentSettings) -> Result<Vec<ProviderInfo>, String> {
     if cfg.providers.is_empty() {
         return Err(
             "wem.json 未配置 [agent].providers（无内置端点表，需在配置文件定义 provider）".into(),
@@ -75,7 +76,7 @@ fn resolve_infos(cfg: &crate::config::AgentSettings) -> Result<Vec<ProviderInfo>
 
 /// headers 合流：局域 http_headers 先占位，全局 custom_headers 只补缺（同名不覆盖）
 fn merge_headers(
-    cfg: &crate::config::AgentSettings,
+    cfg: &AgentSettings,
     info: &ProviderInfo,
 ) -> std::collections::HashMap<String, String> {
     let mut headers = info.headers_hashmap();
@@ -88,7 +89,7 @@ fn merge_headers(
 /// 生成参数合流：思考类参数局域优先、全局兜底
 fn apply_generation_defaults(
     provider: &mut ProviderConfig,
-    cfg: &crate::config::AgentSettings,
+    cfg: &AgentSettings,
     info: &ProviderInfo,
 ) {
     provider.reasoning_effort = info
@@ -105,8 +106,8 @@ mod tests {
     use super::*;
     use wem_protocol::agent::provider::ModelInfo;
 
-    fn settings() -> crate::config::AgentSettings {
-        crate::config::AgentSettings::default()
+    fn settings() -> AgentSettings {
+        AgentSettings::default()
     }
 
     fn deepseek_like() -> ProviderInfo {

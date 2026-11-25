@@ -22,9 +22,9 @@ use rmcp::model::ClientInfo;
 use rmcp::service::{NotificationContext, RoleClient};
 use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::{Mutex, mpsc};
+use wem_protocol::config::McpServerConfig;
 
 use super::{Tool, ToolContext, ToolResult};
-use crate::config::McpServerConfig;
 
 // ─── Discovered Tool Info ──────────────────────────────────────────
 

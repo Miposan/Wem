@@ -8,8 +8,8 @@ use wem_agent::agent::hooks::HookEngine;
 use wem_agent::agent::provider::ModelRegistry;
 use wem_agent::agent::tools::{McpManager, ToolRegistry};
 use wem_agent::agent::{SessionManager, SessionManagerConfig};
-use wem_agent::config::Config;
 use wem_agent::repo::Db;
+use wem_protocol::config::Config;
 
 use crate::DaemonState;
 use crate::knowledge::Knowledge;
