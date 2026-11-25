@@ -11,12 +11,12 @@
 
 use std::path::Path;
 
-use super::ToolContext;
+use super::context::ToolContext;
 use super::file_tracker::VerifyError;
 
 /// 编辑前校验：文件已存在时必须「本 agent 读过且内容指纹一致」——未读过或
 /// 被外部改过一律拒绝并要求先 read_file；文件不存在（新建）直接放行。
-pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result<(), String> {
+pub(crate) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result<(), String> {
     let Ok(meta) = tokio::fs::metadata(path).await else {
         return Ok(()); // 新建：无既有内容可覆盖，无需先读
     };
@@ -41,7 +41,7 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
 /// 别的 agent 动过）只刷新指纹后放行——补丁按上下文匹配，上下文对不上它
 /// 自己会失败；一律拒绝只是纯摩擦（实测这条占补丁失败的大头）。
 /// 返回 true = 刷新过指纹，调用方在结果里提一句，让模型知道文件被别人动过
-pub(super) async fn refresh_for_patch(ctx: &ToolContext, path: &Path) -> Result<bool, String> {
+pub(crate) async fn refresh_for_patch(ctx: &ToolContext, path: &Path) -> Result<bool, String> {
     let Ok(meta) = tokio::fs::metadata(path).await else {
         return Ok(false); // 新建：无既有内容可覆盖
     };
@@ -72,7 +72,7 @@ pub(super) async fn refresh_for_patch(ctx: &ToolContext, path: &Path) -> Result<
 }
 
 /// 落盘后记录内容指纹（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
-pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
+pub(crate) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
     if let Ok(meta) = tokio::fs::metadata(path).await
         && let Ok(bytes) = tokio::fs::read(path).await
     {
@@ -88,7 +88,7 @@ pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
 
 /// 删除成功后清掉追踪条目——留下的指纹描述的是已不存在的文件。
 /// 与 touch_after_edit 成对：写完记状态、删完忘状态
-pub(super) fn forget_after_delete(ctx: &ToolContext, path: &Path) {
+pub(crate) fn forget_after_delete(ctx: &ToolContext, path: &Path) {
     ctx.resources
         .file_tracker
         .clear(&ctx.ident.agent_id, path, &ctx.env.working_dir);
@@ -105,7 +105,7 @@ pub(super) fn forget_after_delete(ctx: &ToolContext, path: &Path) {
 ///
 /// 行号来自 similar 的 old_index/new_index（1-based），
 /// 供模型引用「改的是第几行」，也让 UI 渲染更清晰。
-pub(super) fn compute_diff(old: &str, new: &str) -> String {
+pub(crate) fn compute_diff(old: &str, new: &str) -> String {
     use similar::{ChangeTag, TextDiff};
     let diff = TextDiff::from_lines(old, new);
     let mut added = 0u32;

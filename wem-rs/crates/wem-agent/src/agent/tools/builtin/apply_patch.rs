@@ -21,10 +21,10 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{
-    FsTool, Tool, ToolContext, ToolResult, edit_guard, parse_tool_args, paths::resolve_path,
-    schema_for,
+use crate::agent::tools::layer::{
+    FsTool, Tool, ToolContext, ToolResult, edit_guard, parse_tool_args, schema_for,
 };
+use crate::agent::tools::shared::paths::resolve_path;
 
 /// harness 限制：单个 patch 最大文件数（超过直接拒绝，提示拆包）
 const MAX_FILES_PER_PATCH: usize = 20;
@@ -117,7 +117,7 @@ fn parse_header(line: &str, header: &str) -> Option<String> {
 /// patch 涉及的目标文件清单（按出现序去重）。只认文件操作头、不校验
 /// hunks——压缩摘要用它提取「动过哪些文件」这一既成事实，patch 是否
 /// 合法可执行与事实记录无关
-pub fn patch_targets(patch: &str) -> Vec<String> {
+pub(crate) fn patch_targets(patch: &str) -> Vec<String> {
     const HEADERS: [&str; 3] = ["*** Update File:", "*** Add File:", "*** Delete File:"];
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -528,7 +528,7 @@ async fn execute_delete(path: &str, ctx: &ToolContext) -> FileResult {
 
 // ─── Tool 实现 ────────────────────────────────────────────────
 
-pub struct ApplyPatch;
+pub(crate) struct ApplyPatch;
 
 #[derive(Deserialize, JsonSchema)]
 struct ApplyPatchArgs {
@@ -675,7 +675,7 @@ impl FsTool for ApplyPatch {
     }
 }
 
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     reg.register_fs(ApplyPatch);
 }
 
@@ -694,7 +694,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("a.txt");
         std::fs::write(&target, "alpha\nbeta\n").unwrap();
-        let ctx = super::super::test_support::test_ctx(&dir);
+        let ctx = crate::agent::tools::layer::test_support::test_ctx(&dir);
 
         // 模拟 read_file 记过指纹
         let bytes = std::fs::read(&target).unwrap();
@@ -703,7 +703,7 @@ mod tests {
             &target,
             &ctx.env.working_dir,
             bytes.len() as u64,
-            super::super::file_tracker::content_hash(&bytes),
+            crate::agent::tools::layer::file_tracker::content_hash(&bytes),
         );
 
         // 外部重写（格式化工具的典型效果：文件变了、要改的那几行还在）
@@ -745,7 +745,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("old.txt");
         std::fs::write(&target, "bye\n").unwrap();
-        let ctx = super::super::test_support::test_ctx(&dir);
+        let ctx = crate::agent::tools::layer::test_support::test_ctx(&dir);
         let patch = "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch";
 
         // 未读过：拒绝删除，文件原样保留
@@ -763,7 +763,7 @@ mod tests {
             &target,
             &ctx.env.working_dir,
             bytes.len() as u64,
-            super::super::file_tracker::content_hash(&bytes),
+            crate::agent::tools::layer::file_tracker::content_hash(&bytes),
         );
         let r = ApplyPatch
             .execute(serde_json::json!({ "patch": patch }), &ctx)

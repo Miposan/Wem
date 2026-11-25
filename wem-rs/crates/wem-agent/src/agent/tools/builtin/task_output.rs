@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     reg.register_in(
         crate::agent::source_id::SourceId::builtin("tasks"),
         std::sync::Arc::new(TaskOutput::default()),
@@ -22,7 +22,7 @@ const OUTPUT_CHECK_MIN_INTERVAL: std::time::Duration = std::time::Duration::from
 const MAX_TASK_IDS_PER_CALL: usize = 5;
 
 #[derive(Default)]
-pub struct TaskOutput {
+pub(crate) struct TaskOutput {
     /// task_id → 最近一次读输出的时刻（工具集进程内单例，任务 id 全局唯一）。
     /// 只节流「运行中」的重复查看；已结束的任务随便读（查结果没有轮询问题）
     recent_checks: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,

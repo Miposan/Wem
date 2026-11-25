@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// 内容指纹：决定「文件内容是否真的变了」，与时间戳无关。
 /// 编辑器重写同样内容、git checkout、格式化工具原样回写都会刷新 mtime，
 /// 但内容没变——把它们当成「被改过」是纯误报
-pub fn content_hash(bytes: &[u8]) -> u64 {
+pub(crate) fn content_hash(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
@@ -188,7 +188,7 @@ impl std::fmt::Display for VerifyError {
 /// - 相对路径按会话工作目录补全（模型两种写法都可能给出）
 /// - 分隔符统一为 '/'，折叠重复分隔符，去掉末尾分隔符
 /// - Windows 大小写不敏感：整体小写化（盘符与目录都按小写比）
-pub fn path_key(path: &Path, working_dir: &Path) -> PathBuf {
+pub(crate) fn path_key(path: &Path, working_dir: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {

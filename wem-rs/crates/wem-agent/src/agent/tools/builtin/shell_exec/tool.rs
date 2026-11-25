@@ -1,19 +1,13 @@
-//! shell_exec 工具。同目录四件：这里声明工具与输入策略（拦住拿 shell 当定时器
-//! 的纯等待、生成人可读摘要）；args 解析模型参数；facts 给权限引擎交命令事实；
-//! exec 编排前台等待与转后台。解释器差异与命令拼装在 agent::shell（平台进程层）。
-
-mod args;
-mod exec;
-mod facts;
+//! shell_exec 工具本体：声明、输入策略、Tool 与 ShellTool 实现、注册入口。
 
 use async_trait::async_trait;
 
 use crate::agent::shell::current_prompt;
 use crate::agent::tools::{ShellTool, Tool, ToolContext, ToolResult, schema_for};
 
-use args::{ShellExecArgs, parse_invocation};
+use super::args::{ShellExecArgs, parse_invocation};
 
-pub struct ShellExec;
+pub(crate) struct ShellExec;
 
 /// 纯等待到这个秒数就拒绝：拿 shell 当定时器用是反面用法（脚本内部的
 /// 短等待如 sleep 0.4 属正常技巧，放行）
@@ -103,13 +97,13 @@ impl Tool for ShellExec {
             Ok(invocation) => invocation,
             Err(error) => return ToolResult::error(error),
         };
-        exec::execute_invocation(invocation, ctx).await
+        super::exec::execute_invocation(invocation, ctx).await
     }
 }
 
 impl ShellTool for ShellExec {
     fn command_target(&self, args: &serde_json::Value) -> Option<String> {
-        facts::command_target(args)
+        super::facts::command_target(args)
     }
 }
 
@@ -278,7 +272,7 @@ fn parse_seconds(text: &str) -> Option<f64> {
         .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     reg.register_shell(ShellExec);
 }
 

@@ -293,7 +293,7 @@ pub(crate) fn usage_hint(tool: &dyn Tool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tools::current_time::CurrentTime;
+    use crate::agent::tools::builtin::current_time::CurrentTime;
 
     #[test]
     fn legal_json_passes_untouched() {

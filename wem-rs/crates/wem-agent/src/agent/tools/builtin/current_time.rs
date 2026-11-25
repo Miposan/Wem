@@ -7,9 +7,9 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolContext, ToolResult, schema_for};
+use crate::agent::tools::layer::{Tool, ToolContext, ToolResult, schema_for};
 
-pub struct CurrentTime;
+pub(crate) struct CurrentTime;
 
 /// 无参数工具：空参数结构（schemars 生成 {"type":"object"}，LLM 无需传参）
 #[derive(Deserialize, JsonSchema)]
@@ -45,7 +45,7 @@ impl Tool for CurrentTime {
     }
 }
 
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     reg.register_in(
         crate::agent::source_id::SourceId::builtin("system"),
         std::sync::Arc::new(CurrentTime),

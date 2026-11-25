@@ -7,14 +7,14 @@ use serde_json::Value;
 
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     reg.register_in(
         crate::agent::source_id::SourceId::builtin("tasks"),
         std::sync::Arc::new(TaskTerminate),
     );
 }
 
-pub struct TaskTerminate;
+pub(crate) struct TaskTerminate;
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskTerminateArgs {

@@ -7,7 +7,7 @@ use wem_protocol::agent::message::ContentBlock;
 use crate::agent::tools::ToolContext;
 
 use super::image::read_image;
-use super::{DEFAULT_MAX_LINES, MAX_LINE_CHARS};
+use super::tool::{DEFAULT_MAX_LINES, MAX_LINE_CHARS};
 
 /// 单个文件的读取产出（多文件批量时逐段拼接）
 pub(super) struct FileSection {

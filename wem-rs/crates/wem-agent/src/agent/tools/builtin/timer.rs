@@ -16,13 +16,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 use crate::agent::tasks::Notice;
+use crate::agent::tools::layer::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// 单次定时上限：一小时。更长的等待应落在任务通知上，而不是定时器
 const MAX_AFTER_SECS: u64 = 3600;
 
-pub struct Timer;
+pub(crate) struct Timer;
 
 #[derive(Deserialize, JsonSchema)]
 struct TimerArgs {
@@ -109,7 +109,7 @@ impl Tool for Timer {
     }
 }
 
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     reg.register_in(
         crate::agent::source_id::SourceId::builtin("system"),
         std::sync::Arc::new(Timer),

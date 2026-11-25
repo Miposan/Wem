@@ -345,11 +345,11 @@ impl McpManager {
     }
 
     /// 订阅 server 的 tools/list_changed，并原子刷新全局 ToolRegistry。
-    pub fn spawn_refresh(self: Arc<Self>, registry: Arc<super::ToolRegistry>) {
+    pub fn spawn_refresh(self: Arc<Self>, registry: Arc<super::registry::ToolRegistry>) {
         tokio::spawn(async move { self.run_refresh(registry).await });
     }
 
-    async fn run_refresh(self: Arc<Self>, registry: Arc<super::ToolRegistry>) {
+    async fn run_refresh(self: Arc<Self>, registry: Arc<super::registry::ToolRegistry>) {
         let Some(mut changes) = self.change_rx.lock().await.take() else {
             return;
         };
@@ -363,7 +363,7 @@ impl McpManager {
     async fn refresh_server(
         &self,
         server: &str,
-        registry: &super::ToolRegistry,
+        registry: &super::registry::ToolRegistry,
     ) -> Result<(), String> {
         let handle = {
             let servers = self.servers.read().unwrap_or_else(|e| e.into_inner());
@@ -389,7 +389,7 @@ impl McpManager {
     pub async fn sync(
         &self,
         desired: &[McpServerConfig],
-        registry: &super::ToolRegistry,
+        registry: &super::registry::ToolRegistry,
     ) -> Vec<(String, String)> {
         let _serial = self.syncing.lock().await;
         let current: Vec<McpServerConfig> = self
@@ -419,7 +419,7 @@ impl McpManager {
 
     /// 断开并移除一个 server。先退役再断开：旧工具快照里的调用不会把它
     /// 重连回来；最后才把整组工具移出注册表
-    async fn remove_server(&self, name: &str, registry: &super::ToolRegistry) {
+    async fn remove_server(&self, name: &str, registry: &super::registry::ToolRegistry) {
         let handle = {
             let mut servers = self.servers.write().unwrap_or_else(|e| e.into_inner());
             let Some(index) = servers.iter().position(|(config, _)| config.name == name) else {
@@ -429,7 +429,7 @@ impl McpManager {
         };
         handle.retire();
         handle.disconnect().await;
-        registry.remove_origin(&super::ToolOrigin::Mcp {
+        registry.remove_origin(&super::registry::ToolOrigin::Mcp {
             server: name.to_string(),
         });
         tracing::info!("MCP server '{name}' disconnected and removed");
@@ -440,7 +440,7 @@ impl McpManager {
     async fn install_server(
         &self,
         config: &McpServerConfig,
-        registry: &super::ToolRegistry,
+        registry: &super::registry::ToolRegistry,
     ) -> Result<(), String> {
         let (handle, discovered) = Self::connect_server(config, self.changes.clone()).await?;
         let count = discovered.len();
@@ -672,7 +672,7 @@ mod tests {
             eprintln!("跳过：机器上没有 node，起不了测试用的 MCP server 脚本");
             return;
         }
-        let registry = super::super::ToolRegistry::new();
+        let registry = super::super::registry::ToolRegistry::new();
         let manager = McpManager::new();
 
         // 新加：连上并装进注册表

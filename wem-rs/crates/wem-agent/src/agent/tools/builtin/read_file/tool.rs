@@ -1,3 +1,5 @@
+//! read_file 工具本体：声明、分页与超长行策略、Tool 与 FsTool 实现、注册入口。
+
 //! read_file — 按行号视图读文件；图片走多模态通道。
 
 use std::path::{Path, PathBuf};
@@ -10,22 +12,19 @@ use crate::agent::tools::paths::resolve_path;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// read_file 缺省分页上限（不显式传 limit 时的最大行数；对齐 Claude Code 的 2000）
-const DEFAULT_MAX_LINES: usize = 2000;
+pub(super) const DEFAULT_MAX_LINES: usize = 2000;
 /// 单行显示上限（超长行截断——压缩产物一行几 MB）
-const MAX_LINE_CHARS: usize = 2000;
+pub(super) const MAX_LINE_CHARS: usize = 2000;
 /// 单次调用最多读几个文件：多文件一次取省掉每轮一次完整请求；再多是手滑
 const MAX_FILES_PER_READ: usize = 10;
 
-mod image;
-mod lines;
+use super::lines::read_one;
 
-use lines::read_one;
-
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     reg.register_fs(FileRead);
 }
 
-pub struct FileRead;
+pub(crate) struct FileRead;
 
 #[derive(Deserialize, JsonSchema)]
 struct FileReadArgs {

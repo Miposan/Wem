@@ -215,7 +215,9 @@ fn extract_file_paths(messages: &[Message]) -> String {
             if let ContentBlock::ToolUse { name, input, .. } = block {
                 if name == "apply_patch" {
                     if let Some(patch) = input.get("patch").and_then(|v| v.as_str()) {
-                        paths.extend(crate::agent::tools::apply_patch::patch_targets(patch));
+                        paths.extend(crate::agent::tools::builtin::apply_patch::patch_targets(
+                            patch,
+                        ));
                     }
                 } else if let Some(p) = input.get("path").and_then(|v| v.as_str()) {
                     paths.insert(p.to_string());

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{
+use crate::agent::tools::layer::{
     HistoryQuery, HistoryRecord, HistorySearchHit, Tool, ToolContext, ToolResult, parse_tool_args,
     schema_for,
 };
@@ -17,7 +17,7 @@ const MAX_CONTEXT: usize = 3;
 const MAX_RECORD_CHARS: usize = 1_600;
 const MAX_RESULT_CHARS: usize = 24_000;
 
-pub struct HistorySearch;
+pub(crate) struct HistorySearch;
 
 #[derive(Deserialize, JsonSchema)]
 struct HistorySearchArgs {
@@ -233,7 +233,7 @@ fn head_clip(text: &str, max_chars: usize) -> String {
     format!("{head}…")
 }
 
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     reg.register_in(
         crate::agent::source_id::SourceId::builtin("history"),
         std::sync::Arc::new(HistorySearch),

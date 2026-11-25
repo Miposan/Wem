@@ -10,7 +10,7 @@ use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema
 /// 单条搜索结果的摘要截断
 const MAX_SNIPPET_CHARS: usize = 500;
 
-pub struct WebSearch {
+pub(crate) struct WebSearch {
     client: reqwest::Client,
     api_key: String,
     max_results: usize,
@@ -38,7 +38,7 @@ struct TavilyResponse {
 
 impl WebSearch {
     /// 按配置构造：配置存在且 env_key 指向的环境变量非空才返回 Some（否则不注册）。
-    pub fn from_search_config(ws: &wem_protocol::config::WebSearchConfig) -> Option<Self> {
+    pub(crate) fn from_search_config(ws: &wem_protocol::config::WebSearchConfig) -> Option<Self> {
         let api_key = std::env::var(&ws.env_key).ok()?;
         if api_key.trim().is_empty() {
             return None;

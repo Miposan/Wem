@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
-use super::{ToolContext, ToolEnv, ToolIdent, ToolResources};
+use super::context::{ToolContext, ToolEnv, ToolIdent, ToolResources};
 use crate::agent::runtime::ExecutionResources;
 
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
-pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
+pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
     let progress = crate::agent::event_stream::AgentEventStream::new("test", "main");
     let (roster_tx, _) = tokio::sync::broadcast::channel(1);
     let execution = Arc::new(ExecutionResources::for_session(
@@ -63,8 +63,11 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
 
 struct EmptyHistory;
 
-impl super::HistoryQuerySource for EmptyHistory {
-    fn search(&self, _query: super::HistoryQuery) -> Result<Vec<super::HistorySearchHit>, String> {
+impl super::context::HistoryQuerySource for EmptyHistory {
+    fn search(
+        &self,
+        _query: super::context::HistoryQuery,
+    ) -> Result<Vec<super::context::HistorySearchHit>, String> {
         Ok(Vec::new())
     }
 }
@@ -73,7 +76,7 @@ impl super::HistoryQuerySource for EmptyHistory {
 struct NoAnswer;
 
 #[async_trait::async_trait]
-impl super::AskSink for NoAnswer {
+impl super::context::AskSink for NoAnswer {
     async fn ask(
         &self,
         _questions: Vec<wem_protocol::agent::event::UserQuestion>,

@@ -12,7 +12,7 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Web 自身的内容上限；执行链仍会对超限正文做统一落盘。
 const MAX_OUTPUT_CHARS: usize = 40_000;
 
-pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
     match http_client() {
         Ok(client) => reg.register_in(
             crate::agent::source_id::SourceId::builtin("web"),
@@ -22,7 +22,7 @@ pub(crate) fn register(reg: &super::registry::ToolRegistry) {
     }
 }
 
-pub struct WebFetch {
+pub(crate) struct WebFetch {
     client: reqwest::Client,
 }
 

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::agent::estimate::estimate_tool;
 use crate::agent::provider::ToolDef;
 
-use super::{ToolEntry, ToolRegistry};
+use super::registry::{ToolEntry, ToolRegistry};
 
 /// 裁剪时要考虑的角色
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub enum ToolRole {
 }
 
 /// 主 agent 不能持有的工具：子 Agent 向主 Agent 的单向通道。
-pub const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &["send_to_main"];
+pub(crate) const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &["send_to_main"];
 
 /// agent 之间的协议通道与池位管理：运行时结构，不是可选能力。
 /// 白名单可以裁掉工具能力，但不能裁掉回传通道——子 agent 若拿不到
@@ -36,7 +36,7 @@ const PROTOCOL_TOOLS: &[&str] = &[
 
 /// 子 agent 不能持有的工具：Agent 管理与用户交互只属于主 Agent；
 /// 子 Agent 之间不能直接派活或通信。
-pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
+pub(crate) const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
     "spawn_agent",
     "agent_list",
     "fork_current",
@@ -47,7 +47,7 @@ pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
 
 /// 直接进入模型声明面的核心来源。它们是 coding agent 的基础能力，
 /// 不需要 source_set_enabled。
-pub const CORE_SOURCE_IDS: &[&str] = &[
+pub(crate) const CORE_SOURCE_IDS: &[&str] = &[
     "builtin:filesystem",
     "builtin:search",
     "builtin:shell",
