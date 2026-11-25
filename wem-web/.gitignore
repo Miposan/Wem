@@ -22,4 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-# Electron 构建产物\out
+# Electron 构建产物
+out
+
+# e2e 自测台的截图
+e2e/shots/
