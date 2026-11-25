@@ -70,7 +70,7 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [01-overview/01-overview.md](01-overview/01-overview.md) | Wem 是一个什么样的产品，以及整体架构：一个内核三个界面、七块代码和依赖的方向、一句话走过的路、事实放在哪、仓库的目录 | 定稿 |
+| [01-overview/01-overview.md](01-overview/01-overview.md) | Wem 是什么，以及整体架构：四个场景、系统由什么组成、内核与界面、文件夹和工作空间、七块代码、仓库的代码架构、内核内部的分工、四条主线、事实放在哪、扩展点、架构不变量、差距与走法 | 定稿 |
 | [01-overview/02-agent-framework.md](01-overview/02-agent-framework.md) | agent 的框架：会话、执行体、循环各管什么，一轮对话怎么走完，四样外部能力与状态边界 | 定稿 |
 
 ### 02 协议
