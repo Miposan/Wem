@@ -10,17 +10,20 @@ import type { BlockNode } from '@/types/knowledge'
 interface EditorSession {
   /** 打开的文档。没有打开的是 null。 */
   docId: string | null
+  /** 它所在的空间。没有打开的是 null。 */
+  space: string | null
   title: string
   /** 文档根下的块。 */
   tree: BlockNode[]
   /** 光标所在的块。 */
   focusBlockId: string | null
   /** 要跳过去停下的块。 */
-  target: { docId: string; blockId: string | null } | null
+  target: { space: string; docId: string; blockId: string | null } | null
 }
 
 export const useEditorSession = create<EditorSession>(() => ({
   docId: null,
+  space: null,
   title: '',
   tree: [],
   focusBlockId: null,
@@ -28,8 +31,8 @@ export const useEditorSession = create<EditorSession>(() => ({
 }))
 
 /** 请求停到某一篇文档的某个块上。blockId 不给就停在开头。 */
-export function goTo(docId: string, blockId: string | null = null): void {
-  useEditorSession.setState({ target: { docId, blockId } })
+export function goTo(space: string, docId: string, blockId: string | null = null): void {
+  useEditorSession.setState({ target: { space, docId, blockId } })
 }
 
 /** 编辑器到位之后调用，请求作废。 */

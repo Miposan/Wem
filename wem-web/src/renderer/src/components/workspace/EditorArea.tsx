@@ -22,7 +22,7 @@ const CLICK_SUPPRESS_MS = 300
 function TabContent({ tab }: { tab: TabInfo }) {
   switch (tab.type) {
     case 'document':
-      return <EditorPage documentId={tab.id} />
+      return tab.space ? <EditorPage documentId={tab.id} space={tab.space} /> : null
     case 'file':
       return tab.filePath ? <FileViewer filePath={tab.filePath} /> : null
     case 'agent':

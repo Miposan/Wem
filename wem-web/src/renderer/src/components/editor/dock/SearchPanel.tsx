@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Search } from 'lucide-react'
 import { listDocuments, searchBlocks } from '@/api/knowledge'
+import { useEditorSession } from '@/components/editor/core/session'
 import { Input } from '@/components/ui/input'
 import type { SearchHit } from '@/types/knowledge'
 import { cn } from '@/lib/utils'
@@ -32,6 +33,7 @@ function groupByDoc(hits: SearchHit[], titles: ReadonlyMap<string, string>): Hit
 }
 
 export function SearchPanel() {
+  const space = useEditorSession((s) => s.space)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [result, setResult] = useState<{ query: string; hits: SearchHit[] } | null>(null)
@@ -45,8 +47,9 @@ export function SearchPanel() {
   }, [trimmed])
 
   useEffect(() => {
+    if (!space) return
     let cancelled = false
-    listDocuments()
+    listDocuments(space)
       .then((docs) => {
         if (!cancelled) setTitles(new Map(docs.map((d) => [d.doc_id, d.title])))
       })
@@ -54,12 +57,12 @@ export function SearchPanel() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [space])
 
   useEffect(() => {
-    if (!debounced) return
+    if (!space || !debounced) return
     let cancelled = false
-    searchBlocks(debounced, undefined, SEARCH_LIMIT)
+    searchBlocks(space, debounced, undefined, SEARCH_LIMIT)
       .then((hits) => {
         if (cancelled) return
         setResult({ query: debounced, hits })
@@ -71,7 +74,7 @@ export function SearchPanel() {
     return () => {
       cancelled = true
     }
-  }, [debounced])
+  }, [debounced, space])
 
   // 只拿和当前输入对得上的结果，旧词的结果在搜新词时不露面
   const outcome = useMemo(() => {
@@ -80,7 +83,9 @@ export function SearchPanel() {
   }, [result, trimmed, titles])
 
   let body: ReactNode
-  if (!trimmed) {
+  if (!space) {
+    body = <p className={HINT}>没有打开的文档</p>
+  } else if (!trimmed) {
     body = <p className={HINT}>输入关键词，搜所有文档的正文</p>
   } else if (!outcome) {
     body = <p className={cn(HINT, error && 'text-destructive')}>{error ? `搜索失败：${error}` : '搜索中…'}</p>
@@ -103,7 +108,7 @@ export function SearchPanel() {
             {group.hits.map((hit) => (
               <button
                 key={hit.block_id}
-                onClick={() => openDocAtBlock(group.docId, group.title, hit.block_id)}
+                onClick={() => openDocAtBlock(space, group.docId, group.title, hit.block_id)}
                 className="block w-full cursor-pointer rounded-md px-2 py-1 text-left text-xs text-foreground hover:bg-accent/50"
                 title={hit.body}
               >

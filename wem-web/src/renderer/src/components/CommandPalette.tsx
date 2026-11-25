@@ -8,6 +8,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import { FilePlus, FileText, MessagesSquare, Puzzle, Search, Sparkles } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
 import { useTabStore, AGENT_TAB, ASSISTANT_TAB } from '@/stores/tabStore'
+import { useSpaceStore } from '@/stores/spaceStore'
 import { usePluginStore } from '@/stores/pluginStore'
 import { useAgentStore } from '@/stores/agentStore'
 import { ensurePluginLoaded, openPluginPage } from '@/plugins/host'
@@ -29,7 +30,6 @@ export function CommandPalette({
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
-  const [docs, setDocs] = useState<DocumentSummary[]>([])
   const [selectedIndex, setSelectedIndex] = useState(0)
   // 记录上次打开状态：open 由 false→true 时在渲染期重置输入态（官方模式，无级联渲染）
   const [wasOpen, setWasOpen] = useState(open)
@@ -41,6 +41,7 @@ export function CommandPalette({
     }
   }
   const openTab = useTabStore((s) => s.openTab)
+  const space = useSpaceStore((s) => s.current)
 
   // 插件命令：manifest 声明的页面（未加载也可打开）+ 已注册命令（已加载插件）
   const pluginManifests = usePluginStore((s) => s.manifests)
@@ -68,23 +69,30 @@ export function CommandPalette({
     return [...pageCmds, ...regCmds]
   }, [pluginManifests, pluginCommands, onClose])
 
-  // 打开时拉取文档列表（外部系统订阅，setState 在回调里 = 合法）
-  useEffect(() => {
-    if (!open) return
-    let cancelled = false
-    knowledgeApi.listDocuments().then((d) => { if (!cancelled) setDocs(d) }).catch(() => {})
-    return () => { cancelled = true }
-  }, [open])
+  // 列出来的文档和它们所在的空间；换空间后旧的那份不显示
+  const [docList, setDocList] = useState<{ space: string | null; docs: DocumentSummary[] }>({
+    space: null,
+    docs: [],
+  })
+  const docs = useMemo(() => (docList.space === space ? docList.docs : []), [docList, space])
 
-  const handleCreateDoc = useCallback(async () => {
-    const { document: doc } = await knowledgeApi.createDocument('无标题文档')
-    openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document' })
+  // 打开时拉取当前空间的文档列表（外部系统订阅，setState 在回调里 = 合法）
+  useEffect(() => {
+    if (!open || !space) return
+    let cancelled = false
+    knowledgeApi.listDocuments(space).then((docs) => { if (!cancelled) setDocList({ space, docs }) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [open, space])
+
+  const handleCreateDoc = useCallback(async (space: string) => {
+    const { document: doc } = await knowledgeApi.createDocument(space, '无标题文档')
+    openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document', space })
     onClose()
   }, [openTab, onClose])
 
   const handleOpenDoc = useCallback(
-    (doc: DocumentSummary) => {
-      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document' })
+    (space: string, doc: DocumentSummary) => {
+      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document', space })
       onClose()
     },
     [openTab, onClose],
@@ -115,18 +123,21 @@ export function CommandPalette({
         },
       },
     ]
-    const builtIn: Command[] = [
-      { id: 'new-doc', label: '新建文档', icon: FilePlus, action: handleCreateDoc },
-    ]
-    const docCmds: Command[] = docs.map((d) => ({
-      id: `doc-${d.doc_id}`,
-      label: d.title || '无标题',
-      icon: FileText,
-      action: () => handleOpenDoc(d),
-      hint: '文档',
-    }))
+    // 没有打开的空间，就没有文档可建、可列
+    const builtIn: Command[] = space
+      ? [{ id: 'new-doc', label: '新建文档', icon: FilePlus, action: () => handleCreateDoc(space) }]
+      : []
+    const docCmds: Command[] = space
+      ? docs.map((d) => ({
+          id: `doc-${d.doc_id}`,
+          label: d.title || '无标题',
+          icon: FileText,
+          action: () => handleOpenDoc(space, d),
+          hint: '文档',
+        }))
+      : []
     return [...builtIn, ...chatCmds, ...docCmds, ...pluginCmds]
-  }, [docs, handleCreateDoc, handleOpenDoc, pluginCmds, openTab, onClose])
+  }, [space, docs, handleCreateDoc, handleOpenDoc, pluginCmds, openTab, onClose])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

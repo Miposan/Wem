@@ -36,6 +36,9 @@ export const rpcMethods = {
   agent_config_read: "agent.config.read",
   agent_config_write: "agent.config.write",
   agent_provider_models: "agent.provider.models",
+  spaces_open: "spaces.open",
+  spaces_list: "spaces.list",
+  spaces_close: "spaces.close",
   documents_list: "documents.list",
   documents_get: "documents.get",
   documents_create: "documents.create",
@@ -66,4 +69,5 @@ export const rpcNotifications = {
   session_metadata: "session.metadata",
   document_changed: "document.changed",
   document_deleted: "document.deleted",
+  spaces_changed: "spaces.changed",
 } as const;

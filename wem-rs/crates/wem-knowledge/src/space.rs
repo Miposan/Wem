@@ -1,4 +1,7 @@
-//! 空间：一个装着文档包的文件夹，和它的索引。文件夹是事实，索引跟着它走。
+//! 空间：一个文件夹，加上放在它里面的 `.wem` 目录。形状和 git 仓库一样。
+//!
+//! 文件夹里是事实：文档包一篇一个文件，别的文件随用户放。`.wem` 里是从这些文件算出来的
+//! 东西，现在只有索引库。删掉 `.wem`，文件夹就不再是空间，文档一个不少。
 //!
 //! 它是文档唯一的写入口。改一篇文档只有一条路：打开包、在树上改、存盘、重建这一篇的索引。
 //! 这几步拆到别处就保证不了一起成功，所以都收在这里。
@@ -13,8 +16,9 @@
 //!   两边的正文一样不一样都这样
 //! - 索引里有、磁盘上没有的文档：删掉它的行
 //! - 打不开的包跳过，别的文档照常扫，记进 broken 由调用方记日志；它在索引里原来的行不动
+//! - 某个文件夹自己是一个空间（里面有 .wem）的，不往下扫，它的文档只属于它自己
 //!
-//! 路径按空间根的相对路径记，整个空间搬走也不会断。
+//! 路径按空间根的相对路径记，索引跟着文件夹走，整个空间搬走也不会断。
 //! 只读索引的事不在这里，列文档、搜正文、查反链直接问索引。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,12 +32,19 @@ use crate::ops::OpError;
 use crate::wemd::{Asset, AssetId, DocTree, EXTENSION, Package, PackageError, new_id};
 use wem_protocol::knowledge::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 
-/// 空间根下不扫的三个目录，它们各有自己的管理方式。
-pub(crate) const RESERVED: [&str; 3] = ["assets", "widgets", "plugins"];
+/// 空间自己的目录，放在空间根下，和 git 的 `.git` 同一个位置。
+pub const META_DIR: &str = ".wem";
+
+/// 索引库在 `.wem` 里的文件名。
+pub const INDEX_FILE: &str = "index.sqlite";
+
+/// `.wem` 自带的忽略规则。有了它，整个目录不出现在 git 的状态里，Wem 不用去改用户的
+/// `.gitignore`。想把某个文件留在版本库里，比如空间的设置，在这个文件里加一行例外。
+const GITIGNORE: &str = "*\n";
 
 // ─── 空间 ────────────────────────────────────────────────────────
 
-/// 一个装着文档包的文件夹，和它的索引。
+/// 一个文件夹，和它 `.wem` 里的索引。
 ///
 /// 空间自己不管并发：同一个空间同一时间只能有一个调用方在改，由持有它的人保证，
 /// daemon 用一把锁。
@@ -72,6 +83,32 @@ pub enum SpaceError {
         #[source]
         source: OpError,
     },
+    #[error("打不开文件夹 {path}: {source}")]
+    OpenRoot {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{path} 不是一个文件夹")]
+    NotAFolder { path: PathBuf },
+    #[error("建不了 {path}: {source}")]
+    CreateMeta {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("写不了 {path}: {source}")]
+    WriteIgnore {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("打开 {path} 里的索引库失败: {source}")]
+    OpenIndex {
+        path: PathBuf,
+        #[source]
+        source: wem_db::DbInitError,
+    },
     #[error("{doc_id} 在你读过之后被别人改过了，重读之后再改")]
     Stale { doc_id: String },
     #[error(transparent)]
@@ -105,11 +142,55 @@ pub struct BrokenPackage {
 }
 
 impl Space {
+    /// 拿一个现成的索引拼一个空间。测试用，正式使用走 open。
     pub fn new(root: impl Into<PathBuf>, index: IndexStore) -> Self {
         Self {
             root: root.into(),
             index,
         }
+    }
+
+    /// 打开一个文件夹成为空间：在里面建 `.wem` 和它的忽略规则，打开 `.wem` 里的索引库。
+    ///
+    /// 文件夹必须已经在。除此之外不往文件夹里写任何东西，原来有什么都不动。
+    /// 这里不扫描，索引和磁盘的对齐由调用方扫一遍完成。
+    pub fn open(root: &Path) -> Result<Self, SpaceError> {
+        // Windows 上系统给的规范路径带着 \\?\ 前缀。给界面看、在接口里传都不合适，去掉
+        let root = dunce::canonicalize(root).map_err(|source| SpaceError::OpenRoot {
+            path: root.to_path_buf(),
+            source,
+        })?;
+        if !root.is_dir() {
+            return Err(SpaceError::NotAFolder { path: root });
+        }
+        let meta = root.join(META_DIR);
+        std::fs::create_dir_all(&meta).map_err(|source| SpaceError::CreateMeta {
+            path: meta.clone(),
+            source,
+        })?;
+        let ignore = meta.join(".gitignore");
+        if !ignore.exists() {
+            std::fs::write(&ignore, GITIGNORE).map_err(|source| SpaceError::WriteIgnore {
+                path: ignore,
+                source,
+            })?;
+        }
+        let index_path = meta.join(INDEX_FILE);
+        let index = IndexStore::open_file(&index_path).map_err(|source| SpaceError::OpenIndex {
+            path: index_path,
+            source,
+        })?;
+        Ok(Self { root, index })
+    }
+
+    /// 空间根的规范路径。
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// 空间的索引。只读的事从这里走：列文档、搜正文、查反链都只碰索引，不等改文档的人。
+    pub fn index(&self) -> &IndexStore {
+        &self.index
     }
 
     /// 扫描整个空间，让索引和磁盘对齐。
@@ -192,8 +273,8 @@ impl Space {
         Ok(scan)
     }
 
-    /// 打开一篇文档。
-    pub fn open(&self, doc_id: &str) -> Result<DocumentSnapshot, SpaceError> {
+    /// 打开空间里的一篇文档：按 ID 找到它的包，读出整棵树和这一版的版本号。
+    pub fn open_document(&self, doc_id: &str) -> Result<DocumentSnapshot, SpaceError> {
         let known = self.locate(doc_id)?;
         let package = self.load(&self.root.join(&known.path), &known.path)?;
         self.opened(&package, &known.path)
@@ -508,8 +589,8 @@ impl Space {
                 })?;
                 let relative = relative_dir.join(name);
                 if kind.is_dir() {
-                    // 三个保留目录只在空间根上不扫，更深的同名目录是用户自己的文件夹
-                    if relative_dir.as_os_str().is_empty() && RESERVED.contains(&name) {
+                    // 这个文件夹自己是一个空间：里面的文档只属于里面那个，外层不扫
+                    if dir.join(name).join(META_DIR).is_dir() {
                         continue;
                     }
                     pending.push((dir.join(name), relative));

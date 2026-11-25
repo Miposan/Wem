@@ -7,7 +7,7 @@
  *
  * 别处改了这篇文档时后端会通知。收到通知先重新打开一遍：版本号和自己手里的一样，
  * 是自己刚才那次改动传回来的，什么都不做；不一样、并且本地没有没发出去的改动，
- * 才换成后端的那一版。
+ * 才换成后端的那一版。只认自己这个空间、这篇文档的通知。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -65,6 +65,8 @@ const NOTIFY_DEBOUNCE_MS = 300
 // ─── Props ──────────────────────────────────────────────────────
 
 export interface WemEditorProps {
+  /** 文档所在的空间，daemon 给的句柄。 */
+  space: string
   documentId: string
   readonly?: boolean
   placeholder?: string
@@ -75,6 +77,7 @@ export interface WemEditorProps {
 // ─── Main Component ─────────────────────────────────────────────
 
 export function WemEditor({
+  space,
   documentId,
   readonly = false,
   placeholder = '输入内容，或输入 / 插入块…',
@@ -190,7 +193,7 @@ export function WemEditor({
     setTreeState: applyTree,
     save: (blockId, content) => {
       void commit(`content:${blockId}`, (version) =>
-        api.updateBlock(documentId, blockId, { content }, version),
+        api.updateBlock(space, documentId, blockId, { content }, version),
       )
     },
   })
@@ -228,7 +231,7 @@ export function WemEditor({
     needsSyncRef.current = false
     let snapshot: DocumentSnapshot
     try {
-      snapshot = await api.openDocument(documentId)
+      snapshot = await api.openDocument(space, documentId)
     } catch (error) {
       if (api.isNotFound(error)) setGone(true)
       else console.error('[editor] 重新打开文档失败', error)
@@ -241,7 +244,7 @@ export function WemEditor({
     }
     if (snapshot.version === versionRef.current) return
     adopt(snapshot)
-  }, [documentId, adopt, isClean])
+  }, [space, documentId, adopt, isClean])
 
   // 本地都发完了才去同步，不然会把还没发出去的改动冲掉
   useEffect(() => {
@@ -263,7 +266,7 @@ export function WemEditor({
     wsClient
       .connect()
       .then(async () => {
-        const snapshot = await api.openDocument(documentId)
+        const snapshot = await api.openDocument(space, documentId)
         if (!cancelled) {
           adopt(snapshot)
           setLoaded(true)
@@ -286,20 +289,18 @@ export function WemEditor({
       for (const blockId of pendingBlockIds()) {
         const content = takePending(blockId)
         if (content !== null) {
-          void api.updateBlock(documentId, blockId, { content }, version).catch((error) => {
+          void api.updateBlock(space, documentId, blockId, { content }, version).catch((error) => {
             console.error('[editor] 离开前保存正文失败', error)
           })
         }
       }
     }
-  }, [documentId, adopt, pendingBlockIds, takePending])
+  }, [space, documentId, adopt, pendingBlockIds, takePending])
 
   // ─── 别处的改动 ──────────────────────────────────────────────
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
-    const idOf = (params: unknown): string | undefined =>
-      typeof params === 'object' && params !== null ? (params as { doc_id?: string }).doc_id : undefined
     const schedule = () => {
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => {
@@ -307,35 +308,38 @@ export function WemEditor({
         void syncFromServer()
       }, NOTIFY_DEBOUNCE_MS)
     }
+    // 别的空间、别的文档的通知不是这篇的
+    const ours = (params: unknown) =>
+      api.isDocumentEvent(params) && params.space === space && params.doc_id === documentId
     const offs = [
       wsClient.onNotification(api.DOCUMENT_CHANGED, (params) => {
-        if (idOf(params) === documentId) schedule()
+        if (ours(params)) schedule()
       }),
       wsClient.onNotification(api.DOCUMENT_DELETED, (params) => {
-        if (idOf(params) === documentId) setGone(true)
+        if (ours(params)) setGone(true)
       }),
     ]
     return () => {
       offs.forEach((off) => off())
       if (timer) clearTimeout(timer)
     }
-  }, [documentId, syncFromServer])
+  }, [space, documentId, syncFromServer])
 
   // ─── 给面板看的状态 ──────────────────────────────────────────
 
   useEffect(() => {
-    useEditorSession.setState({ docId: documentId, title, tree })
-  }, [documentId, title, tree])
+    useEditorSession.setState({ space, docId: documentId, title, tree })
+  }, [space, documentId, title, tree])
 
   useEffect(() => () => {
-    useEditorSession.setState({ docId: null, title: '', tree: [], focusBlockId: null })
+    useEditorSession.setState({ space: null, docId: null, title: '', tree: [], focusBlockId: null })
   }, [])
 
   // 面板要求停到某个块上：文档打开之后滚过去、聚焦
   useEffect(() => {
     if (!loaded) return
     const target = useEditorSession.getState().target
-    if (!target || target.docId !== documentId) return
+    if (!target || target.space !== space || target.docId !== documentId) return
     clearTarget()
     if (!target.blockId) return
     requestAnimationFrame(() => {
@@ -344,7 +348,7 @@ export function WemEditor({
         ?.scrollIntoView({ block: 'center' })
       focusBlock(target.blockId!, 0)
     })
-  }, [documentId, loaded])
+  }, [space, documentId, loaded])
 
   // ─── 跨块选区 ────────────────────────────────────────────────
 
@@ -386,15 +390,24 @@ export function WemEditor({
       const content = takePending(blockId)
       if (content === null) return
       void commit(`content:${blockId}`, (version) =>
-        api.updateBlock(documentId, blockId, { content }, version),
+        api.updateBlock(space, documentId, blockId, { content }, version),
       )
     },
-    [takePending, commit, documentId],
+    [takePending, commit, space, documentId],
   )
 
   const ctx = useMemo<CommandContext>(
-    () => ({ documentId, getTree: () => treeRef.current, setTreeSync, cancelPendingSave, flushPendingSave, commit }),
-    [documentId, setTreeSync, cancelPendingSave, flushPendingSave, commit],
+    () => ({
+      space,
+      documentId,
+      getTree: () => treeRef.current,
+      setTreeSync,
+      cancelPendingSave,
+      takePendingSave: takePending,
+      flushPendingSave,
+      commit,
+    }),
+    [space, documentId, setTreeSync, cancelPendingSave, takePending, flushPendingSave, commit],
   )
 
   /** 跑一个命令。树变了就记一条撤销：树的操作都是不可变的，原来的数组就是改之前的快照。 */
@@ -415,13 +428,13 @@ export function WemEditor({
     async (blockId: string, file: File) => {
       let assetId = ''
       await commit(`asset:${file.name}`, async (version) => {
-        const stored = await putAsset(documentId, file, version)
+        const stored = await putAsset(space, documentId, file, version)
         assetId = stored.assetId
         return stored.snapshot
       })
       runCommand((context) => executeUpdateBlock(context, { blockId, ref: assetId }))
     },
-    [commit, documentId, runCommand],
+    [commit, space, documentId, runCommand],
   )
 
   // 拖拽的回调要先拿到一个稳定的引用，再转给最新的 handleAction
@@ -552,24 +565,24 @@ export function WemEditor({
       for (const step of plan) {
         if (step.kind === 'delete') {
           void commit(`delete:${step.blockId}`, (version) =>
-            api.deleteBlock(documentId, step.blockId, version),
+            api.deleteBlock(space, documentId, step.blockId, version),
           )
         } else if (step.kind === 'update') {
           void commit(`update:${step.blockId}`, (version) =>
-            api.updateBlock(documentId, step.blockId, step.change, version),
+            api.updateBlock(space, documentId, step.blockId, step.change, version),
           )
         } else if (step.kind === 'insert') {
           void commit(`insert:${step.block.id}`, (version) =>
-            api.insertBlock(documentId, step.at, step.block, version),
+            api.insertBlock(space, documentId, step.at, step.block, version),
           )
         } else {
           void commit(`move:${step.blockId}`, (version) =>
-            api.moveBlock(documentId, step.blockId, step.to, version),
+            api.moveBlock(space, documentId, step.blockId, step.to, version),
           )
         }
       }
     },
-    [commit, documentId],
+    [commit, space, documentId],
   )
 
   const { handleUndo, handleRedo } = useUndoRedo({
@@ -580,7 +593,7 @@ export function WemEditor({
     clearAllPendingSaves,
     saveContent: (blockId, content) => {
       void commit(`content:${blockId}`, (version) =>
-        api.updateBlock(documentId, blockId, { content }, version),
+        api.updateBlock(space, documentId, blockId, { content }, version),
       )
     },
     restoreTree,
@@ -593,7 +606,7 @@ export function WemEditor({
       // 先存进包里拿到资源 ID，再插块。这一步也走队列，版本号不会乱
       let assetId = ''
       await commit(`asset:${file.name}`, async (version) => {
-        const stored = await putAsset(documentId, file, version)
+        const stored = await putAsset(space, documentId, file, version)
         assetId = stored.assetId
         return stored.snapshot
       })
@@ -601,10 +614,10 @@ export function WemEditor({
       const image = makeNode('image', { ref: assetId })
       setTreeSync((prev) => (afterBlockId ? insertAfter(prev, afterBlockId, image) : [...prev, image]))
       void commit(`insert:${image.id}`, (version) =>
-        api.insertBlock(documentId, { parent, after: afterBlockId ?? undefined }, image, version),
+        api.insertBlock(space, documentId, { parent, after: afterBlockId ?? undefined }, image, version),
       )
     },
-    [commit, documentId, setTreeSync],
+    [commit, space, documentId, setTreeSync],
   )
 
   const { handleEditorPaste, handleEditorDrop } = useImageHandlers({
@@ -672,7 +685,7 @@ export function WemEditor({
         const paragraph = makeNode('paragraph', { content: '' })
         context.setTreeSync((prev) => [...prev, paragraph])
         context.commit(`insert:${paragraph.id}`, (version) =>
-          api.insertBlock(context.documentId, {}, paragraph, version),
+          api.insertBlock(context.space, context.documentId, {}, paragraph, version),
         )
       })
       requestAnimationFrame(() => {

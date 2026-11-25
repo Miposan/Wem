@@ -11,7 +11,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { BlockLookup } from '@/api/generated/BlockLookup'
 import { lookupBlocks } from '@/api/knowledge'
 import type { BlockNode } from '@/types/knowledge'
-import { goTo } from '../core/session'
+import { goTo, useEditorSession } from '../core/session'
 import { textOf } from '../core/node'
 import { useTabStore } from '@/stores/tabStore'
 import { ExternalLinkIcon, LinkIcon } from 'lucide-react'
@@ -62,13 +62,14 @@ function WebPage({ url }: { url: string }) {
 
 function Embedded({ target }: { target: string }) {
   const openTab = useTabStore((state) => state.openTab)
+  const space = useEditorSession((state) => state.space)
   // undefined 是还在读，null 是找不到
   const [found, setFound] = useState<BlockLookup | null | undefined>(target ? undefined : null)
 
   useEffect(() => {
-    if (!target) return
+    if (!target || !space) return
     let cancelled = false
-    lookupBlocks([target])
+    lookupBlocks(space, [target])
       .then(([lookup]) => {
         if (!cancelled) setFound(lookup ?? null)
       })
@@ -78,7 +79,7 @@ function Embedded({ target }: { target: string }) {
     return () => {
       cancelled = true
     }
-  }, [target])
+  }, [target, space])
 
   const icon = <LinkIcon className="h-8 w-8 text-muted-foreground/40" />
   if (!target) return <Empty icon={icon} text="嵌入块没有指向任何内容" />
@@ -92,8 +93,9 @@ function Embedded({ target }: { target: string }) {
   const docTitle = found.doc_title ?? ''
   const text = textOf(found.block)
   const open = () => {
-    openTab({ id: docId, title: docTitle, type: 'document' })
-    goTo(docId, blockId)
+    if (!space) return
+    openTab({ id: docId, title: docTitle, type: 'document', space })
+    goTo(space, docId, blockId)
   }
 
   return (

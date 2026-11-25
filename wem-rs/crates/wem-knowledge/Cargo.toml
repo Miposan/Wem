@@ -25,6 +25,8 @@ pulldown-cmark = "0.11"
 time = { version = "0.3", default-features = false, features = ["std"] }
 # 块 ID 的随机部分
 getrandom = "0.3"
+# 空间根的规范路径。Windows 上系统给的路径带着 \\?\ 前缀，给界面看、在接口里传都不合适
+dunce = "1"
 
 [dev-dependencies]
 # 测试里用临时目录验证存盘和改名

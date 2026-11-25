@@ -28,6 +28,7 @@ import {
 import type { ApprovalDecision, QuestionAnswer, UserQuestion } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useProjectStore } from '@/stores/projectStore'
+import { useSpaceStore } from '@/stores/spaceStore'
 import { listDocuments } from '@/api/knowledge'
 import { readDir, showOpenDialog, isElectron } from '@/api/fs'
 import type { DocumentSummary } from '@/types/knowledge'
@@ -73,6 +74,7 @@ export function ChatView(props: ChatViewProps) {
   const [modelOpen, setModelOpen] = useState(false)
   const [thinkingOpen, setThinkingOpen] = useState(false)
   const dir = useProjectStore((s) => s.dir)
+  const space = useSpaceStore((s) => s.current)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -121,14 +123,24 @@ export function ChatView(props: ChatViewProps) {
   // ── @ 引用浮层：检测光标前 @token；候选 = 知识库文档 + 项目文件 ──
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [mentionSelected, setMentionSelected] = useState(0)
-  const [docCandidates, setDocCandidates] = useState<DocumentSummary[] | null>(null)
+  const [docCandidates, setDocCandidates] = useState<{ space: string | null; docs: DocumentSummary[] } | null>(null)
   const [fileCandidates, setFileCandidates] = useState<string[]>([])
   useEffect(() => setMentionSelected(0), [mentionQuery])
 
-  // 候选惰性加载（首次 @ 触发）：文档全局拉一次；文件按当前项目目录拉
+  // 这份候选不是当前空间的就当还没有，等着拉
+  const spaceDocs = useMemo(
+    () => (docCandidates?.space === space ? docCandidates.docs : []),
+    [docCandidates, space],
+  )
+
+  // 候选惰性加载（首次 @ 触发）：当前空间的文档拉一次；文件按当前项目目录拉
   useEffect(() => {
-    if (mentionQuery === null || docCandidates !== null) return
-    listDocuments().then((docs) => setDocCandidates(docs)).catch(() => setDocCandidates([]))
+    if (mentionQuery === null || docCandidates?.space === space) return
+    if (space !== null) {
+      listDocuments(space)
+        .then((docs) => setDocCandidates({ space, docs }))
+        .catch(() => setDocCandidates({ space, docs: [] }))
+    }
     const d = useProjectStore.getState().dir
     if (d && isElectron()) {
       readDir(d).then((ents) =>
@@ -137,12 +149,12 @@ export function ChatView(props: ChatViewProps) {
         ),
       ).catch(() => setFileCandidates([]))
     }
-  }, [mentionQuery, docCandidates])
+  }, [mentionQuery, docCandidates, space])
 
   const mentionItems = useMemo(() => {
     if (mentionQuery === null) return []
     const q = mentionQuery.toLowerCase()
-    const docs = (docCandidates ?? [])
+    const docs = spaceDocs
       .filter((d) => !q || d.title.toLowerCase().includes(q))
       .slice(0, 6)
       .map((d) => ({ kind: 'doc' as const, label: d.title, insert: `@${d.title} ` }))
@@ -151,7 +163,7 @@ export function ChatView(props: ChatViewProps) {
       .slice(0, 6)
       .map((f) => ({ kind: 'file' as const, label: f, insert: `@${f} ` }))
     return [...docs, ...files]
-  }, [mentionQuery, docCandidates, fileCandidates])
+  }, [mentionQuery, spaceDocs, fileCandidates])
 
   /** 光标前检测 @token：返回 token 起始索引（无则 null），并驱动浮层状态 */
   const detectMention = useCallback((text: string, caret: number) => {
@@ -364,6 +376,8 @@ export function ChatView(props: ChatViewProps) {
 
       {pendingQuestions.length > 0 && (
         <QuestionPanel
+          // 换了一组问题就整个重来：上一组勾的、填的不带过来
+          key={pendingQuestions.map((question) => question.id).join(',')}
           questions={pendingQuestions}
           onAnswer={props.onAnswerQuestions}
         />
@@ -586,11 +600,6 @@ function QuestionPanel({
 }) {
   const [selected, setSelected] = useState<Record<string, number[]>>({})
   const [custom, setCustom] = useState<Record<string, string>>({})
-
-  useEffect(() => {
-    setSelected({})
-    setCustom({})
-  }, [questions])
 
   const choose = (question: UserQuestion, index: number) => {
     setSelected((current) => ({

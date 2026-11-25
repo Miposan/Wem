@@ -548,6 +548,8 @@ fn namespace_of(method: &str) -> Option<&'static str> {
         || method == m::WORKSPACE_INFO
     {
         Some("agent")
+    } else if method.starts_with(m::SPACES_PREFIX) {
+        Some("spaces")
     } else if method.starts_with(m::DOCUMENTS_PREFIX) {
         Some("documents")
     } else if method.starts_with(m::ASSETS_PREFIX) {
@@ -569,6 +571,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
         Some("audio") => audio_rpc::handle(&req.method, &req.params, &state.daemon).await,
         Some("agent") => agent_rpc::handle(&req.method, &req.params, state, sink).await,
         // 这两组里面没有要等的事，是同步的
+        Some("spaces") => knowledge_rpc::handle_space(&req.method, &req.params, &state.knowledge),
         Some("documents") => {
             knowledge_rpc::handle_document(&req.method, &req.params, &state.knowledge)
         }

@@ -7,6 +7,9 @@
 //! 索引可能比空间晚一步，但不能错一步。读的一方拿不准时以包为准，错了就重建。
 //! 同一个路径只能对应一篇文档：文件被另一篇顶替后，原来那一篇的行要让位。
 
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
 use rusqlite::{Connection, OptionalExtension, params};
 use wem_db::{Db, DbInitError, lock_db};
 use wem_protocol::knowledge::{Backlink, SearchHit};
@@ -62,10 +65,28 @@ pub struct IndexStore {
 }
 
 impl IndexStore {
-    /// 打开索引库。表不在这里就建，表结构的版本对不上就清空。
-    pub fn open(db: Db) -> Result<Self, DbInitError> {
+    /// 打开一个索引库文件。表不在这里就建，表结构的版本对不上就清空。
+    /// 每个空间一份，放在它自己的 `.wem` 里。
+    pub fn open_file(path: &Path) -> Result<Self, DbInitError> {
+        let path = path.to_str().ok_or_else(|| {
+            DbInitError::CreateDir(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "路径不是合法的 UTF-8",
+            ))
+        })?;
+        let conn = wem_db::open(path)?;
+        let db: Db = Arc::new(Mutex::new(conn));
         schema::ensure(&lock_db(&db))?;
         Ok(Self { db })
+    }
+
+    /// 内存里的索引库。只有测试用。
+    #[cfg(test)]
+    pub(crate) fn open_memory() -> Self {
+        let db = wem_db::open_memory_db();
+        // 内存库和写死的建表语句，建不出来只可能是 sqlite 自己出了问题，没有退路
+        schema::ensure(&lock_db(&db)).expect("在内存库里建索引表");
+        Self { db }
     }
 
     // ─── 写 ──────────────────────────────────────────────────────
@@ -322,7 +343,7 @@ mod tests {
     };
 
     fn open() -> IndexStore {
-        IndexStore::open(wem_db::open_memory_db()).unwrap()
+        IndexStore::open_memory()
     }
 
     /// 一篇文档的索引行：一个标题块、一个段落块；段落指向 target；段落的正文进全文检索。
@@ -586,9 +607,10 @@ mod tests {
 
     #[test]
     fn an_older_schema_is_emptied_on_open() {
-        let db = wem_db::open_memory_db();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
         {
-            let store = IndexStore::open(db.clone()).unwrap();
+            let store = IndexStore::open_file(&path).unwrap();
             store
                 .replace(&rows("a", "甲", "1"), "a.wemd", FILE)
                 .unwrap();
@@ -596,7 +618,7 @@ mod tests {
                 .execute("UPDATE index_meta SET value = '0'", [])
                 .unwrap();
         }
-        let store = IndexStore::open(db).unwrap();
+        let store = IndexStore::open_file(&path).unwrap();
         assert!(store.docs().unwrap().is_empty(), "旧结构的行应被清空");
     }
 }

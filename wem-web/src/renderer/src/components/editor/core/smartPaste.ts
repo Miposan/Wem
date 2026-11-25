@@ -240,7 +240,8 @@ export function executeSmartPaste(ctx: CommandContext, params: SmartPasteParams)
   if (parsed.length === 0) return
 
   const { before, after } = splitContentAtCursor(editable)
-  ctx.cancelPendingSave(params.blockId)
+  // 这一块的正文由这里写：待发的那份取走，后端有没有它就看取没取到
+  const unsent = ctx.takePendingSave(params.blockId) !== null
 
   const leading = parsed[0].type === 'paragraph' ? parsed[0].content : ''
   const content = before + leading
@@ -262,22 +263,22 @@ export function executeSmartPaste(ctx: CommandContext, params: SmartPasteParams)
   })
   syncBlockContent(params.blockId, content)
 
-  if (content !== (block.content ?? '')) {
+  if (unsent || content !== (block.content ?? '')) {
     ctx.commit(`update:${params.blockId}`, (version) =>
-      api.updateBlock(ctx.documentId, params.blockId, { content }, version),
+      api.updateBlock(ctx.space, ctx.documentId, params.blockId, { content }, version),
     )
   }
   // 顶层各块按先后串起来。嵌套的子块随它的父块一次插进去
   let anchor = host.anchor
   for (const node of nodes) {
     ctx.commit(`insert:${node.id}`, (version) =>
-      api.insertBlock(ctx.documentId, { parent: host.parent, after: anchor }, node, version),
+      api.insertBlock(ctx.space, ctx.documentId, { parent: host.parent, after: anchor }, node, version),
     )
     anchor = node.id
   }
   if (tail) {
     ctx.commit(`insert:${tail.id}`, (version) =>
-      api.insertBlock(ctx.documentId, { parent: host.parent, after: anchor }, tail, version),
+      api.insertBlock(ctx.space, ctx.documentId, { parent: host.parent, after: anchor }, tail, version),
     )
   }
 

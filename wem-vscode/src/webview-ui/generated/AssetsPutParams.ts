@@ -4,4 +4,4 @@
  * assets.put 的参数。data 是资源的字节写成 base64；mime 可以不给，扩展名从内容的
  * 前几个字节认。
  */
-export type AssetsPutParams = { doc_id: string, version?: string, mime?: string, data: string, };
+export type AssetsPutParams = { space: string, doc_id: string, version?: string, mime?: string, data: string, };

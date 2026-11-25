@@ -22,6 +22,7 @@ pub mod methods {
     pub const DOCUMENTS_PREFIX: &str = "documents.";
     pub const BLOCKS_PREFIX: &str = "blocks.";
     pub const ASSETS_PREFIX: &str = "assets.";
+    pub const SPACES_PREFIX: &str = "spaces.";
 
     // ─── 会话生命周期（sessions.*）────────────────────────────────
 
@@ -68,9 +69,15 @@ pub mod methods {
     pub const AGENT_CONFIG_WRITE: &str = "agent.config.write";
     pub const AGENT_PROVIDER_MODELS: &str = "agent.provider.models";
 
-    // ─── 知识库（documents.* / blocks.* / assets.*）───────────────
+    // ─── 知识库（spaces.* / documents.* / blocks.* / assets.*）──────
+    // 空间是一个文件夹加它的 .wem，和 git 仓库同一个形状。先打开一个文件夹成为空间，
+    // 拿到它的句柄，下面的方法都带着这个句柄。
     // 一篇文档是一棵块树。打开它拿整棵树；改它用四个块操作，做完把新的树交回来。
     // 反链和取块只读索引和包，资源放进文档的包里。
+
+    pub const SPACES_OPEN: &str = "spaces.open";
+    pub const SPACES_LIST: &str = "spaces.list";
+    pub const SPACES_CLOSE: &str = "spaces.close";
 
     pub const DOCUMENTS_LIST: &str = "documents.list";
     pub const DOCUMENTS_GET: &str = "documents.get";
@@ -148,6 +155,9 @@ pub mod methods {
         AGENT_CONFIG_READ,
         AGENT_CONFIG_WRITE,
         AGENT_PROVIDER_MODELS,
+        SPACES_OPEN,
+        SPACES_LIST,
+        SPACES_CLOSE,
         DOCUMENTS_LIST,
         DOCUMENTS_GET,
         DOCUMENTS_CREATE,
@@ -185,10 +195,13 @@ pub mod notifications {
     pub const SESSION_METADATA: &str = "session.metadata";
     /// 知识库变更。一篇文档变了（新建、改标题、换文件夹、改内容），或者被删了。
     ///
-    /// 只带文档 ID，不带操作。树不大，收到通知的界面重新拉这一篇。在通知里带操作，
-    /// 协议里要再定义一套能序列化的操作，每个界面还要写一遍怎么应用它，两边迟早对不上。
+    /// 带着空间的句柄和文档 ID，不带操作。树不大，收到通知的界面重新拉这一篇。在通知里
+    /// 带操作，协议里要再定义一套能序列化的操作，每个界面还要写一遍怎么应用它，两边迟早
+    /// 对不上。
     pub const DOCUMENT_CHANGED: &str = "document.changed";
     pub const DOCUMENT_DELETED: &str = "document.deleted";
+    /// 打开或关闭了一个空间。收到的界面重新列一遍空间。
+    pub const SPACES_CHANGED: &str = "spaces.changed";
 
     /// 全部通知名（一致性测试用）
     pub const ALL: &[&str] = &[
@@ -197,6 +210,7 @@ pub mod notifications {
         SESSION_METADATA,
         DOCUMENT_CHANGED,
         DOCUMENT_DELETED,
+        SPACES_CHANGED,
     ];
 }
 
@@ -219,6 +233,7 @@ mod tests {
                 DOCUMENTS_PREFIX,
                 BLOCKS_PREFIX,
                 ASSETS_PREFIX,
+                SPACES_PREFIX,
                 SETTINGS_PREFIX,
                 AUDIO_PREFIX,
             ]

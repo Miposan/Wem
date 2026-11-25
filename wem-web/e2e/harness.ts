@@ -4,7 +4,8 @@
  * 用法——写个脚本用 node 直接跑（node e2e/xxx.ts）：
  *
  *   await withWem(async (w) => {
- *     await w.rpc('documents.create', { title: '测试' })   // 准备数据 / 断言，直连 daemon
+ *     const { space } = await w.rpc('spaces.open', { path: w.spaceDir })  // 文档都住在一个空间里，先打开一个
+ *     await w.rpc('documents.create', { space: space.id, title: '测试' })   // 准备数据 / 断言，直连 daemon
  *     await w.page.click('[data-testid=editor]')           // puppeteer 的页
  *     await w.type('标题')                                  // 逐个字符键入（实体键盘）
  *     await w.commitText('输入法上屏的一段')                 // 整段插入（composition 提交）
@@ -67,6 +68,8 @@ export interface Wem {
   readonly daemonPort: number
   /** daemon 的数据根，在系统临时目录下，回调结束后随沙箱一起删 */
   readonly dataDir: string
+  /** 沙箱里一个空文件夹，给用例打开成空间；随沙箱一起删 */
+  readonly spaceDir: string
 }
 
 export async function withWem<T>(body: (wem: Wem) => Promise<T>): Promise<T> {
@@ -109,6 +112,7 @@ export async function withWem<T>(body: (wem: Wem) => Promise<T>): Promise<T> {
       origin: devServer.origin,
       daemonPort: DAEMON_PORT,
       dataDir: sandbox.data,
+      spaceDir: sandbox.space,
     })
   } finally {
     for (const finish of cleanup.reverse()) {
@@ -129,6 +133,8 @@ interface Sandbox {
   data: string
   /** USERPROFILE / HOME */
   home: string
+  /** 一个空文件夹，打开成空间用 */
+  space: string
 }
 
 /** 6931 上已经有人在应答就停：那可能是你自己起的 daemon，自测台不动它，也不共用它 */
@@ -150,8 +156,9 @@ async function makeSandbox(): Promise<Sandbox> {
   const root = await mkdtemp(path.join(tmpdir(), 'wem-e2e-'))
   const data = path.join(root, 'data')
   const home = path.join(root, 'home')
-  await Promise.all([mkdir(data), mkdir(home)])
-  return { root, data, home }
+  const space = path.join(root, 'space')
+  await Promise.all([mkdir(data), mkdir(home), mkdir(space)])
+  return { root, data, home, space }
 }
 
 interface Daemon {

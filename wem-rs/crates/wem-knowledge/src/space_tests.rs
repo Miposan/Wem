@@ -19,7 +19,7 @@ fn package(id: &str, title: &str, body: &str) -> Package {
 }
 
 fn space(root: &Path) -> Space {
-    Space::new(root, IndexStore::open(wem_db::open_memory_db()).unwrap())
+    Space::new(root, IndexStore::open_memory())
 }
 
 fn save(root: &Path, relative: &str, package: &Package) {
@@ -139,13 +139,13 @@ fn a_renamed_file_is_relocated_not_reindexed() {
 }
 
 #[test]
-fn reserved_folders_and_dot_files_are_skipped() {
+fn dot_files_are_skipped() {
     let root = tempfile::tempdir().unwrap();
     save(root.path(), "甲.wemd", &package("d-a", "甲", "第一篇"));
     save(
         root.path(),
-        "assets/乙.wemd",
-        &package("d-b", "乙", "不该被扫到"),
+        "笔记/乙.wemd",
+        &package("d-b", "乙", "别的文件夹照常扫"),
     );
     save(
         root.path(),
@@ -157,16 +157,109 @@ fn reserved_folders_and_dot_files_are_skipped() {
         "笔记/.丁.wemd",
         &package("d-d", "丁", "隐藏文件"),
     );
-    save(
-        root.path(),
-        "笔记/assets/戊.wemd",
-        &package("d-e", "戊", "更深处的同名目录是用户自己的"),
-    );
     std::fs::write(root.path().join("说明.txt"), "不是文档包").unwrap();
 
     let space = space(root.path());
     space.scan().unwrap();
-    assert_eq!(paths(&space), vec!["甲.wemd", "笔记/assets/戊.wemd"]);
+    assert_eq!(paths(&space), vec!["甲.wemd", "笔记/乙.wemd"]);
+}
+
+/// 空间套空间：里面的文件夹自己成为一个空间之后，它的文档只属于里面那个
+#[test]
+fn a_nested_space_keeps_its_own_documents() {
+    let outer = tempfile::tempdir().unwrap();
+    save(
+        outer.path(),
+        "外面的.wemd",
+        &package("d-a", "外面", "外层的文档"),
+    );
+    save(
+        outer.path(),
+        "里面/里面的.wemd",
+        &package("d-b", "里面", "里层的文档"),
+    );
+
+    // 里面的文件夹还只是一个普通的子文件夹，外层照常扫到它的文档
+    let space = space(outer.path());
+    space.scan().unwrap();
+    assert_eq!(paths(&space), vec!["外面的.wemd", "里面/里面的.wemd"]);
+
+    // 把里面打开成空间之后，外层不再把它的文档当成自己的
+    Space::open(&outer.path().join("里面")).unwrap();
+    let scan = space.scan().unwrap();
+    assert_eq!(paths(&space), vec!["外面的.wemd"]);
+    assert_eq!(scan.removed, vec!["d-b"], "外层索引里它的行让位");
+}
+
+/// 打开一个文件夹成为空间：里面只多出一个 .wem，原来有什么都不动
+#[test]
+fn opening_a_folder_makes_it_a_space() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "第一篇"));
+    std::fs::write(root.path().join("说明.txt"), "原来的文件").unwrap();
+
+    let space = Space::open(root.path()).unwrap();
+    let mut top: Vec<String> = std::fs::read_dir(space.root())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    top.sort();
+    assert_eq!(top, vec![".wem", "甲.wemd", "说明.txt"], "只多出一个 .wem");
+
+    let meta = space.root().join(".wem");
+    assert_eq!(
+        std::fs::read_to_string(meta.join(".gitignore")).unwrap(),
+        "*\n",
+        "自带一条星号的忽略规则，整个目录不进 git 的状态"
+    );
+    assert!(meta.join("index.sqlite").is_file(), "索引库在 .wem 里");
+    assert!(
+        space.index().docs().unwrap().is_empty(),
+        "打开不扫描，索引要扫一遍才有"
+    );
+
+    space.scan().unwrap();
+    assert_eq!(space.index().docs().unwrap().len(), 1);
+
+    // 再打开一次还是这个空间，索引还在，不用重扫
+    let again = Space::open(root.path()).unwrap();
+    assert_eq!(again.root(), space.root());
+    assert_eq!(again.index().docs().unwrap().len(), 1);
+}
+
+#[test]
+fn deleting_the_meta_dir_turns_a_space_back_into_a_folder() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "第一篇"));
+    Space::open(root.path()).unwrap().scan().unwrap();
+
+    std::fs::remove_dir_all(root.path().join(".wem")).unwrap();
+    assert!(root.path().join("甲.wemd").is_file(), "文档一个不少");
+    let space = Space::open(root.path()).unwrap();
+    assert!(
+        space.index().docs().unwrap().is_empty(),
+        "索引跟着 .wem 一起没了"
+    );
+    space.scan().unwrap();
+    assert_eq!(space.index().docs().unwrap().len(), 1, "扫一遍就回来");
+}
+
+#[test]
+fn only_an_existing_folder_can_be_opened() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(
+        matches!(
+            Space::open(&root.path().join("没有这个文件夹")),
+            Err(SpaceError::OpenRoot { .. })
+        ),
+        "文件夹不在就打不开"
+    );
+    let file = root.path().join("a.txt");
+    std::fs::write(&file, "").unwrap();
+    assert!(
+        matches!(Space::open(&file), Err(SpaceError::NotAFolder { .. })),
+        "文件不是空间"
+    );
 }
 
 #[test]
@@ -253,7 +346,7 @@ fn editing_goes_through_the_file_and_the_index() {
     );
 
     // 再打开一次，拿到的就是刚改完的这一版
-    assert_eq!(space.open("d-a").unwrap(), edited);
+    assert_eq!(space.open_document("d-a").unwrap(), edited);
     // 索引跟着变了
     assert!(
         space
@@ -337,7 +430,7 @@ fn a_new_document_is_written_indexed_and_openable() {
     );
     assert_eq!(space.index.docs().unwrap().len(), 1);
     assert_eq!(
-        space.open(&opened.document.id).unwrap(),
+        space.open_document(&opened.document.id).unwrap(),
         opened,
         "打开拿到的和刚建的一样，版本号也一样"
     );
@@ -357,7 +450,7 @@ fn a_new_document_can_start_in_a_folder() {
             .exists()
     );
     assert_eq!(space.index.docs().unwrap()[0].path, "资料/读书/笔记.wemd");
-    assert_eq!(space.open(&opened.document.id).unwrap(), opened);
+    assert_eq!(space.open_document(&opened.document.id).unwrap(), opened);
 }
 
 #[test]
@@ -368,8 +461,6 @@ fn folders_are_checked_before_anything_is_written() {
         "..",
         "../外面",
         "/根下",
-        "assets",
-        "widgets/plugins",
         ".隐藏",
         "./.git/x",
         "CON",
@@ -415,7 +506,7 @@ fn renaming_a_document_renames_its_file_and_keeps_its_id() {
     assert!(root.path().join("乙.wemd").exists());
     assert!(!root.path().join("甲.wemd").exists(), "旧文件不在了");
     assert_eq!(space.index.docs().unwrap()[0].path, "乙.wemd");
-    assert_eq!(space.open("d-a").unwrap(), opened);
+    assert_eq!(space.open_document("d-a").unwrap(), opened);
     assert_eq!(
         space.scan().unwrap().unchanged,
         1,
@@ -452,13 +543,13 @@ fn moving_a_document_moves_its_file() {
     save(root.path(), "甲.wemd", &package("d-a", "甲", "正文"));
     let space = space(root.path());
     space.scan().unwrap();
-    let before = space.open("d-a").unwrap();
+    let before = space.open_document("d-a").unwrap();
 
     let moved = space.move_to("d-a", Some(&before.version), "资料").unwrap();
     assert!(root.path().join("资料").join("甲.wemd").exists());
     assert!(!root.path().join("甲.wemd").exists());
     assert_eq!(space.index.docs().unwrap()[0].path, "资料/甲.wemd");
-    assert_eq!(space.open("d-a").unwrap(), moved);
+    assert_eq!(space.open_document("d-a").unwrap(), moved);
 
     assert_eq!(
         space.move_to("d-a", None, "资料").unwrap(),
@@ -477,13 +568,13 @@ fn deleting_a_document_removes_its_file_and_its_rows() {
     save(root.path(), "甲.wemd", &package("d-a", "甲", "正文"));
     let space = space(root.path());
     space.scan().unwrap();
-    let opened = space.open("d-a").unwrap();
+    let opened = space.open_document("d-a").unwrap();
 
     space.delete("d-a", Some(&opened.version)).unwrap();
     assert!(!root.path().join("甲.wemd").exists());
     assert!(space.index.docs().unwrap().is_empty());
     assert!(matches!(
-        space.open("d-a").unwrap_err(),
+        space.open_document("d-a").unwrap_err(),
         SpaceError::UnknownDoc(_)
     ));
 }
@@ -631,7 +722,7 @@ fn an_undeletable_old_file_after_a_rename_is_a_copy_not_the_document() {
         );
     }
     assert_eq!(
-        space.open(&doc_id).unwrap(),
+        space.open_document(&doc_id).unwrap(),
         renamed,
         "打开的还是改名之后的那一版"
     );
@@ -652,7 +743,7 @@ fn renaming_with_a_different_case_keeps_the_document() {
         .unwrap();
     assert_eq!(renamed.document.title, "Note");
     assert_eq!(
-        space.open(&doc_id).unwrap(),
+        space.open_document(&doc_id).unwrap(),
         renamed,
         "只改大小写之后还打得开"
     );
@@ -671,7 +762,11 @@ fn a_windows_device_name_as_a_title_still_saves() {
     let created = space.create("", "NUL.txt").unwrap();
     assert!(root.path().join("NUL_.txt.wemd").exists());
     assert_eq!(
-        space.open(&created.document.id).unwrap().document.title,
+        space
+            .open_document(&created.document.id)
+            .unwrap()
+            .document
+            .title,
         "NUL.txt",
         "标题原样留着，只改文件名"
     );
@@ -692,7 +787,11 @@ fn a_very_long_title_gets_a_file_name_that_fits_a_path() {
         .file_name();
     assert!(name.to_string_lossy().chars().count() <= 120 + ".wemd".len());
     assert_eq!(
-        space.open(&created.document.id).unwrap().document.title,
+        space
+            .open_document(&created.document.id)
+            .unwrap()
+            .document
+            .title,
         title
     );
 }

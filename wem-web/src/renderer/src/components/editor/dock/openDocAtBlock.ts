@@ -5,8 +5,15 @@
 import { goTo } from '@/components/editor/core/session'
 import { useTabStore } from '@/stores/tabStore'
 
-export function openDocAtBlock(docId: string, title: string, blockId: string | null = null): void {
+export function openDocAtBlock(
+  space: string,
+  docId: string,
+  title: string,
+  blockId: string | null = null,
+): void {
   // 已经是活动标签页时 openTab 只是再置一次活动，不会重复打开
-  useTabStore.getState().openTab({ id: docId, title: title || '无标题', icon: '📄', type: 'document' })
-  goTo(docId, blockId)
+  useTabStore
+    .getState()
+    .openTab({ id: docId, title: title || '无标题', icon: '📄', type: 'document', space })
+  goTo(space, docId, blockId)
 }

@@ -19,6 +19,8 @@ export interface TabInfo {
   icon?: string
   type: TabType
   filePath?: string
+  /** 文档标签页所在的空间；别的类型的标签页没有。 */
+  space?: string
 }
 
 export interface TabGroup {
@@ -42,6 +44,8 @@ interface TabStore {
   updateTab: (tabId: string, updates: Partial<TabInfo>) => void
   closeAllTabs: () => void
   closeOtherTabs: (tabId: string) => void
+  /** 关掉一个空间里的全部文档标签页。空间关掉之后留着也打不开。 */
+  closeTabsOfSpace: (space: string) => void
 }
 
 export const AGENT_TAB: TabInfo = { id: 'agent', title: '对话', type: 'agent' }
@@ -69,6 +73,24 @@ function normalizeFlex(groups: TabGroup[]): TabGroup[] {
   return groups.map((g) => ({ ...g, flex: 1 }))
 }
 
+/** 从各组里去掉一批标签页。被清空的组删掉；组数变了就重置 flex，全空了留一个空组。 */
+function withoutTabs(groups: TabGroup[], drop: (tab: TabInfo) => boolean): TabGroup[] {
+  const filtered = groups
+    .map((g) => {
+      if (!g.tabs.some(drop)) return g
+      const tabs = g.tabs.filter((t) => !drop(t))
+      // 活动的那一个被去掉了就退到剩下来的最后一个
+      const activeTabId =
+        g.activeTabId !== null && tabs.some((t) => t.id === g.activeTabId)
+          ? g.activeTabId
+          : (tabs[tabs.length - 1]?.id ?? null)
+      return { ...g, tabs, activeTabId }
+    })
+    .filter((g) => g.tabs.length > 0)
+  if (filtered.length === groups.length) return filtered
+  return normalizeFlex(filtered.length === 0 ? [newGroup([], null)] : filtered)
+}
+
 export const useTabStore = create<TabStore>()((set) => ({
   groups: DEFAULT_GROUPS,
   activeGroupId: DEFAULT_GROUPS[0].id,
@@ -94,24 +116,7 @@ export const useTabStore = create<TabStore>()((set) => ({
     }),
 
   closeTab: (tabId) =>
-    set((state) => {
-      const filtered = state.groups
-        .map((g) => {
-          if (!g.tabs.some((t) => t.id === tabId)) return g
-          const tabs = g.tabs.filter((t) => t.id !== tabId)
-          const activeTabId =
-            g.activeTabId === tabId ? (tabs[tabs.length - 1]?.id ?? null) : g.activeTabId
-          return { ...g, tabs, activeTabId }
-        })
-        .filter((g) => g.tabs.length > 0)
-
-      // 组数量变了 → 重置 flex；否则保留
-      const groupCountChanged = filtered.length !== state.groups.length
-      const groups = groupCountChanged
-        ? normalizeFlex(filtered.length === 0 ? [newGroup([], null)] : filtered)
-        : filtered
-      return { groups }
-    }),
+    set((state) => ({ groups: withoutTabs(state.groups, (t) => t.id === tabId) })),
 
   switchTab: (tabId) =>
     set((state) => {
@@ -220,4 +225,7 @@ export const useTabStore = create<TabStore>()((set) => ({
           : g,
       ),
     })),
+
+  closeTabsOfSpace: (space) =>
+    set((state) => ({ groups: withoutTabs(state.groups, (t) => t.space === space) })),
 }))

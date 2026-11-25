@@ -5,6 +5,7 @@ import { WorkspaceBar } from '@/components/layout/WorkspaceBar'
 import { CommandPalette } from '@/components/CommandPalette'
 import { useTabStore } from '@/stores/tabStore'
 import { useLayoutStore } from '@/stores/layoutStore'
+import { useSpaceStore } from '@/stores/spaceStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
@@ -44,6 +45,13 @@ function AppInner() {
     window.addEventListener('wem:navigate-doc', handler)
     return () => window.removeEventListener('wem:navigate-doc', handler)
   }, [switchTab])
+
+  // 空间列表是全局的：文档侧栏、命令面板、对话里的 @ 引用都要知道当前在哪一个空间里，
+  // 所以在这里起一次，不等哪个面板挂载
+  const initSpaces = useSpaceStore((s) => s.init)
+  useEffect(() => {
+    void initSpaces()
+  }, [initSpaces])
 
   const loadRemote = useSettingsStore((s) => s.loadRemote)
   useEffect(() => {

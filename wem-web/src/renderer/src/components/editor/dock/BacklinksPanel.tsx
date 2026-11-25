@@ -4,7 +4,7 @@
  */
 import { useEffect, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
-import { blockRefs, DOCUMENT_CHANGED, DOCUMENT_DELETED } from '@/api/knowledge'
+import { blockRefs, DOCUMENT_CHANGED, DOCUMENT_DELETED, isDocumentEvent } from '@/api/knowledge'
 import { wsClient } from '@/api/ws'
 import { useEditorSession } from '@/components/editor/core/session'
 import { cn } from '@/lib/utils'
@@ -36,14 +36,15 @@ function groupByDoc(refs: Backlink[]): BacklinkGroup[] {
 
 export function BacklinksPanel() {
   const docId = useEditorSession((s) => s.docId)
+  const space = useEditorSession((s) => s.space)
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [revision, setRevision] = useState(0)
 
   useEffect(() => {
-    if (!docId) return
+    if (!docId || !space) return
     let cancelled = false
-    blockRefs({ doc_id: docId })
+    blockRefs(space, { doc_id: docId })
       .then((refs) => {
         if (!cancelled) setLoaded({ docId, groups: groupByDoc(refs) })
       })
@@ -53,7 +54,7 @@ export function BacklinksPanel() {
     return () => {
       cancelled = true
     }
-  }, [docId, revision])
+  }, [docId, space, revision])
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -61,15 +62,19 @@ export function BacklinksPanel() {
       clearTimeout(timer)
       timer = setTimeout(() => setRevision((r) => r + 1), REFRESH_MERGE_MS)
     }
+    // 引用方都在同一个空间里；别的空间的通知和这里无关
+    const ours = (params: unknown) => {
+      if (isDocumentEvent(params) && params.space === space) schedule()
+    }
     const offs = [
-      wsClient.onNotification(DOCUMENT_CHANGED, schedule),
-      wsClient.onNotification(DOCUMENT_DELETED, schedule),
+      wsClient.onNotification(DOCUMENT_CHANGED, ours),
+      wsClient.onNotification(DOCUMENT_DELETED, ours),
     ]
     return () => {
       clearTimeout(timer)
       for (const off of offs) off()
     }
-  }, [])
+  }, [space])
 
   const toggle = (id: string) =>
     setExpanded((prev) => {
@@ -79,7 +84,7 @@ export function BacklinksPanel() {
       return next
     })
 
-  if (!docId) {
+  if (!docId || !space) {
     return <p className={HINT}>没有打开的文档</p>
   }
   if (!loaded || loaded.docId !== docId) {
@@ -112,7 +117,7 @@ export function BacklinksPanel() {
               group.refs.map((ref) => (
                 <button
                   key={ref.block_id}
-                  onClick={() => openDocAtBlock(group.docId, group.title, ref.block_id)}
+                  onClick={() => openDocAtBlock(space, group.docId, group.title, ref.block_id)}
                   className="block w-full cursor-pointer rounded-md py-1 pr-2 pl-6 text-left text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                   title={ref.body}
                 >

@@ -3,20 +3,23 @@
  *
  * 文档按 folder 组成一棵文件夹树。文件夹不是单独的东西，是从每篇文档的 folder 推出来的：
  * 只有装着文档的文件夹才会出现，文档只能放在文件夹里，不能挂在别的文档下面。
- * 顶部按标题过滤。点文档打开它；双击改名，右键可以新建、改名、移动、删除。
- * 列表跟着 document.changed / document.deleted 通知刷新，连着来的通知 300 毫秒内合并成一次。
+ * 顶上是空间切换，列的是当前空间里的文档；一个空间都没打开时提示打开一个文件夹。
+ * 下面按标题过滤。点文档打开它；双击改名，右键可以新建、改名、移动、删除。
+ * 列表跟着当前空间的 document.changed / document.deleted 通知刷新，连着来的通知 300 毫秒内合并成一次。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, FileText, Folder, FolderOpen, Plus, Search, X } from 'lucide-react'
+import { ChevronRight, FileText, Folder, FolderOpen, FolderPlus, Plus, Search, X } from 'lucide-react'
 import {
   createDocument,
   deleteDocument,
   DOCUMENT_CHANGED,
   DOCUMENT_DELETED,
+  isDocumentEvent,
   listDocuments,
   moveDocument,
   renameDocument,
 } from '@/api/knowledge'
+import { isElectron } from '@/api/fs'
 import { wsClient } from '@/api/ws'
 import { Button } from '@/components/ui/button'
 import {
@@ -35,6 +38,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { pickFolderToOpen, SpaceSwitcher } from './SpaceSwitcher'
+import { useSpaceStore } from '@/stores/spaceStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { DocumentSummary } from '@/types/knowledge'
 import { cn } from '@/lib/utils'
@@ -247,7 +252,8 @@ function FolderChildren({ folder, depth, ...tree }: TreeProps & { folder: Folder
 
 // ─── 对话框 ───
 
-function DeleteDialog({ doc, onClose, onDeleted }: {
+function DeleteDialog({ space, doc, onClose, onDeleted }: {
+  space: string
   doc: DocumentSummary
   onClose: () => void
   onDeleted: () => void
@@ -258,7 +264,7 @@ function DeleteDialog({ doc, onClose, onDeleted }: {
   const run = async () => {
     setBusy(true)
     try {
-      await deleteDocument(doc.doc_id)
+      await deleteDocument(space, doc.doc_id)
       onDeleted()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -287,7 +293,8 @@ function DeleteDialog({ doc, onClose, onDeleted }: {
   )
 }
 
-function MoveDialog({ doc, folders, onClose, onMoved }: {
+function MoveDialog({ space, doc, folders, onClose, onMoved }: {
+  space: string
   doc: DocumentSummary
   folders: string[]
   onClose: () => void
@@ -305,7 +312,7 @@ function MoveDialog({ doc, folders, onClose, onMoved }: {
     }
     setBusy(true)
     try {
-      await moveDocument(doc.doc_id, folder)
+      await moveDocument(space, doc.doc_id, folder)
       onMoved(folder)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -367,19 +374,31 @@ interface SidebarProps {
 const REFRESH_MERGE_MS = 300
 const NEW_DOC_TITLE = '无标题文档'
 
+/** 当前空间的文档列表。拉失败时带着原因；换空间后旧的那份不算。 */
+type Listing = { space: string; docs: DocumentSummary[] } | { space: string; error: string }
+
 export function Sidebar({ activeId }: SidebarProps) {
   const openTab = useTabStore((s) => s.openTab)
   const closeTab = useTabStore((s) => s.closeTab)
   const updateTab = useTabStore((s) => s.updateTab)
 
-  const [docs, setDocs] = useState<DocumentSummary[]>([])
-  const [ready, setReady] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const spaces = useSpaceStore((s) => s.spaces)
+  const space = useSpaceStore((s) => s.current)
+  const spaceError = useSpaceStore((s) => s.error)
+  const refreshSpaces = useSpaceStore((s) => s.refresh)
+
+  const [listing, setListing] = useState<Listing | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [editingId, setEditingId] = useState<string | null>(null)
   const [moving, setMoving] = useState<DocumentSummary | null>(null)
   const [deleting, setDeleting] = useState<DocumentSummary | null>(null)
+
+  // 这一份是不是当前空间的；不是就还在加载
+  const current = listing !== null && listing.space === space ? listing : null
+  const docs = useMemo(() => (current && 'docs' in current ? current.docs : []), [current])
+  const listingError = current && 'error' in current ? current.error : null
 
   const tree = useMemo(() => buildTree(docs), [docs])
   const folders = useMemo(() => collectFolders(tree), [tree])
@@ -390,59 +409,76 @@ export function Sidebar({ activeId }: SidebarProps) {
 
   const fail = useCallback((what: string, e: unknown) => {
     console.error(`[sidebar] ${what}失败`, e)
-    setError(`${what}失败：${e instanceof Error ? e.message : String(e)}`)
+    setActionError(`${what}失败：${e instanceof Error ? e.message : String(e)}`)
   }, [])
 
-  const refresh = useCallback(async () => {
+  const fetchDocs = useCallback(async (space: string): Promise<Listing> => {
     try {
-      setDocs(await listDocuments())
-      setError(null)
+      return { space, docs: await listDocuments(space) }
     } catch (e) {
-      fail('加载文档列表', e)
-    } finally {
-      setReady(true)
+      console.error('[sidebar] 加载文档列表失败', e)
+      return { space, error: e instanceof Error ? e.message : String(e) }
     }
-  }, [fail])
+  }, [])
 
-  const load = useCallback(
-    () =>
-      wsClient.connect().then(refresh, (e: unknown) => {
-        fail('连接服务', e)
-        setReady(true)
-      }),
-    [refresh, fail],
-  )
+  // 换了空间就列那个空间的文档。上一份还落在 listing 里，按 space 对不上就不显示
+  useEffect(() => {
+    if (!space) return
+    let cancelled = false
+    void fetchDocs(space).then((result) => {
+      if (!cancelled) setListing(result)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [space, fetchDocs])
+
+  const refresh = useCallback(async () => {
+    if (!space) return
+    setListing(await fetchDocs(space))
+  }, [space, fetchDocs])
 
   useEffect(() => {
-    void load()
-  }, [load])
-
-  useEffect(() => {
+    if (!space) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const schedule = () => {
       clearTimeout(timer)
       timer = setTimeout(() => void refresh(), REFRESH_MERGE_MS)
     }
+    // 只认当前空间里的文档；别的空间变了和这里无关
+    const ours = (params: unknown) => {
+      if (isDocumentEvent(params) && params.space === space) schedule()
+    }
     const offs = [
-      wsClient.onNotification(DOCUMENT_CHANGED, schedule),
-      wsClient.onNotification(DOCUMENT_DELETED, schedule),
+      wsClient.onNotification(DOCUMENT_CHANGED, ours),
+      wsClient.onNotification(DOCUMENT_DELETED, ours),
     ]
     return () => {
       clearTimeout(timer)
       for (const off of offs) off()
     }
-  }, [refresh])
+  }, [space, refresh])
+
+  // 错误可能出在列空间，也可能出在列文档：两步都重来
+  const retry = useCallback(async () => {
+    setActionError(null)
+    await refreshSpaces()
+    await refresh()
+  }, [refresh, refreshSpaces])
 
   const actions: TreeActions = {
-    open: (doc) => openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document' }),
+    open: (doc) => {
+      if (space) openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document', space })
+    },
     createIn: (folder) => {
-      createDocument(NEW_DOC_TITLE, folder)
+      if (!space) return
+      createDocument(space, NEW_DOC_TITLE, folder)
         .then((snapshot) => {
           const doc = snapshot.document
           setFilter('')
           if (folder) setExpanded((prev) => withPath(prev, folder))
           setEditingId(doc.id)
-          openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document' })
+          openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document', space })
           return refresh()
         })
         .catch((e: unknown) => fail('新建文档', e))
@@ -451,7 +487,8 @@ export function Sidebar({ activeId }: SidebarProps) {
     startEdit: setEditingId,
     endEdit: () => setEditingId(null),
     rename: (doc, title) => {
-      renameDocument(doc.doc_id, title)
+      if (!space) return
+      renameDocument(space, doc.doc_id, title)
         .then(() => {
           updateTab(doc.doc_id, { title })
           return refresh()
@@ -462,11 +499,30 @@ export function Sidebar({ activeId }: SidebarProps) {
     remove: (doc) => setDeleting(doc),
   }
 
+  const error = actionError ?? spaceError ?? listingError
+
   let body: ReactNode
-  if (!ready) {
-    body = <p className="px-2 py-3 text-xs text-muted-foreground">加载中…</p>
+  if (spaces === null) {
+    body = error ? null : <p className="px-2 py-3 text-xs text-muted-foreground">加载中…</p>
+  } else if (!space) {
+    body = (
+      <div className="px-3 py-8 text-center">
+        <FolderOpen className="mx-auto mb-3 h-8 w-8 text-muted-foreground/40" />
+        <p className="mb-1 text-sm text-muted-foreground">打开一个文件夹成为空间</p>
+        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">
+          空间是一个文件夹，Wem 会在里面建一个 .wem 目录。
+        </p>
+        {isElectron() && (
+          <Button variant="outline" size="sm" onClick={() => void pickFolderToOpen()}>
+            <FolderPlus /> 打开文件夹…
+          </Button>
+        )}
+      </div>
+    )
+  } else if (!current) {
+    body = error ? null : <p className="px-2 py-3 text-xs text-muted-foreground">加载中…</p>
   } else if (docs.length === 0) {
-    body = error ? null : (
+    body = (
       <div className="px-2 py-8 text-center">
         <FileText className="mx-auto mb-2 h-8 w-8 text-muted-foreground/40" />
         <p className="mb-2 text-sm text-muted-foreground">空间里还没有文档</p>
@@ -481,44 +537,48 @@ export function Sidebar({ activeId }: SidebarProps) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex shrink-0 items-center gap-1 px-2 py-1.5">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="按标题过滤…"
-            className="h-7 pl-7 pr-6 text-xs"
-          />
-          {filter && (
-            <button
-              onClick={() => setFilter('')}
-              className="absolute right-1 top-1/2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground"
-              title="清除"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-        <Button variant="ghost" size="icon-xs" title="在根目录新建文档" onClick={() => actions.createIn('')}>
-          <Plus />
-        </Button>
+      <div className="shrink-0 px-1.5 pt-1.5">
+        <SpaceSwitcher />
       </div>
+
+      {space && (
+        <div className="flex shrink-0 items-center gap-1 px-2 py-1.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="按标题过滤…"
+              className="h-7 pl-7 pr-6 text-xs"
+            />
+            {filter && (
+              <button
+                onClick={() => setFilter('')}
+                className="absolute right-1 top-1/2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                title="清除"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          <Button variant="ghost" size="icon-xs" title="在根目录新建文档" onClick={() => actions.createIn('')}>
+            <Plus />
+          </Button>
+        </div>
+      )}
 
       {error && (
         <div className="mx-2 mb-1 flex items-start gap-1 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">
           <span className="flex-1 break-all">{error}</span>
-          <button onClick={() => void load()} className="shrink-0 cursor-pointer underline">重试</button>
-          <button onClick={() => setError(null)} className="shrink-0 cursor-pointer" title="关闭">
-            <X className="h-3 w-3" />
-          </button>
+          <button onClick={() => void retry()} className="shrink-0 cursor-pointer underline">重试</button>
         </div>
       )}
 
       <nav className="flex-1 overflow-y-auto overflow-x-hidden px-1 pb-2">{body}</nav>
 
-      {deleting && (
+      {deleting && space && (
         <DeleteDialog
+          space={space}
           doc={deleting}
           onClose={() => setDeleting(null)}
           onDeleted={() => {
@@ -528,8 +588,9 @@ export function Sidebar({ activeId }: SidebarProps) {
           }}
         />
       )}
-      {moving && (
+      {moving && space && (
         <MoveDialog
+          space={space}
           doc={moving}
           folders={folders}
           onClose={() => setMoving(null)}

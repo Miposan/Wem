@@ -1,9 +1,45 @@
-//! 接口上传的形状：列文档、打开文档、搜索命中、反链、取块、放资源。
+//! 接口上传的形状：空间、列文档、打开文档、搜索命中、反链、取块、放资源。
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{BlockNode, DocTree};
+
+/// 一个打开着的空间：一个文件夹，加它的 .wem 目录。
+///
+/// id 是 daemon 给这个空间发的句柄，下面的方法都带着它。不带文件夹的完整路径，
+/// 因为路径在 Windows 上有大小写、分隔符、长路径前缀几种写法，同一个文件夹能写出
+/// 几个不同的串。root 是规范之后的路径，给界面显示用。句柄只在这一个 daemon 进程里有效。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SpaceInfo {
+    pub id: String,
+    pub root: String,
+    /// 文件夹的名字，界面上的空间列表用它。
+    pub name: String,
+}
+
+/// spaces.open 的参数：一个已经存在的文件夹。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SpacesOpenParams {
+    pub path: String,
+}
+
+/// spaces.open 的返回。这个文件夹已经打开过时，交回的是原来那个句柄。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SpacesOpenResult {
+    pub space: SpaceInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SpacesListResult {
+    pub spaces: Vec<SpaceInfo>,
+}
+
+/// spaces.close 的参数。关掉只是不再打开它，文件夹一个字节不动。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SpacesCloseParams {
+    pub space: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DocumentSummary {
@@ -45,6 +81,7 @@ pub struct Backlink {
 /// （document_ref 块和 wem://doc/ 链接）和指向它任意一个块的引用都交回。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BlocksRefsParams {
+    pub space: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub block_id: Option<String>,
@@ -72,6 +109,7 @@ pub struct BlockLookup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BlocksLookupParams {
+    pub space: String,
     pub block_ids: Vec<String>,
 }
 
@@ -85,6 +123,7 @@ pub struct BlocksLookupResult {
 /// 前几个字节认。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AssetsPutParams {
+    pub space: String,
     pub doc_id: String,
     #[serde(default)]
     #[ts(optional)]

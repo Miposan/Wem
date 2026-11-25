@@ -33,9 +33,10 @@ function widthPercent(block: BlockNode): number | undefined {
 
 export function ImageBlock({ block, readonly, onAction }: ImageBlockProps) {
   const docId = useEditorSession((state) => state.docId)
+  const space = useEditorSession((state) => state.space)
   const caption = typeof block.props.caption === 'string' ? block.props.caption : ''
   const assetId = block.ref ?? ''
-  const url = docId && assetId ? assetUrl(docId, assetId) : ''
+  const url = space && docId && assetId ? assetUrl(space, docId, assetId) : ''
   const widthPct = widthPercent(block)
   // 旧格式的图片把地址写在正文里
   const legacy = !assetId && (block.content ?? '').startsWith('!')

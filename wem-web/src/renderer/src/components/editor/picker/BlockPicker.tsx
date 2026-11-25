@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Search } from 'lucide-react'
 import { listDocuments, searchBlocks } from '@/api/knowledge'
+import { useEditorSession } from '@/components/editor/core/session'
 import { Input } from '@/components/ui/input'
 import type { SearchHit } from '@/types/knowledge'
 import { cn } from '@/lib/utils'
@@ -33,6 +34,7 @@ export interface BlockPickerProps {
 }
 
 export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个块…', className }: BlockPickerProps) {
+  const space = useEditorSession((s) => s.space)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [result, setResult] = useState<{ query: string; hits: SearchHit[] } | null>(null)
@@ -48,8 +50,9 @@ export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个�
   }, [trimmed])
 
   useEffect(() => {
+    if (!space) return
     let cancelled = false
-    listDocuments()
+    listDocuments(space)
       .then((docs) => {
         if (!cancelled) setTitles(new Map(docs.map((d) => [d.doc_id, d.title])))
       })
@@ -57,12 +60,12 @@ export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个�
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [space])
 
   useEffect(() => {
-    if (!debounced) return
+    if (!space || !debounced) return
     let cancelled = false
-    searchBlocks(debounced, docId, SEARCH_LIMIT)
+    searchBlocks(space, debounced, docId, SEARCH_LIMIT)
       .then((hits) => {
         if (cancelled) return
         setResult({ query: debounced, hits })
@@ -75,7 +78,7 @@ export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个�
     return () => {
       cancelled = true
     }
-  }, [debounced, docId])
+  }, [debounced, docId, space])
 
   // 只拿和当前输入对得上的结果，旧词的结果在搜新词时不露面
   const current = result && result.query === trimmed ? result : null
@@ -120,7 +123,9 @@ export function BlockPicker({ onPick, onCancel, docId, placeholder = '搜一个�
         />
       </div>
       <div ref={listRef} className="max-h-64 overflow-y-auto">
-        {!trimmed ? (
+        {!space ? (
+          <p className={HINT}>没有打开的文档</p>
+        ) : !trimmed ? (
           <p className={HINT}>输入关键词找块</p>
         ) : error ? (
           <p className={cn(HINT, 'text-destructive')}>搜索失败：{error}</p>

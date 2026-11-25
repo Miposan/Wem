@@ -22,17 +22,27 @@ pub(crate) fn spawn_knowledge_broadcaster(
         let mut rx = knowledge.subscribe();
         loop {
             match rx.recv().await {
-                Ok(event) => {
-                    let (method, doc_id) = match event {
-                        KnowledgeEvent::Changed(doc_id) => {
-                            (notifications::DOCUMENT_CHANGED, doc_id)
-                        }
-                        KnowledgeEvent::Deleted(doc_id) => {
-                            (notifications::DOCUMENT_DELETED, doc_id)
-                        }
-                    };
-                    broadcast(&connections, method, json!({ "doc_id": doc_id })).await;
-                }
+                Ok(event) => match event {
+                    KnowledgeEvent::Changed { space, doc_id } => {
+                        broadcast(
+                            &connections,
+                            notifications::DOCUMENT_CHANGED,
+                            json!({ "space": space, "doc_id": doc_id }),
+                        )
+                        .await;
+                    }
+                    KnowledgeEvent::Deleted { space, doc_id } => {
+                        broadcast(
+                            &connections,
+                            notifications::DOCUMENT_DELETED,
+                            json!({ "space": space, "doc_id": doc_id }),
+                        )
+                        .await;
+                    }
+                    KnowledgeEvent::SpacesChanged => {
+                        broadcast(&connections, notifications::SPACES_CHANGED, json!({})).await;
+                    }
+                },
                 // 落后是丢帧，不是关闭。丢掉的那几条只是说「这篇变了」，界面重新拉一次就对；
                 // 但循环必须活着，退出会让知识库的推送在 daemon 的余生里静默消失
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {

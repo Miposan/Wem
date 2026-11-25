@@ -3,6 +3,9 @@
  *
  * 标题在这里改，正文交给 WemEditor。文档的树和标题由 WemEditor 打开之后写进 session，
  * 这里从 session 里读标题，不自己再打开一遍。左右的停靠面板也挂在这一层，读的是同一份。
+ * 文档在哪个空间由标签页带着传进来，这里只往下游传。
+ * 编辑器挂上就自己去打开文档，加载中由它自己显示。这里不能等 session 里有了这篇再挂它：
+ * session 就是它写的，等它就是永远等不到。
  */
 import { useCallback, useEffect, useState } from 'react'
 import * as knowledgeApi from '@/api/knowledge'
@@ -14,13 +17,15 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useTabStore } from '@/stores/tabStore'
 
 interface Props {
-  documentId: string | null
+  documentId: string
+  space: string
 }
 
-export default function EditorPage({ documentId }: Props) {
-  // 编辑器换文档时先把上一篇的状态清掉，所以「打开了没有」看的是 session 里的文档 ID
-  const open = useEditorSession((state) => state.docId === documentId)
-  const title = useEditorSession((state) => (state.docId === documentId ? state.title : ''))
+export default function EditorPage({ documentId, space }: Props) {
+  // 换文档时编辑器先把上一篇的状态清掉，对不上的那一刻标题就是空的
+  const title = useEditorSession(
+    (state) => (state.docId === documentId && state.space === space ? state.title : ''),
+  )
   const updateTab = useTabStore((state) => state.updateTab)
   const settings = useSettingsStore((state) => state.settings)
   const dock = useEditorDock()
@@ -35,39 +40,22 @@ export default function EditorPage({ documentId }: Props) {
 
   // 标题变了，标签页上的名字跟着改
   useEffect(() => {
-    if (documentId && open && title) updateTab(documentId, { title })
-  }, [documentId, open, title, updateTab])
+    if (title) updateTab(documentId, { title })
+  }, [documentId, title, updateTab])
 
   const commitTitle = useCallback(() => {
-    if (!documentId) return
     const next = draft.trim()
     // 空的标题和没改的标题都不发
     if (!next || next === title) {
       setDraft(title)
       return
     }
-    knowledgeApi.renameDocument(documentId, next).catch((error) => {
+    knowledgeApi.renameDocument(space, documentId, next).catch((error) => {
       // 存上之后编辑器会同步到新的一版，标题跟着 session 过来；没存上就退回原来的
       console.error('[editor] 标题没有保存', error)
       setDraft(title)
     })
-  }, [documentId, draft, title])
-
-  if (!documentId) {
-    return (
-      <div className="flex-1 flex items-center justify-center text-muted-foreground">
-        <p className="text-lg">从左边选一篇文档，或者新建一篇</p>
-      </div>
-    )
-  }
-
-  if (!open) {
-    return (
-      <div className="flex-1 flex items-center justify-center text-muted-foreground">
-        <p>加载中…</p>
-      </div>
-    )
-  }
+  }, [space, documentId, draft, title])
 
   return (
     <EditorDock items={dock.items} layout={dock.layout} onLayoutChange={dock.setLayout}>
@@ -85,6 +73,7 @@ export default function EditorPage({ documentId }: Props) {
             }}
           />
           <WemEditor
+            space={space}
             documentId={documentId}
             placeholder="输入内容，或输入 / 插入块…"
             headingNumbering={settings.editor.headingNumbering}

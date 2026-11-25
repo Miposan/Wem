@@ -44,11 +44,17 @@ import {
 
 /** 命令执行时要用到的东西。 */
 export interface CommandContext {
+  space: string
   documentId: string
   getTree: () => BlockNode[]
   setTreeSync: (updater: (prev: BlockNode[]) => BlockNode[]) => void
-  /** 丢掉一个块还没发出去的正文保存。块要被删掉、或者命令自己会写正文的时候用。 */
+  /** 丢掉一个块还没发出去的正文保存。块要被删掉的时候用。 */
   cancelPendingSave: (blockId: string) => void
+  /**
+   * 取走一个块还没发出去的正文。命令要自己写这个块的正文时先调它：交回的不是 null，
+   * 后端就还没有这份正文，命令写的必须发出去，不能因为和树里的一样就省掉。
+   */
+  takePendingSave: (blockId: string) => string | null
   /** 把一个块还没发出去的正文先发出去。块要被挪动、属性要被改的时候用。 */
   flushPendingSave: (blockId: string) => void
   /**
@@ -90,25 +96,25 @@ export interface MoveParams {
 
 function sendUpdate(ctx: CommandContext, blockId: string, change: BlockChange): void {
   ctx.commit(`update:${blockId}`, (version) =>
-    api.updateBlock(ctx.documentId, blockId, change, version),
+    api.updateBlock(ctx.space, ctx.documentId, blockId, change, version),
   )
 }
 
 function sendInsert(ctx: CommandContext, at: Position, block: BlockNode): void {
   ctx.commit(`insert:${block.id}`, (version) =>
-    api.insertBlock(ctx.documentId, at, block, version),
+    api.insertBlock(ctx.space, ctx.documentId, at, block, version),
   )
 }
 
 function sendMove(ctx: CommandContext, blockId: string, to: Position): void {
   ctx.commit(`move:${blockId}`, (version) =>
-    api.moveBlock(ctx.documentId, blockId, to, version),
+    api.moveBlock(ctx.space, ctx.documentId, blockId, to, version),
   )
 }
 
 function sendDelete(ctx: CommandContext, blockId: string): void {
   ctx.commit(`delete:${blockId}`, (version) =>
-    api.deleteBlock(ctx.documentId, blockId, version),
+    api.deleteBlock(ctx.space, ctx.documentId, blockId, version),
   )
 }
 
@@ -172,7 +178,6 @@ export function executeSplit(ctx: CommandContext): void {
     ? splitContentAtCursor(editable)
     : { before: block.content ?? '', after: '' }
 
-  ctx.cancelPendingSave(blockId)
   const parent = parentOf(tree, blockId)?.id
 
   if (block.type === 'list_item' && before.length === 0 && after.length === 0) {
@@ -189,6 +194,8 @@ export function executeSplit(ctx: CommandContext): void {
     return
   }
 
+  // 这一块的正文由这里写：待发的那份取走，后端有没有它就看取没取到
+  const unsent = ctx.takePendingSave(blockId) !== null
   const type = block.type === 'heading' ? 'paragraph' : block.type
   // 同类的块带上原来的属性。新的列表项不打勾
   const props: Record<string, unknown> = type === block.type ? { ...block.props } : {}
@@ -199,7 +206,7 @@ export function executeSplit(ctx: CommandContext): void {
     insertAfter(updateBlockInTree(prev, blockId, { content: before }), blockId, fresh),
   )
   syncBlockContent(blockId, before)
-  if (before !== (block.content ?? '')) sendUpdate(ctx, blockId, { content: before })
+  if (unsent || before !== (block.content ?? '')) sendUpdate(ctx, blockId, { content: before })
   sendInsert(ctx, { parent, after: blockId }, fresh)
   focusSoon(fresh.id, 0)
 }
@@ -552,8 +559,8 @@ export function executeAddBlockAfter(ctx: CommandContext, afterBlockId: string):
 export function executeExitCodeBlock(ctx: CommandContext, blockId: string, content: string): void {
   const block = findBlockById(ctx.getTree(), blockId)
   if (!block || block.type !== 'code_block') return
-  ctx.cancelPendingSave(blockId)
-  if (content !== (block.content ?? '')) {
+  const unsent = ctx.takePendingSave(blockId) !== null
+  if (unsent || content !== (block.content ?? '')) {
     ctx.setTreeSync((prev) => updateBlockInTree(prev, blockId, { content }))
     sendUpdate(ctx, blockId, { content })
   }

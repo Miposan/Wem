@@ -37,7 +37,8 @@ pub(crate) enum AppError {
 /// 空间的错误 → 接口错误。
 ///
 /// 「找不到」和「版本旧了」各映射成自己的错误码，客户端凭错误码决定是重读还是放弃。
-/// 文件夹不合法、块操作不成立，是调用方给错了参数。其余是内部错误。
+/// 文件夹不合法、块操作不成立、要打开的地方不是一个文件夹，是调用方给错了参数。
+/// 其余是内部错误。
 /// 这里不写兜底分支：空间多出一种错误时，编译器会逼着在这里给它归类。
 impl From<wem_knowledge::space::SpaceError> for AppError {
     fn from(error: wem_knowledge::space::SpaceError) -> Self {
@@ -48,7 +49,22 @@ impl From<wem_knowledge::space::SpaceError> for AppError {
             S::UnknownAsset { asset_id, .. } => AppError::NotFound(asset_id),
             S::Stale { doc_id } => AppError::VersionConflict(doc_id),
             S::BadFolder { .. } | S::Op { .. } => AppError::BadRequest(text),
+            S::OpenRoot { .. } | S::NotAFolder { .. } => AppError::BadRequest(text),
             S::Walk { .. } | S::Package { .. } | S::Index(_) => AppError::Internal(text),
+            // 建不了 .wem、写不了它的忽略规则、打不开它的索引库：都是这台机器的事
+            S::CreateMeta { .. } | S::WriteIgnore { .. } | S::OpenIndex { .. } => {
+                AppError::Internal(text)
+            }
+        }
+    }
+}
+
+/// 打开一个空间失败 → 接口错误。空间自己的错照空间的归类，监听不了是这台机器的事。
+impl From<crate::knowledge::OpenError> for AppError {
+    fn from(error: crate::knowledge::OpenError) -> Self {
+        match error {
+            crate::knowledge::OpenError::Space { source, .. } => AppError::from(*source),
+            other => AppError::Internal(other.to_string()),
         }
     }
 }

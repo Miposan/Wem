@@ -10,7 +10,8 @@ interface AudioBlockProps {
 
 export function AudioBlock({ block }: AudioBlockProps) {
   const docId = useEditorSession((state) => state.docId)
-  const url = mediaUrl(docId, block.ref)
+  const space = useEditorSession((state) => state.space)
+  const url = mediaUrl(space, docId, block.ref)
   const [error, setError] = useState(false)
   // url 变化时在渲染期重置错误态（官方模式，无级联渲染）
   const [loadedUrl, setLoadedUrl] = useState(url)

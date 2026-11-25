@@ -12,7 +12,6 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::space::RESERVED;
 use crate::space::SpaceError;
 use crate::wemd::{EXTENSION, Package};
 
@@ -119,9 +118,6 @@ pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, SpaceError> {
                 let Some(name) = name.to_str() else {
                     return Err(bad("不是合法的文字"));
                 };
-                if path.as_os_str().is_empty() && RESERVED.contains(&name) {
-                    return Err(bad("是空间的保留目录"));
-                }
                 if name.starts_with('.') {
                     return Err(bad("以点开头的目录不扫"));
                 }

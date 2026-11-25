@@ -39,7 +39,7 @@ pub(crate) fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsS
         });
 
     let asset_routes = Router::new()
-        .route("/assets/{doc_id}/{asset_id}", get(asset))
+        .route("/assets/{space}/{doc_id}/{asset_id}", get(asset))
         .with_state(ctx.knowledge.clone());
 
     Router::new()
@@ -58,15 +58,18 @@ async fn health() -> Json<serde_json::Value> {
     }))
 }
 
-/// GET /assets/{doc_id}/{asset_id} — 一篇文档里的一份资源，按原始字节交回去，
-/// 类型用资源自己的 MIME。文档或资源找不到回 404，包打不开回 500。
+/// GET /assets/{space}/{doc_id}/{asset_id} — 一个空间里一篇文档的一份资源，按原始字节
+/// 交回去，类型用资源自己的 MIME。空间、文档或资源找不到回 404，包打不开回 500。
 ///
 /// 不占空间的锁：编辑器里每张图都来这里取一次，不该排在一个正在改文档的人后面。
 async fn asset(
     State(knowledge): State<Arc<Knowledge>>,
-    Path((doc_id, asset_id)): Path<(String, String)>,
+    Path((space, doc_id, asset_id)): Path<(String, String, String)>,
 ) -> Response {
-    match knowledge.space().asset(&doc_id, &asset_id) {
+    let Some(opened) = knowledge.opened(&space) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match opened.read().asset(&doc_id, &asset_id) {
         Ok(asset) => (
             [(header::CONTENT_TYPE, asset.mime().to_string())],
             asset.bytes,
@@ -161,35 +164,31 @@ impl RetirementClock {
 mod tests {
     use super::*;
 
-    /// 一个建在临时目录里的知识库，里面一篇文档带着一张图。交回目录、知识库、文档 ID 和资源 ID。
-    async fn knowledge_with_asset() -> (tempfile::TempDir, Arc<Knowledge>, String, String) {
-        use wem_knowledge::index::IndexStore;
-
+    /// 一个建在临时目录里的知识库，那个目录自己就是一个空间，里面一篇文档带着一张图。
+    /// 交回目录、知识库、空间的句柄、文档 ID 和资源 ID。先声明它、后声明目录的，
+    /// 目录才能在监听停了之后删掉。
+    async fn knowledge_with_asset() -> (tempfile::TempDir, Arc<Knowledge>, String, String, String) {
         let root = tempfile::tempdir().unwrap();
-        let knowledge = Knowledge::open(
-            root.path(),
-            IndexStore::open(wem_agent::repo::init_memory_db()).unwrap(),
-        )
-        .unwrap();
-        let created = knowledge
-            .with_space(|space| space.create("", "笔记"))
-            .unwrap();
+        let knowledge = Knowledge::load(&root.path().join("spaces.json"));
+        let space = knowledge.open(root.path()).unwrap();
+        let opened = knowledge.opened(&space.id).unwrap();
+        let created = opened.edit(|space| space.create("", "笔记")).unwrap();
         let doc_id = created.document.id.clone();
         let put = knowledge
-            .with_space(|space| {
-                space.put_asset(&doc_id, None, b"\x89PNG\r\n\x1a\n\x00".to_vec(), None)
-            })
+            .opened(&space.id)
+            .unwrap()
+            .edit(|space| space.put_asset(&doc_id, None, b"\x89PNG\r\n\x1a\n\x00".to_vec(), None))
             .unwrap();
-        (root, knowledge, doc_id, put.asset_id)
+        (root, knowledge, space.id, doc_id, put.asset_id)
     }
 
     #[tokio::test]
     async fn an_asset_is_served_with_its_mime_or_404() {
-        let (_root, knowledge, doc_id, asset_id) = knowledge_with_asset().await;
+        let (_root, knowledge, space, doc_id, asset_id) = knowledge_with_asset().await;
 
         let response = asset(
             State(knowledge.clone()),
-            Path((doc_id.clone(), asset_id.clone())),
+            Path((space.clone(), doc_id.clone(), asset_id.clone())),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -205,15 +204,29 @@ mod tests {
 
         let missing = asset(
             State(knowledge.clone()),
-            Path((doc_id.clone(), "0".repeat(32))),
+            Path((space.clone(), doc_id.clone(), "0".repeat(32))),
         )
         .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND, "没有这个资源");
-        let odd = asset(State(knowledge), Path((doc_id, "不是资源 ID".to_string()))).await;
+        let odd = asset(
+            State(knowledge.clone()),
+            Path((space, doc_id, "不是资源 ID".to_string())),
+        )
+        .await;
         assert_eq!(
             odd.status(),
             StatusCode::NOT_FOUND,
             "ID 的形状不对也是找不到"
+        );
+        let closed = asset(
+            State(knowledge),
+            Path(("s99".to_string(), "d".to_string(), "0".repeat(32))),
+        )
+        .await;
+        assert_eq!(
+            closed.status(),
+            StatusCode::NOT_FOUND,
+            "空间没有打开也是找不到"
         );
     }
 

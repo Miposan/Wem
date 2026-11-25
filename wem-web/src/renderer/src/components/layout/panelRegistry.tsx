@@ -4,7 +4,7 @@
  * 左侧侧边栏（ActivityBar + SidebarSlot）的面板定义集中在此。
  * 两个面板：
  *   - files：工作空间本地目录树（projectStore.dir 为根）
- *   - documents：知识库文档树（SQLite documents）
+ *   - documents：知识库文档树（当前空间里的文档）
  *
  * 更多面板（explorer/search/tags/copilot）待按新架构重做后再注册。
  */

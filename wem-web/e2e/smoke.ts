@@ -3,7 +3,8 @@
  *
  * 检查四件事：
  * 1. 截图是真的——PNG 能被浏览器解码、尺寸等于视口、不是一片纯色；
- * 2. rpc 通——documents.create 之后 documents.list 多出那一篇，这是「准备数据 + 断言」的最小闭环；
+ * 2. rpc 通——先把沙箱里的空文件夹打开成空间，documents.create 之后 documents.list 多出那一篇，
+ *    这是「准备数据 + 断言」的最小闭环；
  * 3. 两种输入确实不同——逐字符键入产生 keydown 和 insertText，输入法上屏产生
  *    compositionstart / compositionupdate / compositionend，落进编辑框的字都对；
  * 4. 数据落在沙箱——daemon 自己的日志写的就是沙箱目录，并列出数据根里生成了什么。
@@ -36,10 +37,18 @@ await withWem(async (w) => {
 
   // ─── 2. rpc ───
   type DocList = { documents: { doc_id: string; title: string }[] }
-  const before = await w.rpc<DocList>('documents.list')
+  type SpaceInfo = { id: string; root: string; name: string }
+  // 文档都住在一个空间里：先把沙箱里那个空文件夹打开成空间，拿到它的句柄
+  const opened = await w.rpc<{ space: SpaceInfo }>('spaces.open', { path: w.spaceDir })
+  assert.equal(opened.space.name, 'space', 'spaces.open 交回的 name 应是文件夹的名字')
+  const space = opened.space.id
+  const listed = await w.rpc<{ spaces: SpaceInfo[] }>('spaces.list')
+  assert.deepEqual(listed.spaces.map((s) => s.id), [space], 'spaces.list 应正好列出让刚打开的那一个')
+  console.log(`rpc   spaces.open 打开 ${opened.space.root}，句柄 ${space}；spaces.list 列出 ${listed.spaces.length} 个`)
+  const before = await w.rpc<DocList>('documents.list', { space })
   assert.ok(Array.isArray(before.documents), 'documents.list 应返回 { documents: [...] }')
-  await w.rpc('documents.create', { title: 'e2e 冒烟' })
-  const after = await w.rpc<DocList>('documents.list')
+  await w.rpc('documents.create', { space, title: 'e2e 冒烟' })
+  const after = await w.rpc<DocList>('documents.list', { space })
   assert.equal(after.documents.length, before.documents.length + 1)
   assert.equal(after.documents.at(-1)?.title, 'e2e 冒烟')
   console.log(
