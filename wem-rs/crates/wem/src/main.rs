@@ -10,6 +10,7 @@
 //!
 //! 工作目录是文件夹的锚点（对齐 Codex -C/--cd）：会话归属、列表过滤、接续校验都基于它。
 
+mod architecture;
 mod client;
 mod env;
 mod headless;
