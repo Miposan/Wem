@@ -86,10 +86,7 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPoint>, String> {
-        self.runtime
-            .list_rewind_points(session_id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())
+        self.runtime.list_rewind_points(session_id).await
     }
 
     async fn rewind_conversation(

@@ -193,13 +193,29 @@ impl App {
         let _ = self.request_backend(BackendCommand::Search { session_id, query });
     }
 
+    fn rewind_session_id(&mut self) -> Option<String> {
+        if !matches!(self.units.observe, crate::app::ObserveTarget::Main) {
+            self.toast = Some((
+                "回退作用于主对话，先切回主 Agent".into(),
+                std::time::Instant::now(),
+            ));
+            self.needs_redraw = true;
+            return None;
+        }
+        Some(self.agent.session_id.clone())
+    }
+
     pub(crate) fn request_rewind_picker(&mut self) {
-        let session_id = self.agent.session_id.clone();
+        let Some(session_id) = self.rewind_session_id() else {
+            return;
+        };
         let _ = self.request_backend(BackendCommand::RewindPoints { session_id });
     }
 
     pub(crate) fn request_rewind(&mut self, point_id: String) {
-        let session_id = self.agent.session_id.clone();
+        let Some(session_id) = self.rewind_session_id() else {
+            return;
+        };
         let _ = self.request_backend(BackendCommand::Rewind {
             session_id,
             point_id,
@@ -715,6 +731,21 @@ mod tests {
             app.toast
                 .as_ref()
                 .is_some_and(|(text, _)| text.contains("任务视图没有上下文快照"))
+        );
+    }
+
+    #[tokio::test]
+    async fn rewind_picker_is_main_conversation_only() {
+        let mut app = test_app().await;
+        app.units.set_observe(ObserveTarget::Sub("sub-1".into()));
+
+        app.request_rewind_picker();
+
+        assert!(app.drain_backend_commands().is_empty());
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("回退作用于主对话"))
         );
     }
 

@@ -1,142 +1,18 @@
-//! ChatState — 对话条目状态（消息列表/流式缓冲/折叠状态）
-//!
-//! 纯对话显示逻辑，不依赖 input/scroll/agent。
+//! ChatState：对话条目怎么变（写入、事件、收尾、展开态）与 ChatView 组合。
 
 use std::cell::OnceCell;
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use ratatui::text::Line;
-
-use crate::ui::markdown::ParsedMarkdown;
-
-use super::StreamPacer;
 use wem_protocol::agent::event::AgentEvent;
 
-use super::scroll::ScrollState;
-use super::tool_display::{is_edit_tool, key_arg};
-
-/// 对话条目（对齐 TUI 的 ChatEntry）
-#[derive(Debug, Clone)]
-pub enum ChatEntry {
-    UserMessage {
-        text: String,
-    },
-    AssistantText {
-        text: String,
-        thinking: Option<String>,
-        #[allow(clippy::type_complexity)]
-        parsed: OnceCell<Arc<ParsedMarkdown>>,
-    },
-    ToolCard {
-        id: String,
-        name: String,
-        args_summary: String,
-        status: ToolCallStatus,
-        result: Option<String>,
-        /// 工具自报的界面摘要（ToolCallEnd 事件携带；历史重建的卡为 None，
-        /// 渲染退回按工具名计算）
-        summary: Option<String>,
-        /// 执行中的进度行（ToolProgress 事件；终态清空）——
-        /// 「编译 50%」「端口就绪」这类，卡内展示不再走消息流
-        progress: Option<String>,
-        /// 开始时刻（执行中的卡片显示已耗时；历史重建的卡片用占位值，不显示）
-        started: std::time::Instant,
-        /// 终态耗时（started → 结束）；运行中为 None，由 started 现算。
-        /// 历史重建的卡没有真实时长，也是 None——完成态本来就不报耗时
-        duration: Option<std::time::Duration>,
-    },
-    SystemInfo {
-        text: String,
-    },
-    Error {
-        text: String,
-    },
-    /// 子 agent 进度卡（主对话里的一行树形摘要；派发时创建、事件流原地
-    /// 更新、落定转完成态——取代此前的「已派发/已结束」两条提示条）
-    SubAgentCard {
-        id: String,
-        /// 标题：派发名优先、任务首行兜底（渲染按剩余宽度截断，不折行）
-        title: String,
-        done: bool,
-        failed: bool,
-        tool_count: u32,
-        /// 最近动作（运行中显示；落定清空）
-        last_action: String,
-        started: std::time::Instant,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ToolCallStatus {
-    Running,
-    Done,
-    Error,
-}
-
-/// idx 处的卡所属的「批」：相邻（中间无其他条目）、数量 ≥2 的一串工具卡。
-/// 返回 (组首 idx, 组长)；不成组返回 None。渲染（组头 + 成员）和点击
-/// （toggle 整批）共用，保证两边对「谁是组首」判断一致。
-///
-/// 一次助手回复常连着十几次工具调用（读 → 搜 → 改 → 跑），逐张成卡就是一屏
-/// 结构相同的行，对话本身被顶出视野。整批折成一行组头（🛠 7 次工具 ·
-/// 全部完成）：安静优先，异常（失败计数 / 运行中）才跳出来
-pub fn tool_group_at(entries: &[ChatEntry], idx: usize) -> Option<(usize, usize)> {
-    if !is_tool_card(entries.get(idx)?) {
-        return None;
-    }
-    let mut start = idx;
-    while start > 0 && is_tool_card(&entries[start - 1]) {
-        start -= 1;
-    }
-    let mut end = idx;
-    while entries.get(end + 1).is_some_and(is_tool_card) {
-        end += 1;
-    }
-    let len = end - start + 1;
-    (len >= 2).then_some((start, len))
-}
-
-/// 这张条目是不是工具卡（相邻的一串工具卡成一批）
-fn is_tool_card(entry: &ChatEntry) -> bool {
-    matches!(entry, ChatEntry::ToolCard { .. })
-}
-
-/// 单趟算出每个 entry 所属的批（渲染整份列表时用）。逐个条目调
-/// tool_group_at 是 O(N²)：一组 N 张卡会被算 N 次，每次还向两侧扫一遍。
-/// 语义与 tool_group_at 必须一致——有测试盯着两者
-pub fn tool_groups(entries: &[ChatEntry]) -> Vec<Option<(usize, usize)>> {
-    let mut out: Vec<Option<(usize, usize)>> = vec![None; entries.len()];
-    let mut i = 0;
-    while i < entries.len() {
-        // 非工具条目逐条可见，不并批
-        if !is_tool_card(&entries[i]) {
-            i += 1;
-            continue;
-        }
-        let mut j = i;
-        while entries.get(j + 1).is_some_and(is_tool_card) {
-            j += 1;
-        }
-        let len = j - i + 1;
-        if len >= 2 {
-            for slot in out.iter_mut().take(j + 1).skip(i) {
-                *slot = Some((i, len));
-            }
-        }
-        i = j + 1;
-    }
-    out
-}
-
-/// thinking 展开集合的键：已完成 thinking 挂在条目下标上，流式 thinking（还不是
-/// 正式 entry）用 Streaming 单列。两者共用同一套「默认折叠 / 手动展开」的
-/// 规则，但键类型把「这条思考是谁的」说清楚，不借哨兵下标冒充
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ThinkingKey {
-    Entry(usize),
-    Streaming,
-}
+use super::blocks::{ChatRender, Dirty, StreamingRender};
+use super::entry::{
+    ChatEntry, ThinkingKey, ToolCallStatus, args_description, group_is_edit, settle_stuck_entries,
+    summarize_args, tool_group_at, tool_groups,
+};
+use crate::app::StreamPacer;
+use crate::app::scroll::ScrollState;
+use crate::app::tool_display::is_edit_tool;
 
 pub struct ChatState {
     pub entries: Vec<ChatEntry>,
@@ -189,148 +65,6 @@ pub struct ChatState {
     live_group_starts: HashSet<usize>,
     /// 本轮出现过的已完成 thinking 条目索引。
     live_thinking_entries: HashSet<usize>,
-}
-
-// ─── 逐块渲染缓存（entries 部分的渲染产物）────────────────────
-//
-// 缓存单元是「块」：一个非工具条目，或一个同类工具组。块键含宽度、主题、
-// 全局展开、块内各条目的内容版本与展开态；键相同即整体复用（连同它的视觉
-// 行与点击目标）。这是长对话不再每帧全量 rebuild+wrap 的关键——此前任一
-// 写入都让整份 entries 重建（实测 3000 条 ≈ 170ms/帧）。
-
-/// 一个块的渲染产物：视觉行 + 已解析成「块内相对视觉行」的点击目标。
-///
-/// 目标在构建时就把「逻辑行 → 视觉行」映射做完（块内 wrap 后行号确定），
-/// 帧内只需 + 块的起始视觉行即得绝对行，无需再查 offsets。
-#[derive(Default)]
-pub struct VisualBlock {
-    pub key: BlockKey,
-    /// 本块的视觉行（markdown 渲染 + gutter + wrap 都已做完）
-    pub visual: Vec<Line<'static>>,
-    /// thinking 折叠行（相对本块起点的视觉行）
-    pub thinking_targets: Vec<(usize, ThinkingKey)>,
-    /// 工具卡/组头可点击行（相对视觉行，target = entry 索引）
-    pub tool_targets: Vec<(usize, usize)>,
-    /// 批组头行（相对视觉行，target = 组首索引 + 组长度）：与单卡分开登记，
-    /// 否则「组头」与「批内第一张卡」都是同一个 entry 索引，点击无从区分
-    pub group_targets: Vec<(usize, usize, usize)>,
-    /// 用户消息首行（相对视觉行，供顶部吸附 pin）
-    pub user_targets: Vec<(usize, usize)>,
-    /// 首列是 spinner 字形的行（相对视觉行）——渲染时按帧补丁当前字形
-    pub spinner_rows: Vec<usize>,
-    /// 块内有没有运行中的工具卡：只有这种块需要逐秒重建
-    pub(crate) animating: bool,
-}
-
-/// 块的重建键：任一字段变化即重建该块。`span` 是块覆盖的 entry 区间
-///（start, len）——结构变化（条目插入/合并成组）会让它变，保证对齐不串。
-#[derive(Debug, Default, PartialEq, Eq, Clone)]
-pub struct BlockKey {
-    pub width: usize,
-    pub theme: &'static str,
-    /// 块内各条目的内容版本（就地变更 +1）
-    pub revs: Vec<u64>,
-    /// 影响本块渲染的展开态。单条目 = [它自己]；工具批 = [整批是否展开,
-    /// 批内每张卡是否展开]——只记整批的话，点开批里某张卡时键不变、块被
-    /// 复用，画面不动（「点击展开子折叠没反应」正是这个）
-    pub open: Vec<bool>,
-    /// 块覆盖的 entry 区间 (start, len)
-    pub span: (usize, usize),
-    /// 秒级时间戳：**仅当块含运行中的工具卡时才参与比较**（卡上耗时文本一秒一变，
-    /// 需要每秒重建该块）；静态块恒为 0，不因此重建
-    pub secs: u64,
-    /// 块首要不要空一行（与前一块的种类决定，见 ui::chat 的空行规则）。
-    /// 空行算块自己的首行、不算前一块的尾巴——块是独立缓存的，尾巴依赖
-    /// 「下一块是谁」就等于把缓存键绑到邻居身上
-    pub lead_blank: bool,
-}
-
-/// 逐块渲染缓存的容器（挂在 ChatState 上，render_view 每帧重建）
-#[derive(Default)]
-pub struct ChatRender {
-    pub blocks: Vec<VisualBlock>,
-    /// entries 的渲染单元划分：只有结构变化时才重切（见 ensure_blocks）
-    pub(crate) regions: Vec<Region>,
-    /// 含运行中工具卡的块索引（逐秒重建名单）：每帧只为它们重建，
-    /// 不再扫全量块做过滤
-    pub(crate) animating: Vec<usize>,
-    /// 构造块键的复用缓冲：键没变的块不该因为「算了一次键」而分配两个 Vec
-    pub(crate) key_scratch: BlockKey,
-    /// 上一次重建时的宽度 / 主题：变了就整份失效（键里含这两项）
-    pub(crate) width: usize,
-    pub(crate) theme: &'static str,
-}
-
-/// 块级缓存的失效粒度。
-///
-/// 分三档是因为代价差得远：`Clean` 只需看一眼逐秒的动画块；`Entries` 只重建
-/// 命中的那几块（二分定位）；`All` 要重切区块并逐块比键。写入方按「我到底
-/// 改了哪一条」如实报，别一律报 `All`——那等于没有粒度
-#[derive(Default)]
-pub(crate) enum Dirty {
-    /// 没变
-    #[default]
-    Clean,
-    /// 只有这几条被就地改动（消费方排序去重）
-    Entries(Vec<usize>),
-    /// 结构变了：新增 / 删除 / 重排 / 展开集合变化
-    All,
-}
-
-impl Dirty {
-    /// 记录「第 idx 条被就地改动」
-    fn entry(&mut self, idx: usize) {
-        match self {
-            Dirty::All => {}
-            Dirty::Entries(v) => v.push(idx),
-            Dirty::Clean => *self = Dirty::Entries(vec![idx]),
-        }
-    }
-
-    /// 这一帧有没有东西要重建（测试用）
-    #[cfg(test)]
-    pub(crate) fn is_clean(&self) -> bool {
-        matches!(self, Dirty::Clean)
-    }
-}
-
-/// 渲染单元：一个非工具条目，或一个工具组（组首 + 组员）——逐块缓存的粒度。
-///
-/// `lead_blank`：块首要不要空一行。空行归属「下一块的首行」而不算上一块的
-/// 尾巴——块各自独立缓存，尾巴要靠「下一块是谁」才能决定的话，缓存键就得
-/// 跟着邻居一起变
-#[derive(Clone)]
-pub(crate) struct Region {
-    pub(crate) start: usize,
-    pub(crate) len: usize,
-    pub(crate) lead_blank: bool,
-}
-
-/// 流式正文的增量渲染状态（挂在 ChatState 上，ui::streaming 每帧维护）。
-///
-/// 两区：稳定前缀（已确认的顶层块，渲染一次即缓存）+ 可变尾部（每帧现算，
-/// 至多一个段落或一条未闭合围栏）。未闭合围栏走增量高亮——这是流式期最大
-/// 的性能坑：整段围栏每帧从第 0 行重高亮是 O(n²)（实测 64KB 围栏 277ms/帧）。
-pub struct StreamingRender {
-    /// 上次渲染时的内容宽度（变化即整体重排）
-    pub width: usize,
-    /// 稳定前缀的字节长度（stable_prefix_len 的产物）
-    pub committed_len: usize,
-    /// 稳定前缀渲染出的视觉行（含助手 gutter）
-    pub committed_visual: Vec<Line<'static>>,
-    /// 尾部未闭合围栏的增量状态（尾部不是围栏时为 None）
-    pub fence: Option<FenceRender>,
-}
-
-/// 未闭合围栏的增量渲染状态：携带 syntect 续高亮状态，只对新增行高亮。
-#[derive(Default)]
-pub struct FenceRender {
-    pub lang: String,
-    pub hl: Option<crate::ui::markdown::IncrementalHighlighter>,
-    /// 已高亮的正文行（spans），与已消费的源码行一一对应
-    pub body: Vec<Vec<ratatui::text::Span<'static>>>,
-    /// 已消费的尾部字节数（到最后一个换行为止；未完成行留待下一帧）
-    pub consumed: usize,
 }
 
 /// 对话视图：对话内容 + 它自己的滚动状态。系统里真实存在多份——主对话
@@ -984,124 +718,17 @@ impl ChatState {
         self.touch();
     }
 }
-
 /// 集合翻转：在里面就移出、不在就插入（工具 / 组 / thinking 各处展开集合共用）
 fn flip<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, key: T) {
     if !set.remove(&key) {
         set.insert(key);
     }
 }
-
-/// 工具组是否编辑类（看组内任意一张卡的工具名）：渲染与点击翻转共用
-pub fn group_is_edit(entries: &[ChatEntry], start: usize, len: usize) -> bool {
-    entries[start..(start + len).min(entries.len())]
-        .iter()
-        .any(|e| matches!(e, ChatEntry::ToolCard { name, .. } if is_edit_tool(name)))
-}
-
 impl Default for ChatState {
     fn default() -> Self {
         Self::new()
     }
 }
-
-/// JSON 参数 → "key: value" 摘要（工具卡片显示，非原始 JSON）
-/// 模型给用户看的一句话说明（参数里的 `description`，shell 类工具带）。
-/// 实时路径由工具自报的 summary 带上来；历史重建的卡没有事件摘要，
-/// 从这里补——否则恢复之后同一张卡显示的是裸命令，与实时不一致
-pub fn args_description(args: &serde_json::Value) -> Option<String> {
-    args.get("description")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-/// 工具调用参数的展示摘要：按工具展示表取最有信息量的那个键（命令 / 路径 /
-/// 查询…），取不到再退回整个 JSON。**实时投影与恢复会话重建共用这一份**——
-/// 两套写法会让同一张卡在恢复前后显示成两个样子
-pub fn summarize_args(name: &str, args: &serde_json::Value) -> String {
-    // 模型偶发发 null args（协议异常）：摘要显示空，不让 "(null)" 上屏
-    if args.is_null() {
-        return String::new();
-    }
-    // apply_patch 的关键参数是整段补丁正文：标题里放 `*** Begin Patch` 没有
-    // 信息量，换成「改了什么」的摘要（单文件给路径，多文件给数量）
-    if name == "apply_patch"
-        && let Some(patch) = args.get("patch").and_then(|v| v.as_str())
-    {
-        return crate::ui::text::truncate_width(&patch_digest(patch), 60);
-    }
-    // 关键参数键来自工具展示表（与审批卡同一份，键序只有一处定义）
-    if let Some((_, v)) = key_arg(name, args) {
-        return crate::ui::text::truncate_width(v, 60);
-    }
-    crate::ui::text::truncate_width(&args.to_string(), 60)
-}
-
-/// 补丁摘要：目标文件数——单文件给路径（读起来知道改了哪儿），多文件给
-/// 「N files」（一补丁改多处时列全路径反而糊成一片）
-fn patch_digest(patch: &str) -> String {
-    const TAGS: [&str; 3] = ["*** Update File: ", "*** Add File: ", "*** Delete File: "];
-    let files: Vec<&str> = patch
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            TAGS.iter().find_map(|tag| line.strip_prefix(tag))
-        })
-        .collect();
-    match files.as_slice() {
-        [] => String::new(),
-        [only] => only.trim().to_string(),
-        many => format!("{} files", many.len()),
-    }
-}
-
-/// apply_patch 标题摘要：单文件给路径、多文件给数量——不再把补丁头
-/// （`*** Begin Patch *** Update File: ...`）当摘要展示
-#[test]
-fn apply_patch_args_summary_is_file_digest() {
-    let one = serde_json::json!({
-        "patch": "*** Begin Patch\n*** Update File: src/run.rs\n@@\n-a\n+b\n*** End Patch"
-    });
-    assert_eq!(summarize_args("apply_patch", &one), "src/run.rs");
-    let two = serde_json::json!({
-        "patch": "*** Begin Patch\n*** Update File: a.rs\n*** Add File: b.rs\n*** End Patch"
-    });
-    assert_eq!(summarize_args("apply_patch", &two), "2 files");
-}
-
-/// timer 的标题摘要取 note（为什么唤醒），不是数字参数、也不是整段 JSON
-#[test]
-fn timer_args_summary_is_note_not_json() {
-    let args = serde_json::json!({"after_secs": 240, "note": "读测试结果，绿了就提交"});
-    assert_eq!(summarize_args("timer", &args), "读测试结果，绿了就提交");
-}
-
-// ─── 未收到结果的工具卡收尾 ──────────────────────────────────
-
-/// 把仍处于 Running 的工具卡标成 Error 并写入原因——结果未知不能标成功
-///（用户实拍：报错显示成「Ran …」、未知结果显示成 ✓）。实时落定
-///（ChatState::settle_stuck_tools）与历史重建（构造 ChatState 之前只有
-/// entries）共用这一份实现，避免两处出现两种结论
-pub(crate) fn settle_stuck_entries(entries: &mut [ChatEntry], reason: &str) {
-    for entry in entries.iter_mut() {
-        if let ChatEntry::ToolCard {
-            status,
-            result,
-            progress,
-            ..
-        } = entry
-            && *status == ToolCallStatus::Running
-        {
-            *status = ToolCallStatus::Error;
-            *progress = None;
-            result.get_or_insert_with(|| reason.to_string());
-        }
-    }
-}
-
-// Tests
 
 #[cfg(test)]
 mod tests {
@@ -1200,58 +827,6 @@ mod tests {
             duration: None,
         }
     }
-
-    /// 相邻的工具卡成一批（读 / 搜 / 命令 / 写入一视同仁）：一次回复里的
-    /// 十几次调用折成一行组头才谈得上安静。中间夹一条非工具条目就断开
-    #[test]
-    fn tool_group_at_batches_adjacent_tool_cards() {
-        let entries = vec![
-            card("read_file"),
-            card("read_file"),
-            card("read_file"),
-            ChatEntry::SystemInfo {
-                text: "打断".into(),
-            },
-            card("read_file"),
-            card("shell_exec"),
-        ];
-        // 三连：任意位置问都得到同一组 (0, 3)
-        assert_eq!(tool_group_at(&entries, 0), Some((0, 3)));
-        assert_eq!(tool_group_at(&entries, 2), Some((0, 3)));
-        // 被打断之后：读 + 命令仍是一批（跨工具名）
-        assert_eq!(tool_group_at(&entries, 4), Some((4, 2)));
-        assert_eq!(tool_group_at(&entries, 5), Some((4, 2)));
-        // 非工具条目：None
-        assert_eq!(tool_group_at(&entries, 3), None);
-    }
-
-    /// 单张卡不套组：组头只在 ≥2 张时出现（一张卡折成「🛠 1 次工具」是纯噪声）
-    #[test]
-    fn single_tool_card_is_not_a_group() {
-        let entries = vec![
-            ChatEntry::UserMessage { text: "hi".into() },
-            card("shell_exec"),
-            ChatEntry::SystemInfo {
-                text: "note".into(),
-            },
-            card("apply_patch"),
-        ];
-        for i in [1, 3] {
-            assert_eq!(tool_group_at(&entries, i), None, "第 {i} 条是孤卡，不成批");
-        }
-    }
-
-    #[test]
-    fn tool_group_at_finds_middle_group_start() {
-        let entries = vec![
-            ChatEntry::UserMessage { text: "hi".into() },
-            card("grep"),
-            card("grep"),
-        ];
-        assert_eq!(tool_group_at(&entries, 1), Some((1, 2)));
-        assert_eq!(tool_group_at(&entries, 2), Some((1, 2)));
-    }
-
     /// 最后一个工具跑完 → 「有执行中的工具卡」必须跟着变假。曾经 finish_tool
     /// 与 finalize_streaming 只推进版本号、不置脏，缓存就永远停在 true：TUI
     /// 回不到空闲态（80ms 空转）、历史布局缓存每秒重建——这条测试盯住那个漏
@@ -1314,20 +889,6 @@ mod tests {
             } if text == "真结果"
         ));
     }
-
-    /// 参数里的「一句话说明」：给用户看的，空白等于没给
-    #[test]
-    fn args_description_reads_model_note() {
-        let with = serde_json::json!({"command": "cargo test", "description": " 跑一遍测试 "});
-        assert_eq!(args_description(&with).as_deref(), Some("跑一遍测试"));
-        let blank = serde_json::json!({"command": "ls", "description": "   "});
-        assert_eq!(args_description(&blank), None, "空白说明等于没给");
-        assert_eq!(
-            args_description(&serde_json::json!({"command": "ls"})),
-            None
-        );
-    }
-
     /// 展开判据与翻转同源：翻转一次，判据必须跟着变。此前渲染（单卡 / 组头）
     /// 与点击翻转各写一遍同一条规则，漂移的表现就是「点不动」或「点了不收」
     #[test]
@@ -1447,31 +1008,6 @@ mod tests {
         assert!(!chat.tool_open(0, "read_file"));
         assert!(!chat.tool_open(1, "grep"));
     }
-
-    /// 单趟的 tool_groups 与逐条问的 tool_group_at 必须同解——渲染走前者、
-    /// 点击走后者，两处对「谁是组首」判断不一致就会出现点开一张卡、另一处
-    /// 不认的情况
-    #[test]
-    fn tool_groups_matches_tool_group_at() {
-        let entries = vec![
-            ChatEntry::UserMessage { text: "hi".into() },
-            card("grep"),
-            card("grep"),
-            ChatEntry::SystemInfo {
-                text: "打断".into(),
-            },
-            card("read_file"),
-            card("read_file"),
-            card("read_file"),
-            card("grep"),
-        ];
-        let groups = tool_groups(&entries);
-        assert_eq!(groups.len(), entries.len());
-        for (i, group) in groups.iter().enumerate() {
-            assert_eq!(*group, tool_group_at(&entries, i), "第 {i} 条不一致");
-        }
-    }
-
     /// TextDelta 先进匀速泵（渲染帧按节奏放出）；定稿时必须放光——
     /// 定稿的 entry 是完整文本，字符不能留在泵里
     #[test]
