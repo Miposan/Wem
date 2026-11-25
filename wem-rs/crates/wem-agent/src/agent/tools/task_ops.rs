@@ -274,23 +274,26 @@ impl TaskOutput {
         };
         // 永远带状态头：一次调用就回答「还在跑吗 / 从什么时候开始 / 最近输出了什么」。
         // 空结果是最糟的返回——模型分不清「没启动」「在编译」「卡住了」，
-        // 只能反复轮询或另起一条命令
-        // 时间语义：光有「running」无法区分「刚启动」与「静默十分钟」——
-        // 后者往往意味着在等输入或已卡死，前者值得再等一会
-        let elapsed = elapsed_since(&task.started_at);
-        let silent = match output.last_output_at().await {
-            Some(at) => std::time::SystemTime::now()
-                .duration_since(at)
-                .ok()
-                .map(human_duration),
-            None => None,
+        // 只能反复轮询或另起一条命令。
+        // 运行中报「已运行多久、最后一次输出在多久前」：光有 running 分不出
+        // 「刚启动」与「静默十分钟」，后者往往在等输入或已卡死。
+        // 已结束只报实际跑了多久：拿「现在减开始」算，一条结束的任务会随着
+        // 查看时间一直涨，读的人以为它还在跑
+        let terminal = task.status.is_terminal();
+        let elapsed = human_elapsed(
+            &task.started_at,
+            terminal.then_some(task.updated_at.as_str()),
+        );
+        let silent = if terminal {
+            None
+        } else {
+            output
+                .last_output_at()
+                .await
+                .and_then(|at| std::time::SystemTime::now().duration_since(at).ok())
+                .map(human_duration)
         };
-        let clock = match (&elapsed, &silent) {
-            (Some(run), Some(quiet)) => format!(" · 已运行 {run} · 最后输出 {quiet} 前"),
-            (Some(run), None) => format!(" · 已运行 {run}"),
-            (None, Some(quiet)) => format!(" · 最后输出 {quiet} 前"),
-            (None, None) => String::new(),
-        };
+        let clock = status_clock(terminal, elapsed.as_deref(), silent.as_deref());
         let body = if text.trim().is_empty() {
             match (&elapsed, &silent) {
                 // 空输出 + 有时间就等于给了判断依据：刚启动 vs 静默太久
@@ -330,11 +333,38 @@ impl TaskOutput {
     }
 }
 
-/// 从 ISO 8601 起算的已运行时长（解析失败 = None，头部不显示）
-fn elapsed_since(started_at: &str) -> Option<String> {
+/// 跑了多久，写成人读的形式。ended_at 是 None 表示还在跑，算到现在；给了
+/// 就是起止两个时刻之差（已结束的任务，时长不随查看时间继续涨）。
+/// 任一时刻解析不了 = None，头部不显示
+fn human_elapsed(started_at: &str, ended_at: Option<&str>) -> Option<String> {
     let started = chrono::DateTime::parse_from_rfc3339(started_at).ok()?;
-    let dur = chrono::Utc::now().signed_duration_since(started.with_timezone(&chrono::Utc));
-    dur.to_std().ok().map(human_duration)
+    let Some(ended) = ended_at else {
+        let dur = chrono::Utc::now().signed_duration_since(started.with_timezone(&chrono::Utc));
+        return dur.to_std().ok().map(human_duration);
+    };
+    let ended = chrono::DateTime::parse_from_rfc3339(ended).ok()?;
+    ended
+        .signed_duration_since(started)
+        .to_std()
+        .ok()
+        .map(human_duration)
+}
+
+/// 状态头里的时间部分。还在跑的说「已运行」，可以带「最后输出多久前」；
+/// 已结束的说「运行了」，只报一个定下来的时长
+fn status_clock(terminal: bool, elapsed: Option<&str>, silent: Option<&str>) -> String {
+    let Some(run) = elapsed else {
+        return silent
+            .map(|quiet| format!(" · 最后输出 {quiet} 前"))
+            .unwrap_or_default();
+    };
+    if terminal {
+        return format!(" · 运行了 {run}");
+    }
+    match silent {
+        Some(quiet) => format!(" · 已运行 {run} · 最后输出 {quiet} 前"),
+        None => format!(" · 已运行 {run}"),
+    }
 }
 
 /// started_at 的显示形式：存的是 UTC RFC 3339，展示转本地（带偏移）——
@@ -450,5 +480,27 @@ mod tests {
         let wait = tool.throttle_check("t1").expect("窗口内应被节流");
         assert!((1..=10).contains(&wait), "等待秒数在窗口内: {wait}");
         assert_eq!(tool.throttle_check("t2"), None, "不同任务不受牵连");
+    }
+
+    /// 已结束的任务报实际跑了多久：时长不随查看时间继续涨，也不再报
+    /// 「最后输出多久前」
+    #[test]
+    fn finished_task_reports_how_long_it_ran() {
+        let ran = human_elapsed(
+            "2026-11-25T12:49:18+00:00",
+            Some("2026-11-25T12:50:24+00:00"),
+        );
+        assert_eq!(ran.as_deref(), Some("1m06s"));
+        assert_eq!(status_clock(true, ran.as_deref(), None), " · 运行了 1m06s");
+    }
+
+    /// 还在跑的任务：已运行多久，加上最后一次输出在多久前
+    #[test]
+    fn running_task_reports_elapsed_and_last_output() {
+        assert_eq!(
+            status_clock(false, Some("2m"), Some("30s")),
+            " · 已运行 2m · 最后输出 30s 前"
+        );
+        assert_eq!(status_clock(false, Some("2m"), None), " · 已运行 2m");
     }
 }
