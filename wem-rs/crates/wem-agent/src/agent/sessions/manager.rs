@@ -332,7 +332,7 @@ impl SessionManager {
         // 恢复 = 从表实例化：当前配置表恢复配置；日志派生失败时拒绝装载，
         // 不把坏流伪装成空会话
         let history = self.deps.main_agent_message_log(&main_agent_id, id);
-        let snapshot_store = crate::agent::sessions::SnapshotStore::new(id);
+        let snapshot_store = crate::agent::snapshots::SnapshotStore::new(id);
         let pending_restore = match snapshot_store.pending_restore() {
             Ok(intent) => intent,
             Err(error) => {
@@ -733,7 +733,7 @@ impl SessionManager {
     pub async fn list_snapshots(
         &self,
         id: &str,
-    ) -> Option<Vec<(String, crate::agent::sessions::SnapshotManifest)>> {
+    ) -> Option<Vec<(String, crate::agent::snapshots::SnapshotManifest)>> {
         self.commands().load(id).await.map(|s| s.list_snapshots())
     }
 
@@ -1737,7 +1737,7 @@ mod tests {
         let file = dir.join("a.txt");
         std::fs::write(&file, "original").unwrap();
 
-        let store = crate::agent::sessions::SnapshotStore::new(&id);
+        let store = crate::agent::snapshots::SnapshotStore::new(&id);
         let point = store.open_point().unwrap();
         store.save_file(&point, &file);
         std::fs::write(&file, "changed").unwrap();

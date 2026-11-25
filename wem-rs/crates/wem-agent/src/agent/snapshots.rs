@@ -12,13 +12,15 @@
 use std::path::{Path, PathBuf};
 
 /// 会话快照存储（按 session_id 派生根目录；无状态，随用随建）
-pub struct SnapshotStore {
+pub(crate) struct SnapshotStore {
     root: PathBuf,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SnapshotManifest {
+    /// 快照点创建时刻（RPC 回给客户端排序用）
     pub created_at: String,
+    /// 该点存下的文件清单
     pub files: Vec<SnapshotEntry>,
 }
 
@@ -38,15 +40,15 @@ fn default_existed() -> bool {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub struct RestoreIntent {
-    pub target_point: String,
-    pub undo_point: String,
-    pub target_seq: i64,
-    pub before_seq: i64,
+pub(crate) struct RestoreIntent {
+    pub(crate) target_point: String,
+    pub(crate) undo_point: String,
+    pub(crate) target_seq: i64,
+    pub(crate) before_seq: i64,
 }
 
 impl SnapshotStore {
-    pub fn new(session_id: &str) -> Self {
+    pub(crate) fn new(session_id: &str) -> Self {
         Self {
             root: wem_protocol::paths::session_dir(session_id).join("snapshots"),
         }
@@ -54,7 +56,7 @@ impl SnapshotStore {
 
     /// 开启新快照点（目录 + 初始 manifest），返回点 id。
     /// id = 毫秒时间戳 + 4 位短随机（可按时间排序、防同毫秒碰撞）
-    pub fn open_point(&self) -> Option<String> {
+    pub(crate) fn open_point(&self) -> Option<String> {
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
@@ -81,7 +83,7 @@ impl SnapshotStore {
     }
 
     /// 保存一个文件的当前原文到点（返回是否成功；失败不阻塞编辑）
-    pub fn save_file(&self, point: &str, path: &Path) -> bool {
+    pub(crate) fn save_file(&self, point: &str, path: &Path) -> bool {
         self.save_file_state(point, path).is_some()
     }
 
@@ -117,7 +119,7 @@ impl SnapshotStore {
     }
 
     /// 点列表（按 id 倒序 = 时间倒序）；同时返回 manifest 供 UI 展示文件数
-    pub fn list_points(&self) -> Vec<(String, SnapshotManifest)> {
+    pub(crate) fn list_points(&self) -> Vec<(String, SnapshotManifest)> {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return Vec::new();
         };
@@ -140,7 +142,7 @@ impl SnapshotStore {
     }
 
     /// 把点内文件写回原路径（覆盖写回）。返回恢复的文件数
-    pub fn restore(&self, point: &str) -> Result<usize, String> {
+    pub(crate) fn restore(&self, point: &str) -> Result<usize, String> {
         let manifest = self
             .read_manifest(point)
             .ok_or_else(|| format!("快照点不存在：{point}"))?;
@@ -170,7 +172,7 @@ impl SnapshotStore {
         Ok(restored)
     }
 
-    pub fn begin_restore(
+    pub(crate) fn begin_restore(
         &self,
         target_point: &str,
         target_seq: i64,
@@ -204,7 +206,7 @@ impl SnapshotStore {
         }
     }
 
-    pub fn pending_restore(&self) -> Result<Option<RestoreIntent>, String> {
+    pub(crate) fn pending_restore(&self) -> Result<Option<RestoreIntent>, String> {
         let text = match std::fs::read_to_string(self.restore_intent_path()) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -215,7 +217,7 @@ impl SnapshotStore {
             .map_err(|error| format!("解析恢复意向失败: {error}"))
     }
 
-    pub fn finish_restore(&self, _intent: &RestoreIntent) {
+    pub(crate) fn finish_restore(&self, _intent: &RestoreIntent) {
         if let Err(error) = std::fs::remove_file(self.restore_intent_path())
             && error.kind() != std::io::ErrorKind::NotFound
         {
@@ -223,11 +225,11 @@ impl SnapshotStore {
         }
     }
 
-    pub fn rollback_restore_intent(&self, intent: &RestoreIntent) -> Result<usize, String> {
+    pub(crate) fn rollback_restore_intent(&self, intent: &RestoreIntent) -> Result<usize, String> {
         self.restore(&intent.undo_point)
     }
 
-    pub fn recover_restore(&self, committed: bool) -> Result<usize, String> {
+    pub(crate) fn recover_restore(&self, committed: bool) -> Result<usize, String> {
         let intent = self
             .pending_restore()?
             .ok_or_else(|| "恢复意向不存在".to_string())?;

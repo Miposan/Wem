@@ -25,12 +25,10 @@ pub mod history;
 pub mod manager;
 pub mod session;
 pub mod session_deps;
-pub mod snapshots;
 pub mod types;
 pub mod watchers;
 
 /// 主 agent 的成员键：成员表、消息历史与落盘侧都用它对齐
 pub const MAIN_ACTOR: &str = "main";
 pub use manager::{SessionManager, SessionManagerConfig};
-pub use snapshots::{SnapshotManifest, SnapshotStore};
 pub use types::{ReloadSummary, ResolveQuestionError, SnapshotError, StartChatError};

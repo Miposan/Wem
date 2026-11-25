@@ -833,7 +833,7 @@ impl AgentLoop {
                     // 快照出口：本轮首次编辑时开点、同文件只存一次——存的是
                     // 「本轮起点」的原文（撤销语义 = 退回本轮之前）。存储失败
                     // 静默放弃：快照是安全带，不能阻塞编辑本身
-                    let store = crate::agent::sessions::SnapshotStore::new(session_id);
+                    let store = crate::agent::snapshots::SnapshotStore::new(session_id);
                     let state = self.snapshot_state.clone();
                     std::sync::Arc::new(move |path: &std::path::Path| {
                         let Ok(mut guard) = state.lock() else { return };

@@ -10,7 +10,8 @@
 //! - tools — 工具域：registry + 内置实现 + mcp（外部工具来源）
 //! - context — 装配域：组装/压缩/计量 + prompt 文案模板
 //! - permission — 权限引擎；hooks / stats — 横切服务
-//! - estimate / ledger / source_id — 共用件：文本估算、账本指令、来源标识，几层都用，谁也不属于
+//! - estimate / ledger / snapshots / source_id — 共用件：文本估算、账本写入形状、
+//!   编辑快照存储、来源标识，几层都用，谁也不属于
 //! - message_index — 从 Message 列表派生的分类索引
 
 pub(crate) mod context;
@@ -26,6 +27,7 @@ pub mod provider;
 pub mod runtime;
 pub mod sessions;
 pub mod shell;
+pub mod snapshots;
 pub(crate) mod source_id;
 pub mod stats;
 pub mod tasks;
