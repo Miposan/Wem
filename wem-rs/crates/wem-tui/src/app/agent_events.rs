@@ -216,21 +216,23 @@ impl App {
             // 自己」的事实，主对话的 env 用量不能顶替（否则看到的永远是主
             // agent 的数字）
             if let AgentEvent::Usage {
-                input_tokens,
-                cached_input_tokens,
+                request,
                 context_used,
                 context_max,
                 ..
             } = &event
             {
-                // 与主视图 env 同口径：token 累计、窗口占用按最新一条覆盖
+                // 与主视图 env 同口径：窗口占用每条都更新，token 只在服务商
+                // 回报了才记
                 let usage = self.units.usage.entry(agent_id.clone()).or_default();
                 usage.context_used = *context_used;
                 usage.context_max = *context_max;
-                usage.total_input_tokens += *input_tokens as u64;
-                usage.total_cached_input_tokens += *cached_input_tokens as u64;
-                usage.last_input_tokens = *input_tokens;
-                usage.last_cached_input_tokens = *cached_input_tokens;
+                if let Some(request) = request {
+                    usage.total_input_tokens += request.input_tokens as u64;
+                    usage.total_cached_input_tokens += request.cached_input_tokens as u64;
+                    usage.last_input_tokens = request.input_tokens;
+                    usage.last_cached_input_tokens = request.cached_input_tokens;
+                }
             }
             if settled {
                 view.chat.finalize_streaming();
@@ -421,25 +423,29 @@ impl App {
                 );
             }
             AgentEvent::Usage {
-                input_tokens,
-                output_tokens,
-                cached_input_tokens,
                 context_used,
                 context_max,
                 compact,
                 by_kind,
-                ..
+                request,
             } => {
-                self.env.total_input_tokens += input_tokens as u64;
-                self.env.total_output_tokens += output_tokens as u64;
-                self.env.total_cached_input_tokens += cached_input_tokens as u64;
                 self.env.context_used = context_used;
                 self.env.context_max = context_max;
                 self.env.compact = compact;
                 self.env.by_kind = by_kind;
-                // 单次请求的账（降本看的是这一行：这一轮花了多少、缓存省了多少）
-                self.env
-                    .record_request(input_tokens, cached_input_tokens, output_tokens);
+                // 服务商回报了才记 token：请求发出前的那条只带占用，没有回报。
+                // 记了就把上一次的真实数字冲成零，cache 芯片在整个生成期间消失
+                if let Some(request) = request {
+                    self.env.total_input_tokens += request.input_tokens as u64;
+                    self.env.total_output_tokens += request.output_tokens as u64;
+                    self.env.total_cached_input_tokens += request.cached_input_tokens as u64;
+                    // 单次请求的账（降本看的是这一行：这一轮花了多少、缓存省了多少）
+                    self.env.record_request(
+                        request.input_tokens,
+                        request.cached_input_tokens,
+                        request.output_tokens,
+                    );
+                }
             }
             AgentEvent::SystemNotice { text } => {
                 // 系统提示即时显示。流式缓冲非空时不 finalize——通知插在消息流
@@ -1064,5 +1070,40 @@ mod tests {
 
         app.handle_agent_event(AgentEvent::TextDelta { text: "字".into() });
         assert!(app.stall_reason().is_none(), "增量到达即重新计时");
+    }
+
+    /// 请求发出前的那条用量只带占用估算，没有服务商的回报。它不能把上一次
+    /// 真实的请求冲掉：否则 cache 芯片在整个生成期间是空的
+    #[tokio::test]
+    async fn usage_without_a_report_keeps_the_last_request() {
+        let mut app = test_app().await;
+        app.handle_agent_event(AgentEvent::Usage {
+            context_used: 9_000,
+            context_max: 10_000,
+            compact: Default::default(),
+            by_kind: Vec::new(),
+            request: Some(wem_protocol::RequestUsage {
+                input_tokens: 8_000,
+                output_tokens: 100,
+                cached_input_tokens: 7_000,
+                cache_creation_input_tokens: 0,
+            }),
+        });
+        assert_eq!(app.env.last_cache_hit_percent(), Some(87));
+
+        app.handle_agent_event(AgentEvent::Usage {
+            context_used: 9_500,
+            context_max: 10_000,
+            compact: Default::default(),
+            by_kind: Vec::new(),
+            request: None,
+        });
+        assert_eq!(
+            app.env.last_cache_hit_percent(),
+            Some(87),
+            "估算那一条不该冲掉上一次请求"
+        );
+        assert_eq!(app.env.context_percent(), Some(95), "占用照常更新");
+        assert_eq!(app.env.total_input_tokens, 8_000, "没有回报就不记 token");
     }
 }

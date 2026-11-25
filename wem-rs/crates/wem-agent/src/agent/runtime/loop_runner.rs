@@ -476,9 +476,9 @@ impl AgentLoop {
             self.persist_queued_inputs(steered).await?;
 
             let input = self.prepare_step(&turn_model).await?;
-            // 请求发出前先广播一次估算用量：头栏 ctx% 在发消息后立刻反映本步
+            // 请求发出前先广播一次占用估算：头栏 ctx% 在发消息后立刻反映本步
             // 组装后的占用，而不是等整步完成（长回复期间头栏静止 = 「不及时」）
-            self.broadcast_usage(TokenUsage::default()).await;
+            self.broadcast_usage(None).await;
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self
@@ -498,7 +498,7 @@ impl AgentLoop {
                     tracing::warn!(%msg, "上下文超长：填账 + 就地压缩后重发一次");
                     let retry = if self.recover_context_overflow(&input).await {
                         let retry_input = self.prepare_step(&turn_model).await?;
-                        self.broadcast_usage(TokenUsage::default()).await;
+                        self.broadcast_usage(None).await;
                         self.generate_model_output(&retry_input).await
                     } else {
                         Err(AgentError::ContextTooLong(msg))
@@ -608,22 +608,19 @@ impl AgentLoop {
                 return Ok(());
             }
 
-            // 广播 token 用量。ContextManager 维护着上下文占用的估算值，
-            // provider 每次返回真实用量时拿它校准估算，让两边不越漂越远。
-            // provider 不返回 usage（或流被中断）也照样广播：Usage 事件里的
-            // context_used / context_max 取自估算值，不依赖 provider——
-            // 否则新会话第一步在 TUI 上永远看不到上下文占用。
-            let usage = if let Some(u) = output.usage.as_ref().filter(|usage| usage.has_any()) {
-                self.context_manager.lock().await.calibrate(*u);
+            // 广播上下文占用。ContextManager 维护着占用的估算值，provider 每次
+            // 返回真实用量时拿它校准估算，让两边不越漂越远。provider 不返回用量
+            // （或流被中断）也照样广播：占用取自估算值，不依赖 provider——否则
+            // 新会话第一步在界面上永远看不到占用。没有回报时事件里不带 request
+            let reported = output.usage.as_ref().copied().filter(TokenUsage::has_any);
+            if let Some(u) = reported {
+                self.context_manager.lock().await.calibrate(u);
                 self.deps
                     .stats
                     .record_tokens(u.input_tokens as u64, u.output_tokens as u64);
-                *u
-            } else {
-                TokenUsage::default()
-            };
+            }
             // token 预算（3.4）：input+output 累计超限 → 暂停本轮并给出可操作提示
-            budget_used += (usage.input_tokens + usage.output_tokens) as u64;
+            budget_used += reported.map_or(0, |u| (u.input_tokens + u.output_tokens) as u64);
             if let Some(cap) = budget_tokens
                 && budget_used > cap
             {
@@ -632,7 +629,7 @@ impl AgentLoop {
                     "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
                 ))).await);
             }
-            self.broadcast_usage(usage).await;
+            self.broadcast_usage(reported).await;
             // 触发点 1（真实 usage）：校准刚完成，用量是最准的——越过压缩线
             // 即起后台压缩，下一个 step 边界应用（无感替换）
             self.maybe_schedule_compact(&input.provider, &turn_model.agent_config)
@@ -897,21 +894,18 @@ impl AgentLoop {
         })
     }
 
-    /// 广播一次用量：真实 provider 计数（缺省全 0）与上下文估算分栏——
-    /// 前者进累计账，后者永远取 ContextManager 的估算值（口径只有一处）。
-    /// 两个调用点：请求发出前的估算广播（in/out 全 0）与本步完成后的
-    /// 真实回报
-    async fn broadcast_usage(&self, usage: TokenUsage) {
+    /// 广播上下文占用（估算值，口径只有一处）。两个调用点：请求发出前（让
+    /// 占用立刻跟上本步组装后的样子）与本步完成后。reported 是服务商对刚完成
+    /// 那次请求的回报：请求发出前没有回报；服务商没给用量的也不算回报——
+    /// 一份全 0 的「回报」会把界面上一次的真实数字冲掉
+    async fn broadcast_usage(&self, reported: Option<TokenUsage>) {
         let snap = self.context_manager.lock().await.snapshot();
         let _ = self.deps.event_tx.send(AgentEvent::Usage {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cached_input_tokens: usage.cached_input_tokens,
-            cache_creation_input_tokens: usage.cache_creation_input_tokens,
             context_used: snap.used,
             context_max: snap.max,
             compact: snap.compact,
             by_kind: snap.by_kind,
+            request: reported.map(wem_protocol::RequestUsage::from),
         });
     }
 

@@ -6,6 +6,7 @@ import type { InboundSource } from "./InboundSource";
 import type { JsonValue } from "./serde_json/JsonValue";
 import type { MessageKind } from "./MessageKind";
 import type { Phase } from "./Phase";
+import type { RequestUsage } from "./RequestUsage";
 import type { RuleUpdate } from "./RuleUpdate";
 import type { RunOutcome } from "./RunOutcome";
 import type { UserQuestion } from "./UserQuestion";
@@ -38,4 +39,4 @@ summary: string,
 /**
  * 结果是否标红（结构化，客户端不必猜文案前缀；旧客户端缺省 false）
  */
-is_error: boolean, } | { "type": "permission_required", approval_id: string, tool_name: string, args: JsonValue, message: string, reason: DecisionReason, suggestions: Array<RuleUpdate>, } | { "type": "step_progress", step: number, max_steps: number, } | { "type": "phase_changed", phase: Phase, } | { "type": "usage", input_tokens: number, output_tokens: number, cached_input_tokens: number, cache_creation_input_tokens: number, context_used: number, context_max: number, compact: CompactStatus, by_kind: Array<[MessageKind, number]>, } | { "type": "system_notice", text: string, } | { "type": "user_question_required", questions: Array<UserQuestion>, auto_resolution_ms: number | null, } | { "type": "loop_end" } | { "type": "run_settled", outcome: RunOutcome, } | { "type": "error", message: string, };
+is_error: boolean, } | { "type": "permission_required", approval_id: string, tool_name: string, args: JsonValue, message: string, reason: DecisionReason, suggestions: Array<RuleUpdate>, } | { "type": "step_progress", step: number, max_steps: number, } | { "type": "phase_changed", phase: Phase, } | { "type": "usage", context_used: number, context_max: number, compact: CompactStatus, by_kind: Array<[MessageKind, number]>, request?: RequestUsage, } | { "type": "system_notice", text: string, } | { "type": "user_question_required", questions: Array<UserQuestion>, auto_resolution_ms: number | null, } | { "type": "loop_end" } | { "type": "run_settled", outcome: RunOutcome, } | { "type": "error", message: string, };

@@ -71,6 +71,18 @@ pub struct TokenUsage {
     pub cache_creation_input_tokens: u32,
 }
 
+/// 协议里的请求用量：事件带给界面的那一份
+impl From<TokenUsage> for wem_protocol::RequestUsage {
+    fn from(usage: TokenUsage) -> Self {
+        Self {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_input_tokens: usage.cached_input_tokens,
+            cache_creation_input_tokens: usage.cache_creation_input_tokens,
+        }
+    }
+}
+
 impl TokenUsage {
     /// Some compatible proxies return an empty usage object. Treating that as a
     /// real zero would replace a valid local context estimate with 0%.

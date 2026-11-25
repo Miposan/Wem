@@ -866,9 +866,12 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 { "type": "permission_required", "approval_id": "…", "tool_name": "…", … } // 等审批；回执必须带同一 id
 { "type": "tool_call_end",   "id": "…", … }    // 工具调完了
 { "type": "phase_changed", "…" }               // 阶段变化（准备中 / 执行工具 / …）
-{ "type": "usage", "input_tokens": 1200, "output_tokens": 300 }    // 本轮 token 用量
+{ "type": "usage", "context_used": 9000, "context_max": 200000 }    // 上下文占用：请求发出前先来一条估算
+{ "type": "usage", "context_used": 9300, "context_max": 200000, "request": { "input_tokens": 1200, "output_tokens": 300, "cached_input_tokens": 1000, "cache_creation_input_tokens": 0 } }    // 本步完成：带服务商对这次请求的回报
 { "type": "run_settled" }                       // 这一轮彻底结束，界面这时恢复可输入
 ```
+
+`usage` 每一步发两条。请求发出前那条只有占用估算，没有 `request`；本步完成后那条才带 `request`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `request`：「没有」不写成 0。
 
 完整变体与字段以 `event.rs` 为准。**关键的一点**：客户端遇到没见过的 `type` 不要报错。TUI 的读循环按 `AgentStreamEvent` 解析整条通知，解析失败就整条丢掉，界面不会崩，代价是这条事件看不见。新增事件因此不会让老客户端出错，只是老客户端看不到它。
 

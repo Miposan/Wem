@@ -769,10 +769,14 @@ function formatSessionTime(value: string): string {
 /** 底栏百分比的悬停说明：上下文占用加 provider 缓存明细。 */
 function usageTitle(usage: ChatUsage): string {
   const ratio = usage.max > 0 ? Math.round((usage.used / usage.max) * 100) : 0
-  return [
-    `上下文 ${usage.used} / ${usage.max}（${ratio}%）`,
-    `输入 ${usage.input} · 缓存命中 ${usage.cached} · 新建缓存 ${usage.cacheCreation} · 输出 ${usage.output}`,
-  ].join('\n')
+  const lines = [`上下文 ${usage.used} / ${usage.max}（${ratio}%）`]
+  const request = usage.request
+  if (request) {
+    lines.push(
+      `输入 ${request.input} · 缓存命中 ${request.cached} · 新建缓存 ${request.cacheCreation} · 输出 ${request.output}`,
+    )
+  }
+  return lines.join('\n')
 }
 
 /** 后台压缩的轻量标记：只在运行中/待应用时出现，空闲不占位。 */

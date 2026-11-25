@@ -30,7 +30,7 @@ pub use agent::context::{
     ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextType, ContextUsageSample,
     UserContext,
 };
-pub use agent::event::{AgentEvent, AgentRunState, AgentStreamEvent, Phase};
+pub use agent::event::{AgentEvent, AgentRunState, AgentStreamEvent, Phase, RequestUsage};
 pub use agent::hooks::{HookConfig, HookEvent};
 pub use agent::injection::{ContextFragment, SimpleFragment};
 pub use agent::message::{

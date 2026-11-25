@@ -71,10 +71,13 @@ export interface PendingApproval {
 export interface ChatUsage {
   used: number
   max: number
-  input: number
-  output: number
-  cached: number
-  cacheCreation: number
+  /** 服务商最近一次回报的用量；还没有回报过就是 null，不显示成 0 */
+  request: {
+    input: number
+    output: number
+    cached: number
+    cacheCreation: number
+  } | null
   /** 后台压缩状态：只有 usage 事件携带；订阅快照回填时为未知 */
   compact?: CompactStatus
 }

@@ -31,13 +31,18 @@ export function emptyChatState(sessionId: string | null = null): ChatState {
 
 /** 订阅快照里的上一轮占用：打开会话即可显示百分比，不必等下一条 usage 事件。 */
 export function usageFromSnapshot(usage: AgentUsageSnapshot): ChatUsage {
+  const reported = usage.input_tokens > 0 || usage.output_tokens > 0
   return {
     used: usage.context_used,
     max: usage.context_max,
-    input: usage.input_tokens,
-    output: usage.output_tokens,
-    cached: usage.cached_input_tokens,
-    cacheCreation: usage.cache_creation_input_tokens,
+    request: reported
+      ? {
+          input: usage.input_tokens,
+          output: usage.output_tokens,
+          cached: usage.cached_input_tokens,
+          cacheCreation: usage.cache_creation_input_tokens,
+        }
+      : null,
   }
 }
 
@@ -271,10 +276,15 @@ export function applyChatEvent(
         usage: {
           used: event.context_used,
           max: event.context_max,
-          input: event.input_tokens,
-          output: event.output_tokens,
-          cached: event.cached_input_tokens,
-          cacheCreation: event.cache_creation_input_tokens,
+          // 请求发出前的那条只带占用：沿用上一次的回报，不拿「没有」冲成 0
+          request: event.request
+            ? {
+                input: event.request.input_tokens,
+                output: event.request.output_tokens,
+                cached: event.request.cached_input_tokens,
+                cacheCreation: event.request.cache_creation_input_tokens,
+              }
+            : (state.usage?.request ?? null),
           compact: event.compact,
         },
       }
