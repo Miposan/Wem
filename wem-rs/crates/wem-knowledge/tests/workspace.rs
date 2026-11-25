@@ -1,11 +1,8 @@
-use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::index::IndexStore;
-use crate::naming::file_name;
-use crate::ops::{insert, update};
-use crate::wemd::{AssetId, BlockNode, DocTree, Package, parse};
-use crate::workspace::{Scan, Workspace, WorkspaceError};
+use wem_knowledge::editing::{insert, update};
+use wem_knowledge::wemd::{AssetId, BlockNode, DocTree, Package, parse};
+use wem_knowledge::workspace::{Scan, Workspace, WorkspaceError};
 use wem_protocol::knowledge::{BlockChange, Position};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
@@ -18,8 +15,9 @@ fn package(id: &str, title: &str, body: &str) -> Package {
     Package::new(parse(&text).unwrap())
 }
 
+/// 一个初始化好的空工作空间，和真实使用时一样：索引在它自己的 `.wem` 里。
 fn workspace(root: &Path) -> Workspace {
-    Workspace::new(root, IndexStore::open_memory())
+    Workspace::init(root).unwrap()
 }
 
 fn save(root: &Path, relative: &str, package: &Package) {
@@ -30,7 +28,7 @@ fn save(root: &Path, relative: &str, package: &Package) {
 
 fn paths(workspace: &Workspace) -> Vec<String> {
     let mut found: Vec<String> = workspace
-        .index
+        .index()
         .docs()
         .unwrap()
         .into_iter()
@@ -52,7 +50,7 @@ fn new_files_are_indexed_and_gone_files_are_dropped() {
     assert_eq!(indexed, vec!["d-a", "d-b"]);
     assert_eq!(paths(&workspace), vec!["甲.wemd", "笔记/乙.wemd"]);
     let titles: Vec<String> = workspace
-        .index
+        .index()
         .docs()
         .unwrap()
         .into_iter()
@@ -65,7 +63,7 @@ fn new_files_are_indexed_and_gone_files_are_dropped() {
     assert_eq!(again.removed, vec!["d-a"]);
     assert_eq!(again.unchanged, 1);
     assert_eq!(paths(&workspace), vec!["笔记/乙.wemd"]);
-    assert_eq!(workspace.index.doc_of_block("d-a-p").unwrap(), None);
+    assert_eq!(workspace.index().doc_of_block("d-a-p").unwrap(), None);
 }
 
 #[test]
@@ -93,7 +91,7 @@ fn a_changed_file_is_reindexed() {
     workspace.scan().unwrap();
     assert!(
         workspace
-            .index
+            .index()
             .search("长了很多的那一段", None, 50)
             .unwrap()
             .is_empty()
@@ -107,7 +105,7 @@ fn a_changed_file_is_reindexed() {
     let again = workspace.scan().unwrap();
     assert_eq!(again.indexed, vec!["d-a"]);
     let hits = workspace
-        .index
+        .index()
         .search("长了很多的那一段", None, 50)
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -129,10 +127,10 @@ fn a_renamed_file_is_relocated_not_reindexed() {
     let again = workspace.scan().unwrap();
     assert_eq!(again.relocated, vec!["d-a"]);
     assert!(again.indexed.is_empty(), "改名不该重建索引");
-    assert_eq!(workspace.index.doc_by_path("甲.wemd").unwrap(), None);
+    assert_eq!(workspace.index().doc_by_path("甲.wemd").unwrap(), None);
     assert_eq!(
         workspace
-            .index
+            .index()
             .doc_by_path("归档/丙.wemd")
             .unwrap()
             .unwrap()
@@ -320,7 +318,7 @@ fn a_registered_document_that_cannot_be_read_keeps_its_rows() {
     assert!(scan.removed.is_empty(), "不能因为读不出来就把它删了");
     assert_eq!(paths(&workspace), vec!["甲.wemd"]);
     assert_eq!(
-        workspace.index.doc_of_block("d-a-p").unwrap().as_deref(),
+        workspace.index().doc_of_block("d-a-p").unwrap().as_deref(),
         Some("d-a")
     );
 }
@@ -338,7 +336,7 @@ fn paragraph(id: &str, content: &str) -> BlockNode {
 
 /// 磁盘上这一篇现在的正文哈希，也就是一个读者读到的那一版
 fn hash_on_disk(root: &Path, relative: &str) -> String {
-    crate::index::rows::of(&Package::open(&root.join(relative)).unwrap())
+    wem_knowledge::index::rows::of(&Package::open(&root.join(relative)).unwrap())
         .unwrap()
         .content_hash
 }
@@ -372,14 +370,14 @@ fn editing_goes_through_the_file_and_the_index() {
     // 索引跟着变了
     assert!(
         workspace
-            .index
+            .index()
             .search("原来的一段", None, 50)
             .unwrap()
             .is_empty()
     );
     assert_eq!(
         workspace
-            .index
+            .index()
             .search("改过的一段", None, 50)
             .unwrap()
             .len(),
@@ -413,7 +411,7 @@ fn a_refused_change_leaves_the_file_and_the_index_alone() {
     );
     assert_eq!(
         workspace
-            .index
+            .index()
             .search("原来的一段", None, 50)
             .unwrap()
             .len(),
@@ -464,7 +462,7 @@ fn a_new_document_is_written_indexed_and_openable() {
         root.path().join("第一篇.wemd").exists(),
         "文件名用标题，文件在工作空间根上"
     );
-    assert_eq!(workspace.index.docs().unwrap().len(), 1);
+    assert_eq!(workspace.index().docs().unwrap().len(), 1);
     assert_eq!(
         workspace.open_document(&opened.document.id).unwrap(),
         opened,
@@ -486,7 +484,7 @@ fn a_new_document_can_start_in_a_folder() {
             .exists()
     );
     assert_eq!(
-        workspace.index.docs().unwrap()[0].path,
+        workspace.index().docs().unwrap()[0].path,
         "资料/读书/笔记.wemd"
     );
     assert_eq!(
@@ -499,6 +497,10 @@ fn a_new_document_can_start_in_a_folder() {
 fn folders_are_checked_before_anything_is_written() {
     let root = tempfile::tempdir().unwrap();
     let workspace = workspace(root.path());
+    let before: Vec<String> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     let outside = [
         "..",
         "../外面",
@@ -527,12 +529,12 @@ fn folders_are_checked_before_anything_is_written() {
             "盘符开头的路径应被拒绝"
         );
     }
-    assert!(workspace.index.docs().unwrap().is_empty(), "什么都没写");
-    assert_eq!(
-        std::fs::read_dir(root.path()).unwrap().count(),
-        0,
-        "连文件夹都没建"
-    );
+    assert!(workspace.index().docs().unwrap().is_empty(), "什么都没写");
+    let after: Vec<String> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(after, before, "连文件夹都没建");
 }
 
 #[test]
@@ -547,7 +549,7 @@ fn renaming_a_document_renames_its_file_and_keeps_its_id() {
     assert_eq!(opened.document.id, "d-a", "ID 不变，引用它的链接不会断");
     assert!(root.path().join("乙.wemd").exists());
     assert!(!root.path().join("甲.wemd").exists(), "旧文件不在了");
-    assert_eq!(workspace.index.docs().unwrap()[0].path, "乙.wemd");
+    assert_eq!(workspace.index().docs().unwrap()[0].path, "乙.wemd");
     assert_eq!(workspace.open_document("d-a").unwrap(), opened);
     assert_eq!(
         workspace.scan().unwrap().unchanged,
@@ -569,7 +571,7 @@ fn a_new_document_with_a_taken_title_gets_a_number() {
     workspace.create("", "甲").unwrap();
 
     let paths: Vec<String> = workspace
-        .index
+        .index()
         .docs()
         .unwrap()
         .into_iter()
@@ -594,7 +596,7 @@ fn moving_a_document_moves_its_file() {
         .unwrap();
     assert!(root.path().join("资料").join("甲.wemd").exists());
     assert!(!root.path().join("甲.wemd").exists());
-    assert_eq!(workspace.index.docs().unwrap()[0].path, "资料/甲.wemd");
+    assert_eq!(workspace.index().docs().unwrap()[0].path, "资料/甲.wemd");
     assert_eq!(workspace.open_document("d-a").unwrap(), moved);
 
     assert_eq!(
@@ -618,7 +620,7 @@ fn deleting_a_document_removes_its_file_and_its_rows() {
 
     workspace.delete("d-a", Some(&opened.version)).unwrap();
     assert!(!root.path().join("甲.wemd").exists());
-    assert!(workspace.index.docs().unwrap().is_empty());
+    assert!(workspace.index().docs().unwrap().is_empty());
     assert!(matches!(
         workspace.open_document("d-a").unwrap_err(),
         WorkspaceError::UnknownDoc(_)
@@ -640,20 +642,20 @@ fn dropping_the_index_and_rescanning_gives_the_same_rows() {
     );
     let workspace = workspace(root.path());
     workspace.scan().unwrap();
-    let before = workspace.index.docs().unwrap();
-    let hits_before = workspace.index.search("工具", None, 50).unwrap();
+    let before = workspace.index().docs().unwrap();
+    let hits_before = workspace.index().search("工具", None, 50).unwrap();
 
-    workspace.index.clear().unwrap();
-    assert!(workspace.index.docs().unwrap().is_empty(), "索引已经清空");
+    workspace.index().clear().unwrap();
+    assert!(workspace.index().docs().unwrap().is_empty(), "索引已经清空");
 
     workspace.scan().unwrap();
     assert_eq!(
-        workspace.index.docs().unwrap(),
+        workspace.index().docs().unwrap(),
         before,
         "删掉索引重建之后，行和重建前一致"
     );
     assert_eq!(
-        workspace.index.search("工具", None, 50).unwrap(),
+        workspace.index().search("工具", None, 50).unwrap(),
         hits_before
     );
 }
@@ -675,42 +677,10 @@ fn a_copied_file_is_reported_not_adopted() {
         let scan = workspace.scan().unwrap();
         assert_eq!(scan.duplicates, vec!["甲 - 副本.wemd".to_string()]);
         assert!(scan.relocated.is_empty(), "不能把它当成改名");
-        let left = workspace.index.docs().unwrap();
+        let left = workspace.index().docs().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].path, "甲.wemd", "认的还是登记在案的那一个");
     }
-}
-
-#[test]
-fn a_file_name_never_overwrites_someone_elses_file() {
-    let root = tempfile::tempdir().unwrap();
-    let mut taken = BTreeSet::new();
-    // 文件夹是空的：直接用标题
-    assert_eq!(
-        file_name(root.path(), Path::new(""), "甲", "d-a", &mut taken),
-        "甲.wemd"
-    );
-    // 这一篇已经导出过一次。再导一轮，名单是新的，还是拿到同一个名字
-    save(
-        root.path(),
-        "甲.wemd",
-        &package("d-a", "随便什么标题", "正文"),
-    );
-    let mut next_round = BTreeSet::new();
-    assert_eq!(
-        file_name(root.path(), Path::new(""), "甲", "d-a", &mut next_round),
-        "甲.wemd"
-    );
-    // 同名的是另一篇文档，或者不是文档包：往后排
-    assert_eq!(
-        file_name(root.path(), Path::new(""), "甲", "d-b", &mut next_round),
-        "甲 (2).wemd"
-    );
-    std::fs::write(root.path().join("甲 (2).wemd"), "不是文档包").unwrap();
-    assert_eq!(
-        file_name(root.path(), Path::new(""), "甲", "d-c", &mut taken),
-        "甲 (3).wemd"
-    );
 }
 
 /// 改名时旧文件没删掉，或者有人复制了一份又改了副本：同一篇文档的两个文件正文不一样，
@@ -730,7 +700,7 @@ fn a_stale_copy_with_a_different_body_is_still_a_copy() {
         let scan = workspace.scan().unwrap();
         assert_eq!(scan.duplicates, vec!["乙.wemd".to_string()]);
         assert!(scan.indexed.is_empty() && scan.relocated.is_empty());
-        let docs = workspace.index.docs().unwrap();
+        let docs = workspace.index().docs().unwrap();
         assert_eq!(docs.len(), 1);
         assert_eq!(
             (docs[0].path.as_str(), docs[0].title.as_str()),
@@ -765,7 +735,7 @@ fn an_undeletable_old_file_after_a_rename_is_a_copy_not_the_document() {
     for _ in 0..2 {
         let scan = workspace.scan().unwrap();
         assert_eq!(scan.duplicates, vec!["甲.wemd".to_string()]);
-        let docs = workspace.index.docs().unwrap();
+        let docs = workspace.index().docs().unwrap();
         assert_eq!(docs.len(), 1);
         assert_eq!(
             (docs[0].path.as_str(), docs[0].title.as_str()),
@@ -800,9 +770,14 @@ fn renaming_with_a_different_case_keeps_the_document() {
     );
     let files: Vec<_> = std::fs::read_dir(root.path())
         .unwrap()
-        .map(|entry| entry.unwrap().file_name())
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".wemd"))
         .collect();
-    assert_eq!(files.len(), 1, "磁盘上只有一个文件");
+    assert_eq!(
+        files,
+        vec!["Note.wemd"],
+        "磁盘上只有一个文档包，名字是新的写法"
+    );
     assert_eq!(workspace.scan().unwrap().unchanged, 1);
 }
 
@@ -832,11 +807,10 @@ fn a_very_long_title_gets_a_file_name_that_fits_a_path() {
     let created = workspace.create("", &title).unwrap();
     let name = std::fs::read_dir(root.path())
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name();
-    assert!(name.to_string_lossy().chars().count() <= 120 + ".wemd".len());
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|name| name.ends_with(".wemd"))
+        .expect("新建的文档包在磁盘上");
+    assert!(name.chars().count() <= 120 + ".wemd".len());
     assert_eq!(
         workspace
             .open_document(&created.document.id)

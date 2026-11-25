@@ -12,8 +12,8 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+use super::WorkspaceError;
 use crate::wemd::{EXTENSION, Package};
-use crate::workspace::WorkspaceError;
 
 /// 文件名里标题那一段最多这么多个字符。Windows 默认一条路径最多 260 个字符，
 /// 给文件夹、序号和扩展名留出余地。
@@ -149,6 +149,8 @@ pub(crate) fn folder_of(path: &str) -> PathBuf {
 mod tests {
     use super::*;
 
+    use crate::wemd::{DocTree, Package};
+
     #[test]
     fn file_names_come_from_titles() {
         assert_eq!(file_stem("整理登录模块"), "整理登录模块");
@@ -197,5 +199,36 @@ mod tests {
             );
         }
         assert!(folder_path("资料/console/COM10").is_ok());
+    }
+
+    /// 同名的文件是这一篇自己（改名只改大小写时会碰到）：还是这个名字。
+    /// 是别的文档，或者根本不是文档包：往后排，绝不覆盖别人的文件
+    #[test]
+    fn a_taken_name_is_kept_for_the_same_document_and_skipped_for_anything_else() {
+        let root = tempfile::tempdir().unwrap();
+        let mut taken = BTreeSet::new();
+        // 文件夹是空的：直接用标题
+        assert_eq!(
+            file_name(root.path(), Path::new(""), "甲", "d-a", &mut taken),
+            "甲.wemd"
+        );
+        Package::new(DocTree::new("d-a", "随便什么标题"))
+            .save(&root.path().join("甲.wemd"))
+            .unwrap();
+        let mut next_round = BTreeSet::new();
+        assert_eq!(
+            file_name(root.path(), Path::new(""), "甲", "d-a", &mut next_round),
+            "甲.wemd"
+        );
+        // 同名的是另一篇文档，或者不是文档包：往后排
+        assert_eq!(
+            file_name(root.path(), Path::new(""), "甲", "d-b", &mut next_round),
+            "甲 (2).wemd"
+        );
+        std::fs::write(root.path().join("甲 (2).wemd"), "不是文档包").unwrap();
+        assert_eq!(
+            file_name(root.path(), Path::new(""), "甲", "d-c", &mut taken),
+            "甲 (3).wemd"
+        );
     }
 }

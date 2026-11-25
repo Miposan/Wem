@@ -48,7 +48,7 @@ pub(crate) async fn init() -> DaemonContext {
     let daemon_state = build_daemon_state(hub, &cfg, mcp);
 
     let asset_data_root = derive_asset_root(&cfg.database.path);
-    let knowledge = open_knowledge(&db, &asset_data_root);
+    let knowledge = open_knowledge(&asset_data_root);
 
     DaemonContext {
         daemon_state,
@@ -58,54 +58,9 @@ pub(crate) async fn init() -> DaemonContext {
 }
 
 /// 打开知识库：照着数据目录里的清单，把打开过的工作空间再打开一遍。
-///
-/// 旧库还在的话，每次启动都试着把里面的文档导出成包，放进数据目录下的 notes。每一篇都
-/// 导出成功才删旧表；有一篇导不出来，旧表原样留着，那是它唯一的一份。
-///
-/// 清单还没有的那一次启动，是从上一版升上来的。数据目录下已经有 notes 的，把它打开成
-/// 一个工作空间，里面的文档一篇不丢。
-fn open_knowledge(db: &Db, data_root: &str) -> Arc<Knowledge> {
-    let data = std::path::Path::new(data_root);
-    let notes = data.join("notes");
-    let registry = data.join("workspaces.json");
-    let failed = |what: &str, error: String| -> ! {
-        tracing::error!("{what}: {error}");
-        std::process::exit(1);
-    };
-    if wem_knowledge::migrate::has_legacy(db)
-        .unwrap_or_else(|error| failed("读旧库失败", error.to_string()))
-    {
-        if let Err(source) = std::fs::create_dir_all(&notes) {
-            failed("建不了 notes 文件夹", source.to_string());
-        }
-        let import = wem_knowledge::migrate::import_legacy(db, &notes)
-            .unwrap_or_else(|error| failed("导出旧库失败", error.to_string()));
-        if import.skipped.is_empty() {
-            wem_knowledge::migrate::drop_legacy_tables(db)
-                .unwrap_or_else(|error| failed("删旧表失败", error.to_string()));
-            tracing::info!(
-                count = import.documents.len(),
-                "旧库里的文档已经导出成文档包，旧表已删除"
-            );
-        } else {
-            for skipped in &import.skipped {
-                tracing::warn!(
-                    doc_id = %skipped.doc_id,
-                    title = %skipped.title,
-                    reason = %skipped.reason,
-                    "旧库里的这一篇导不出来，旧表原样留着"
-                );
-            }
-        }
-    }
-    let first_run = !registry.exists();
-    let knowledge = Knowledge::load(&registry);
-    if first_run && notes.is_dir() {
-        knowledge
-            .init(&notes)
-            .unwrap_or_else(|error| failed("打开 notes 这个工作空间失败", error.to_string()));
-    }
-    knowledge
+fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
+    let registry = std::path::Path::new(data_root).join("workspaces.json");
+    Knowledge::load(&registry)
 }
 
 fn build_model_registry(cfg: &Config) -> ModelRegistry {

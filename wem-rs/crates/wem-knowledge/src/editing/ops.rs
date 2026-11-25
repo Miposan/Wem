@@ -9,7 +9,7 @@
 
 use wem_protocol::knowledge::{BlockChange, Position};
 
-use crate::rules::{self, RuleError};
+use super::rules::{self, RuleError};
 use crate::wemd::{BlockNode, BodyError, DocTree, validate};
 
 // ─── 错误 ────────────────────────────────────────────────────────
@@ -82,7 +82,7 @@ pub fn update(tree: &mut DocTree, block_id: &str, change: BlockChange) -> Result
 }
 
 /// 把一个块连着子树挪到另一个位置。
-pub fn r#move(tree: &mut DocTree, block_id: &str, to: Position) -> Result<(), OpError> {
+pub fn move_node(tree: &mut DocTree, block_id: &str, to: Position) -> Result<(), OpError> {
     if tree.get(block_id).is_none() {
         return Err(OpError::BlockNotFound(block_id.to_string()));
     }
@@ -430,7 +430,7 @@ mod tests {
     fn a_block_moves_within_its_level_in_and_out_of_a_parent() {
         let mut tree = sample();
         // 排到后面的兄弟之后：先摘下来，锚点的位置要按摘掉之后算
-        r#move(
+        move_node(
             &mut tree,
             "p1",
             Position {
@@ -446,7 +446,7 @@ mod tests {
 
         // 段落进不了列表，先改成列表项
         assert!(matches!(
-            refused(&mut tree, |tree| r#move(
+            refused(&mut tree, |tree| move_node(
                 tree,
                 "p2",
                 Position {
@@ -466,7 +466,7 @@ mod tests {
             },
         )
         .unwrap();
-        r#move(
+        move_node(
             &mut tree,
             "p2",
             Position {
@@ -483,7 +483,7 @@ mod tests {
         );
 
         // 带着子树出来，回到文档根
-        r#move(&mut tree, "i2", Position::default()).unwrap();
+        move_node(&mut tree, "i2", Position::default()).unwrap();
         assert!(tree.parent_of("i2").is_none());
         assert_eq!(tree.parent_of("p3").unwrap().id, "i2");
     }
@@ -492,7 +492,7 @@ mod tests {
     fn a_block_cannot_move_under_itself_and_a_missing_anchor_changes_nothing() {
         let mut tree = sample();
         assert!(matches!(
-            refused(&mut tree, |tree| r#move(
+            refused(&mut tree, |tree| move_node(
                 tree,
                 "i2",
                 Position { parent: Some("p3".into()), ..Position::default() }
@@ -500,7 +500,7 @@ mod tests {
             OpError::IntoItself(id) if id == "i2"
         ));
         assert!(matches!(
-            refused(&mut tree, |tree| r#move(
+            refused(&mut tree, |tree| move_node(
                 tree,
                 "i2",
                 Position { after: Some("p3".into()), ..Position::default() }
@@ -508,7 +508,7 @@ mod tests {
             OpError::IntoItself(id) if id == "i2"
         ));
         assert!(matches!(
-            refused(&mut tree, |tree| r#move(
+            refused(&mut tree, |tree| move_node(
                 tree,
                 "p1",
                 Position {

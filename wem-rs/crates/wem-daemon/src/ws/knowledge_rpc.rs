@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wem_knowledge::editing::{self, OpError};
 use wem_knowledge::index::{DocEntry, RefKind};
-use wem_knowledge::ops::{self, OpError};
 use wem_protocol::knowledge::{
     AssetsPutParams, BlockChange, BlockNode, BlocksLookupParams, BlocksLookupResult,
     BlocksRefsParams, BlocksRefsResult, DocTree, DocumentSummary, Position, SearchHit,
@@ -261,7 +261,7 @@ pub(super) fn handle_block(
                 &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
-                |tree| ops::insert(tree, p.at, p.block),
+                |tree| editing::insert(tree, p.at, p.block),
             )
         }
         m::BLOCKS_UPDATE => {
@@ -271,7 +271,7 @@ pub(super) fn handle_block(
                 &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
-                |tree| ops::update(tree, &p.block_id, p.change),
+                |tree| editing::update(tree, &p.block_id, p.change),
             )
         }
         m::BLOCKS_MOVE => {
@@ -281,7 +281,7 @@ pub(super) fn handle_block(
                 &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
-                |tree| ops::r#move(tree, &p.block_id, p.to),
+                |tree| editing::move_node(tree, &p.block_id, p.to),
             )
         }
         m::BLOCKS_DELETE => {
@@ -291,7 +291,7 @@ pub(super) fn handle_block(
                 &p.workspace,
                 &p.doc_id,
                 p.version.as_deref(),
-                |tree| ops::delete(tree, &p.block_id),
+                |tree| editing::delete(tree, &p.block_id),
             )
         }
         m::BLOCKS_SEARCH => {
