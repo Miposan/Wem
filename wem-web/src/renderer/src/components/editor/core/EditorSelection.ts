@@ -6,7 +6,7 @@
  * 提供「从 DOM 解析」「计算被选中的块」「生成复制文本」等纯函数。
  */
 
-import type { Block } from '@/types/knowledge'
+import type { BlockNode } from '@/types/knowledge'
 import type { EditorSelection } from './types'
 import { flattenTree } from './BlockOperations'
 
@@ -16,24 +16,24 @@ import { flattenTree } from './BlockOperations'
  * 从 anchor 到 focus（按文档顺序），包含两端及中间所有块。
  */
 export function getSelectedBlockIds(
-  tree: Block[],
+  tree: BlockNode[],
   selection: EditorSelection,
 ): string[] {
   const flat = flattenTree(tree)
-  const aIdx = flat.findIndex((b) => b.block_id === selection.anchorBlockId)
-  const bIdx = flat.findIndex((b) => b.block_id === selection.focusBlockId)
+  const aIdx = flat.findIndex((b) => b.id === selection.anchorBlockId)
+  const bIdx = flat.findIndex((b) => b.id === selection.focusBlockId)
   if (aIdx === -1 || bIdx === -1) return []
 
   const start = Math.min(aIdx, bIdx)
   const end = Math.max(aIdx, bIdx)
-  return flat.slice(start, end + 1).map((b) => b.block_id)
+  return flat.slice(start, end + 1).map((b) => b.id)
 }
 
 /**
  * 从选区构建 Set<string>，便于 BlockContainer O(1) 判断
  */
 export function getSelectedBlockIdsSet(
-  tree: Block[],
+  tree: BlockNode[],
   selection: EditorSelection | null,
 ): Set<string> {
   if (!selection) return new Set()

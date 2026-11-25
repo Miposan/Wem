@@ -1,6 +1,6 @@
 import type { TextBlockProps } from '../core/types'
 import { useTextBlock, textBlockEditableProps } from '../hooks/useTextBlock'
-import { headingLevel } from '../core/blockTree'
+import { headingLevel } from '../core/node'
 import { useHeadingNumber } from '../contexts/HeadingNumbering'
 
 const HEADING_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const
@@ -10,7 +10,7 @@ export function HeadingBlock({ block, readonly, placeholder, ...rest }: TextBloc
   const tb = useTextBlock({ block, readonly, placeholder, ...rest })
   const level = headingLevel(block)
   const Tag = HEADING_TAGS[level - 1] ?? 'h2'
-  const number = useHeadingNumber(block.block_id)
+  const number = useHeadingNumber(block.id)
 
   return (
     <Tag

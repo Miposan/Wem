@@ -1,7 +1,7 @@
 /**
  * CodeMirror 6 语言映射
  *
- * 将 block_type.language 标识符映射到对应的 CM6 LanguageSupport 扩展。
+ * 将 type.language 标识符映射到对应的 CM6 LanguageSupport 扩展。
  * 语言标识符采用 GitHub Linguist 常用名称（小写）。
  *
  * 所有语言包静态导入，后续可按需改为动态加载。

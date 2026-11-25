@@ -11,7 +11,7 @@ import { useTabStore, AGENT_TAB, ASSISTANT_TAB } from '@/stores/tabStore'
 import { usePluginStore } from '@/stores/pluginStore'
 import { useAgentStore } from '@/stores/agentStore'
 import { ensurePluginLoaded, openPluginPage } from '@/plugins/host'
-import type { Document } from '@/types/knowledge'
+import type { DocumentSummary } from '@/types/knowledge'
 
 interface Command {
   id: string
@@ -29,7 +29,7 @@ export function CommandPalette({
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
-  const [docs, setDocs] = useState<Document[]>([])
+  const [docs, setDocs] = useState<DocumentSummary[]>([])
   const [selectedIndex, setSelectedIndex] = useState(0)
   // 记录上次打开状态：open 由 false→true 时在渲染期重置输入态（官方模式，无级联渲染）
   const [wasOpen, setWasOpen] = useState(open)
@@ -77,17 +77,14 @@ export function CommandPalette({
   }, [open])
 
   const handleCreateDoc = useCallback(async () => {
-    const doc = await knowledgeApi.createDocument({
-      doc_id: crypto.randomUUID(),
-      title: '无标题文档',
-    })
-    openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document' })
+    const { document: doc } = await knowledgeApi.createDocument('无标题文档')
+    openTab({ id: doc.id, title: doc.title || '无标题', icon: '📄', type: 'document' })
     onClose()
   }, [openTab, onClose])
 
   const handleOpenDoc = useCallback(
-    (doc: Document) => {
-      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: doc.icon || '📄', type: 'document' })
+    (doc: DocumentSummary) => {
+      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document' })
       onClose()
     },
     [openTab, onClose],

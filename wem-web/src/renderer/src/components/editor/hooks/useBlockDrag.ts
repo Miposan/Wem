@@ -7,20 +7,20 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { Block } from "@/types/knowledge";
+import type { BlockNode } from "@/types/knowledge";
 import type {
   BlockAction,
   DragHandlers,
   DragState,
   DropTarget,
 } from "../core/types";
-import { findBlockById, flattenTree } from "../core/BlockOperations";
+import { flattenTree } from "../core/BlockOperations";
 
 // ─── Hook 参数 ───
 
 export interface UseBlockDragOptions {
   /** 获取当前块树快照 */
-  getTree: () => Block[];
+  getTree: () => BlockNode[];
   /** 拖拽完成时发出 action */
   onAction: (action: BlockAction) => void;
   /** 判断块是否处于折叠状态（保留接口，当前未使用） */
@@ -132,24 +132,8 @@ export function useBlockDrag(options: UseBlockDragOptions) {
       dragBlockIdRef.current = null;
       setDragState({ draggingBlockId: null, dropTarget: null });
 
-      const tree = getTreeRef.current();
-      const draggedBlock = findBlockById(tree, dragBlockId);
-
-      // ── 折叠的 heading（有子块）或 list（有子项）→ 整棵子树整体移动 ──
-      if (draggedBlock && (draggedBlock.children ?? []).length > 0) {
-        const isHeading = draggedBlock.block_type === 'heading';
-        const isList = draggedBlock.block_type === 'list';
-        if (
-          (isHeading && isCollapsedRef.current(dragBlockId)) ||
-          isList
-        ) {
-          onActionRef.current({ type: 'move-heading-tree', blockId: dragBlockId, target });
-          return;
-        }
-      }
-
-      // ── 普通块 → 单块移动 ──
-      onActionRef.current({ type: "move-block", blockId: dragBlockId, target });
+      // 连子树一起挪。放进了它自己的子树时，命令什么都不做
+      onActionRef.current({ type: 'move-block', blockId: dragBlockId, target });
     },
     [computeDropPosition],
   );

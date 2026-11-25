@@ -12,7 +12,7 @@
  * - 纯前端：不调用后端 undo/redo API，后端快照是独立功能
  */
 
-import type { Block } from '@/types/knowledge'
+import type { BlockNode } from '@/types/knowledge'
 
 // ─── Entry Types ────────────────────────────────────────────────
 
@@ -25,8 +25,8 @@ interface ContentEntry {
 
 interface StructuralEntry {
   type: 'structural'
-  beforeTree: Block[]
-  afterTree: Block[]
+  beforeTree: BlockNode[]
+  afterTree: BlockNode[]
   focusBlockId?: string
 }
 
@@ -36,7 +36,7 @@ type UndoEntry = ContentEntry | StructuralEntry
 
 export type UndoResult =
   | { type: 'content'; blockId: string; content: string }
-  | { type: 'structural'; tree: Block[]; focusBlockId?: string }
+  | { type: 'structural'; tree: BlockNode[]; focusBlockId?: string }
   | null
 
 // ─── Constants ──────────────────────────────────────────────────
@@ -78,7 +78,7 @@ export class UndoStack {
 
   // ─── Structural Changes ───────────────────────────────────────
 
-  pushStructural(beforeTree: Block[], afterTree: Block[], focusBlockId?: string): void {
+  pushStructural(beforeTree: BlockNode[], afterTree: BlockNode[], focusBlockId?: string): void {
     this.finalizePending()
     this.undoStack.push({ type: 'structural', beforeTree, afterTree, focusBlockId })
     this.redoStack = []

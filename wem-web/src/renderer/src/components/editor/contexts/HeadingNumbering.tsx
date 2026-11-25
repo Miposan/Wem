@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
-import type { Block } from '@/types/knowledge'
-import { headingLevel } from '../core/blockTree'
+import type { BlockNode } from '@/types/knowledge'
+import { headingLevel } from '../core/node'
 
 /**
  * HeadingNumberingContext — 标题虚拟编号
@@ -32,8 +32,8 @@ export function HeadingNumberingProvider({
 
 // ─── 编号计算 ───
 
-/** 从 Block 物理树计算所有标题的虚拟编号 */
-export function computeHeadingNumbers(blocks: Block[]): Map<string, string> {
+/** 从 BlockNode 物理树计算所有标题的虚拟编号 */
+export function computeHeadingNumbers(blocks: BlockNode[]): Map<string, string> {
   const map = new Map<string, string>()
   // counters[0] → H1, counters[1] → H2, ... counters[5] → H6
   const counters = [0, 0, 0, 0, 0, 0]
@@ -42,9 +42,9 @@ export function computeHeadingNumbers(blocks: Block[]): Map<string, string> {
   return map
 }
 
-function walk(blocks: Block[], counters: number[], map: Map<string, string>) {
+function walk(blocks: BlockNode[], counters: number[], map: Map<string, string>) {
   for (const block of blocks) {
-    if (block.block_type === 'heading') {
+    if (block.type === 'heading') {
       const level = headingLevel(block)
       // 当前级别 +1，所有更深层级归零
       counters[level - 1]++
@@ -55,7 +55,7 @@ function walk(blocks: Block[], counters: number[], map: Map<string, string>) {
       for (let i = 0; i < level; i++) {
         if (counters[i] > 0) parts.push(String(counters[i]))
       }
-      map.set(block.block_id, parts.join('.'))
+      map.set(block.id, parts.join('.'))
     }
 
     const kids = block.children ?? []

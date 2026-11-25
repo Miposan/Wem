@@ -8,6 +8,10 @@
  *   $formula$      → <span class="inline-math">  (KaTeX rendered)
  *   ==highlight==  → <mark>
  *   ++underline++  → <u>
+ *   ~~strike~~     → <del>
+ *   [text](url)    → <span data-type="link" data-href="url">
+ *
+ * 链接不用 <a>：在可编辑区域里，浏览器会给它自己的链接工具条，回车还会接着往下续链接。
  */
 
 import katex from 'katex'
@@ -16,9 +20,10 @@ import 'katex/dist/katex.min.css'
 // ─── AST ───
 
 interface InlineNode {
-  type: 'text' | 'strong' | 'em' | 'code' | 'math' | 'mark' | 'u'
+  type: 'text' | 'strong' | 'em' | 'code' | 'math' | 'mark' | 'u' | 'del' | 'link'
   text?: string
   children?: InlineNode[]
+  href?: string
 }
 
 // ─── Markdown → HTML ───
@@ -30,7 +35,11 @@ const MARKERS: readonly { open: string; type: InlineNode['type']; literal: boole
   { open: '*',  type: 'em',     literal: false },
   { open: '==', type: 'mark',   literal: false },
   { open: '++', type: 'u',      literal: false },
+  { open: '~~', type: 'del',    literal: false },
 ]
+
+// 链接只认这几种协议。别的东西写进地址，显示的时候也只会变成一段文字
+const SAFE_HREF = /^(https?:\/\/|mailto:|wem:\/\/)/
 
 function parseInline(src: string): InlineNode[] {
   const nodes: InlineNode[] = []
@@ -51,6 +60,20 @@ function parseInline(src: string): InlineNode[] {
       i = closePos + open.length
       matched = true
       break
+    }
+
+    // 链接：[文字](地址)。括号里可以套行内格式
+    if (!matched && src[i] === '[') {
+      const bracket = src.indexOf(']', i + 1)
+      if (bracket > i + 1 && src[bracket + 1] === '(') {
+        const paren = src.indexOf(')', bracket + 2)
+        const href = paren > bracket + 2 ? src.slice(bracket + 2, paren) : ''
+        if (SAFE_HREF.test(href)) {
+          nodes.push({ type: 'link', href, children: parseInline(src.slice(i + 1, bracket)) })
+          i = paren + 1
+          matched = true
+        }
+      }
     }
 
     if (!matched) {
@@ -82,6 +105,10 @@ function renderHtml(nodes: InlineNode[]): string {
       case 'em':     out += `<em>${renderHtml(n.children!)}</em>`; break
       case 'mark':   out += `<mark>${renderHtml(n.children!)}</mark>`; break
       case 'u':      out += `<u>${renderHtml(n.children!)}</u>`; break
+      case 'del':    out += `<del>${renderHtml(n.children!)}</del>`; break
+      case 'link':
+        out += `<span data-type="link" data-href="${escapeHtml(n.href ?? '')}">${renderHtml(n.children!)}</span>`
+        break
     }
   }
   return out
@@ -137,6 +164,13 @@ export function domToMarkdown(el: HTMLElement, parentCanonical?: string): string
       const cls = ce.className || undefined
       const canonical = canonicalTag(tag, cls)
 
+      // 链接的地址在属性里。文字被删光的链接没有意义，不留
+      if (tag === 'span' && ce.getAttribute('data-type') === 'link') {
+        const text = domToMarkdown(ce, 'link')
+        if (text.trim()) out += `[${text}](${ce.getAttribute('data-href') ?? ''})`
+        continue
+      }
+
       // inline-math: read LaTeX from data-content, skip DOM walk
       if (canonical === 'inline-math') {
         if (canonical === parentCanonical) continue
@@ -146,7 +180,7 @@ export function domToMarkdown(el: HTMLElement, parentCanonical?: string): string
 
       const inner = domToMarkdown(ce, canonical)
 
-      if (canonical === parentCanonical && ['strong', 'em', 'u', 'code', 'mark'].includes(canonical)) {
+      if (canonical === parentCanonical && ['strong', 'em', 'u', 'code', 'mark', 'del'].includes(canonical)) {
         out += inner
         continue
       }
@@ -157,6 +191,7 @@ export function domToMarkdown(el: HTMLElement, parentCanonical?: string): string
         case 'code':   out += `\`${inner}\``; break
         case 'mark':   out += `==${inner}==`; break
         case 'u':      out += `++${inner}++`; break
+        case 'del':    out += `~~${inner}~~`; break
         default: out += inner; break
       }
     }
@@ -206,7 +241,7 @@ export function removeTextRange(el: HTMLElement, start: number, end: number): vo
 export function normalizeInline(root: HTMLElement): void {
   // 1. Flatten nested same-canonical-type: <strong><b>x</b></strong> → <strong>x</strong>
   const nested = root.querySelectorAll(
-    'strong strong, strong b, b strong, b b, em em, em i, i em, i i, u u, code code, mark mark',
+    'strong strong, strong b, b strong, b b, em em, em i, i em, i i, u u, code code, mark mark, del del, del s, s del, s s',
   )
   nested.forEach((inner) => {
     const parent = inner.parentNode!
@@ -222,7 +257,7 @@ export function normalizeInline(root: HTMLElement): void {
   })
 
   // 2. Merge directly-adjacent same-tag siblings (no text node between them)
-  const tags = ['strong', 'b', 'em', 'i', 'u', 'code', 'mark']
+  const tags = ['strong', 'b', 'em', 'i', 'u', 'code', 'mark', 'del', 's']
   for (const tag of tags) {
     root.querySelectorAll(tag).forEach((el) => {
       const next = el.nextSibling

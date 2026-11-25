@@ -89,10 +89,10 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
     isComposing.current = false
     const el = ref.current
     if (!el) return
-    onContentChange(block.block_id, domToMarkdown(el))
-  }, [block.block_id, onContentChange])
+    onContentChange(block.id, domToMarkdown(el))
+  }, [block.id, onContentChange])
 
-  // 仅在 block.block_id 变化时同步 DOM（将 markdown 解析为 HTML）
+  // 仅在 block.id 变化时同步 DOM（将 markdown 解析为 HTML）
   useEffect(() => {
     const el = ref.current
     if (!el) return
@@ -100,7 +100,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
     el.innerHTML = html
     renderMathInElement(el)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [block.block_id])
+  }, [block.id])
 
   // ── 斜杠命令 ──
   // 只订阅 dispatch（stable，不随 state 变化而 re-render）
@@ -124,15 +124,15 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       slashMenu.close()
       onActionRef.current({
         type: 'convert-block',
-        blockId: block.block_id,
+        blockId: block.id,
         content: domToMarkdown(el),
         blockType: item.blockType,
-        ...(item.properties ? { properties: item.properties } : {}),
+        ...(item.props ? { props: item.props } : {}),
       })
-      setTimeout(() => focusBlock(block.block_id, 0), 0)
+      setTimeout(() => focusBlock(block.id, 0), 0)
     },
     // slashMenu 是 stable dispatch（useSlashMenuDispatch 保证引用不变），加入 deps 消除警告
-    [block.block_id, slashMenu],
+    [block.id, slashMenu],
   )
 
   // ── 粘贴 → 智能识别 Markdown ──
@@ -145,7 +145,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
 
       // 多块 Markdown → smart-paste action
       if (isMultiBlockMarkdown(text)) {
-        onActionRef.current({ type: 'smart-paste', blockId: block.block_id, text })
+        onActionRef.current({ type: 'smart-paste', blockId: block.id, text })
         return
       }
 
@@ -158,7 +158,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         document.execCommand('insertText', false, text)
       }
     },
-    [block.block_id],
+    [block.id],
   )
 
   const handleInput = useCallback(
@@ -178,7 +178,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         return
       }
 
-      onContentChange(block.block_id, domToMarkdown(el))
+      onContentChange(block.id, domToMarkdown(el))
 
       // 斜杠命令：首次输入 / 触发菜单
       if (slashPending.current) {
@@ -193,7 +193,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
             rect = el.getBoundingClientRect()
           }
           slashMenu.trigger({
-            blockId: block.block_id,
+            blockId: block.id,
             x: rect.left,
             y: rect.bottom,
             slashOffset: pending.offset,
@@ -204,7 +204,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
 
       // 斜杠菜单已打开：更新过滤文字
       const smState = slashMenu.getState()
-      if (smState.visible && smState.blockId === block.block_id) {
+      if (smState.visible && smState.blockId === block.id) {
         const text = el.textContent || ''
         const cursorOffset = getCursorOffset(el)
         if (text[smState.slashOffset] !== '/') {
@@ -214,29 +214,29 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         }
       }
     },
-    [block.block_id, onContentChange, slashMenu],
+    [block.id, onContentChange, slashMenu],
   )
 
   const handleEmptyBlockAction = useCallback(
     (mode: 'backspace' | 'delete' = 'backspace') => {
-      const t = block.block_type
+      const t = block.type
       if (t === 'list_item') {
         onActionRef.current({
           type: mode === 'delete' ? 'exit-list' : 'outdent-list-item',
-          blockId: block.block_id,
+          blockId: block.id,
         })
       } else if (shouldConvertWhenEmpty(t)) {
         onActionRef.current({
           type: 'convert-block',
-          blockId: block.block_id,
+          blockId: block.id,
           content: '',
           blockType: 'paragraph',
         })
       } else {
-        onActionRef.current({ type: 'delete', blockId: block.block_id })
+        onActionRef.current({ type: 'delete', blockId: block.id })
       }
     },
-    [block.block_id, block.block_type],
+    [block.id, block.type],
   )
 
   const handleKeyDown = useCallback(
@@ -252,7 +252,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         skipInput.current = true
         document.execCommand('bold')
         normalizeInline(el)
-        onContentChange(block.block_id, domToMarkdown(el))
+        onContentChange(block.id, domToMarkdown(el))
         return
       }
       if (matchEvent(e, 'inline.italic')) {
@@ -260,7 +260,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         skipInput.current = true
         document.execCommand('italic')
         normalizeInline(el)
-        onContentChange(block.block_id, domToMarkdown(el))
+        onContentChange(block.id, domToMarkdown(el))
         return
       }
       if (matchEvent(e, 'inline.underline')) {
@@ -268,21 +268,21 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         skipInput.current = true
         document.execCommand('underline')
         normalizeInline(el)
-        onContentChange(block.block_id, domToMarkdown(el))
+        onContentChange(block.id, domToMarkdown(el))
         return
       }
       if (matchEvent(e, 'inline.code')) {
         e.preventDefault()
         skipInput.current = true
         toggleInlineWrap(el, 'code')
-        onContentChange(block.block_id, domToMarkdown(el))
+        onContentChange(block.id, domToMarkdown(el))
         return
       }
       if (matchEvent(e, 'inline.highlight')) {
         e.preventDefault()
         skipInput.current = true
         toggleInlineWrap(el, 'mark')
-        onContentChange(block.block_id, domToMarkdown(el))
+        onContentChange(block.id, domToMarkdown(el))
         return
       }
       if (matchEvent(e, 'inline.inlineMath')) {
@@ -290,7 +290,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         skipInput.current = true
         toggleInlineWrap(el, 'span', 'inline-math')
         renderMathInElement(el)
-        onContentChange(block.block_id, domToMarkdown(el))
+        onContentChange(block.id, domToMarkdown(el))
         return
       }
       if (matchEvent(e, 'inline.clearFormat')) {
@@ -298,7 +298,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         skipInput.current = true
         removeAllFormats(el)
         normalizeInline(el)
-        onContentChange(block.block_id, domToMarkdown(el))
+        onContentChange(block.id, domToMarkdown(el))
         return
       }
 
@@ -306,7 +306,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       const filteredItems = filterItems(smState.filter)
 
       // ── 斜杠菜单键盘交互 ──
-      if (smState.visible && smState.blockId === block.block_id) {
+      if (smState.visible && smState.blockId === block.id) {
         if (e.key === 'ArrowDown') {
           e.preventDefault()
           slashMenu.navigate('down')
@@ -354,14 +354,14 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       }
 
       // ListItem: Tab / Shift+Tab 调整列表层级
-      if (matchEvent(e, 'block.indent') && block.block_type === 'list_item') {
+      if (matchEvent(e, 'block.indent') && block.type === 'list_item') {
         e.preventDefault()
-        onActionRef.current({ type: 'indent-list-item', blockId: block.block_id })
+        onActionRef.current({ type: 'indent-list-item', blockId: block.id })
         return
       }
-      if (matchEvent(e, 'block.outdent') && block.block_type === 'list_item') {
+      if (matchEvent(e, 'block.outdent') && block.type === 'list_item') {
         e.preventDefault()
-        onActionRef.current({ type: 'outdent-list-item', blockId: block.block_id })
+        onActionRef.current({ type: 'outdent-list-item', blockId: block.id })
         return
       }
 
@@ -372,7 +372,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       }
 
       // ── Markdown 快捷键（对所有文本块生效）──
-      if (e.key === ' ' && block.block_type !== 'list_item') {
+      if (e.key === ' ' && block.type !== 'list_item') {
         const beforeCursor = text.slice(0, offset)
 
         const headingMatch = beforeCursor.match(/^(#{1,6})$/)
@@ -381,10 +381,10 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
           removeTextRange(el, 0, offset)
           onActionRef.current({
             type: 'convert-block',
-            blockId: block.block_id,
+            blockId: block.id,
             content: domToMarkdown(el),
             blockType: 'heading',
-            properties: { level: headingMatch[1].length },
+            props: { level: headingMatch[1].length },
           })
           return
         }
@@ -395,10 +395,10 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
           removeTextRange(el, 0, offset)
           onActionRef.current({
             type: 'convert-block',
-            blockId: block.block_id,
+            blockId: block.id,
             content: domToMarkdown(el),
             blockType: 'list',
-            properties: { ordered: false },
+            props: { ordered: false },
           })
           return
         }
@@ -409,10 +409,10 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
           removeTextRange(el, 0, offset)
           onActionRef.current({
             type: 'convert-block',
-            blockId: block.block_id,
+            blockId: block.id,
             content: domToMarkdown(el),
             blockType: 'list',
-            properties: { ordered: true },
+            props: { ordered: true },
           })
           return
         }
@@ -422,7 +422,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
           removeTextRange(el, 0, offset)
           onActionRef.current({
             type: 'convert-block',
-            blockId: block.block_id,
+            blockId: block.id,
             content: domToMarkdown(el),
             blockType: 'blockquote',
           })
@@ -435,10 +435,10 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
           removeTextRange(el, 0, offset)
           onActionRef.current({
             type: 'convert-block',
-            blockId: block.block_id,
+            blockId: block.id,
             content: domToMarkdown(el),
             blockType: 'code_block',
-            properties: { language: codeMatch[1] || 'text' },
+            props: { language: codeMatch[1] || 'text' },
           })
           return
         }
@@ -448,7 +448,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
           el.textContent = ''
           onActionRef.current({
             type: 'convert-block',
-            blockId: block.block_id,
+            blockId: block.id,
             content: '',
             blockType: 'math_block',
           })
@@ -459,14 +459,14 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       // --- / *** / ___ + Enter → 分割线
       if (
         matchEvent(e, 'block.split') &&
-        block.block_type !== 'list_item' &&
+        block.type !== 'list_item' &&
         /^(---|\*\*\*|___)$/.test(text.trim())
       ) {
         e.preventDefault()
         el.textContent = ''
         onActionRef.current({
           type: 'convert-block',
-          blockId: block.block_id,
+          blockId: block.id,
           content: '',
           blockType: 'thematic_break',
         })
@@ -476,12 +476,12 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       // Enter → 拆分
       if (matchEvent(e, 'block.split')) {
         e.preventDefault()
-        if (block.block_type === 'list_item' && isEmpty) {
-          onActionRef.current({ type: 'exit-list', blockId: block.block_id })
-        } else if (isEmpty && shouldConvertWhenEmpty(block.block_type)) {
+        if (block.type === 'list_item' && isEmpty) {
+          onActionRef.current({ type: 'exit-list', blockId: block.id })
+        } else if (isEmpty && shouldConvertWhenEmpty(block.type)) {
           onActionRef.current({
             type: 'convert-block',
-            blockId: block.block_id,
+            blockId: block.id,
             content: '',
             blockType: 'paragraph',
           })
@@ -501,39 +501,39 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       // Backspace at start with content → 与前块合并
       if (e.key === 'Backspace' && atStart && !isEmpty) {
         e.preventDefault()
-        onActionRef.current({ type: 'merge-with-previous', blockId: block.block_id })
+        onActionRef.current({ type: 'merge-with-previous', blockId: block.id })
         return
       }
 
       if (matchEvent(e, 'nav.prevBlock')) {
         if (cursorOnFirstLine(el)) {
           e.preventDefault()
-          onActionRef.current({ type: 'focus-previous', blockId: block.block_id })
+          onActionRef.current({ type: 'focus-previous', blockId: block.id })
         }
         return
       }
       if (matchEvent(e, 'nav.nextBlock')) {
         if (cursorOnLastLine(el)) {
           e.preventDefault()
-          onActionRef.current({ type: 'focus-next', blockId: block.block_id })
+          onActionRef.current({ type: 'focus-next', blockId: block.id })
         }
         return
       }
       if (matchEvent(e, 'nav.prevBlockH') && atStart) {
         e.preventDefault()
-        onActionRef.current({ type: 'focus-previous', blockId: block.block_id })
+        onActionRef.current({ type: 'focus-previous', blockId: block.id })
         return
       }
       if (matchEvent(e, 'nav.nextBlockH') && atEnd) {
         e.preventDefault()
-        onActionRef.current({ type: 'focus-next', blockId: block.block_id })
+        onActionRef.current({ type: 'focus-next', blockId: block.id })
         return
       }
 
       // Delete at end → 与下一块合并
       if (e.key === 'Delete' && atEnd && !isEmpty) {
         e.preventDefault()
-        onActionRef.current({ type: 'merge-with-next', blockId: block.block_id })
+        onActionRef.current({ type: 'merge-with-next', blockId: block.id })
         return
       }
 
@@ -544,7 +544,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         return
       }
     },
-    [block.block_id, block.block_type, selectedBlockIds, handleSlashSelect, handleEmptyBlockAction, onContentChange, slashMenu],
+    [block.id, block.type, selectedBlockIds, handleSlashSelect, handleEmptyBlockAction, onContentChange, slashMenu],
   )
 
   return { ref, handleInput, handleKeyDown, handlePaste, handleCompositionStart, handleCompositionEnd }

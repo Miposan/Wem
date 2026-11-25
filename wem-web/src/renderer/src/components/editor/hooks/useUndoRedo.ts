@@ -1,70 +1,67 @@
 /**
- * useUndoRedo — 编辑器撤销/重做
+ * 撤销和重做。栈只记「改之前是什么」，这里把树换回去，再让后端追上。
  *
- * 纯前端 UndoStack：内容变更（防抖合并）+ 结构操作（树快照）。
- * 不依赖后端 undo/redo API。
+ * 栈只在内存里：后端还没有撤销历史，换一篇文档或者重新打开就没有了。
  */
-
 import { useCallback } from 'react'
-import type { Block } from '@/types/knowledge'
-import { updateBlockContent } from '@/api/knowledge'
-import { updateBlockInTree, findBlockById, flattenTree } from '../core/BlockOperations'
+import type { BlockNode } from '@/types/knowledge'
+import { findBlockById, flattenTree, updateBlockInTree } from '../core/BlockOperations'
 import { syncBlockContent, focusBlock } from '../core/SelectionManager'
-import type { UndoStack, UndoResult } from '../core/undo/UndoStack'
-import type { OperationQueue } from '../core/OperationQueue'
+import type { UndoResult, UndoStack } from '../core/undo/UndoStack'
 
 interface UseUndoRedoOptions {
-  documentId: string
-  opQueue: React.RefObject<OperationQueue>
   undoStackRef: React.RefObject<UndoStack>
-  setTreeSync: (updater: (prev: Block[]) => Block[]) => void
+  getTree: () => BlockNode[]
+  setTreeSync: (updater: (prev: BlockNode[]) => BlockNode[]) => void
   cancelPendingSave: (blockId: string) => void
   clearAllPendingSaves: () => void
+  /** 保存一个块的正文。 */
+  saveContent: (blockId: string, content: string) => void
+  /** 把整棵树换成目标的样子，并让后端追上。 */
+  restoreTree: (target: BlockNode[]) => void
 }
 
 export function useUndoRedo({
-  documentId,
-  opQueue,
   undoStackRef,
+  getTree,
   setTreeSync,
   cancelPendingSave,
   clearAllPendingSaves,
+  saveContent,
+  restoreTree,
 }: UseUndoRedoOptions) {
-  const applyUndoResult = useCallback(
-    (result: UndoResult) => {
-      if (!result) return
+  const apply = useCallback(
+    (result: Exclude<UndoResult, null>) => {
       if (result.type === 'content') {
+        // 块已经被删了，这一条没法撤销
+        if (!findBlockById(getTree(), result.blockId)) return
         cancelPendingSave(result.blockId)
         setTreeSync((prev) => updateBlockInTree(prev, result.blockId, { content: result.content }))
         syncBlockContent(result.blockId, result.content)
         focusBlock(result.blockId, result.content.length)
-        updateBlockContent(documentId, result.blockId, result.content).catch(() => {})
-      } else {
-        clearAllPendingSaves()
-        setTreeSync(() => result.tree)
-        const focusId = result.focusBlockId
-        if (focusId && findBlockById(result.tree, focusId)) {
-          focusBlock(focusId, 0)
-        } else {
-          const flat = flattenTree(result.tree)
-          if (flat.length > 0) focusBlock(flat[0].block_id, 0)
-        }
+        saveContent(result.blockId, result.content)
+        return
       }
+      clearAllPendingSaves()
+      restoreTree(result.tree)
+      const focus =
+        result.focusBlockId && findBlockById(result.tree, result.focusBlockId)
+          ? result.focusBlockId
+          : flattenTree(result.tree)[0]?.id
+      if (focus) requestAnimationFrame(() => focusBlock(focus, 0))
     },
-    [documentId, setTreeSync, cancelPendingSave, clearAllPendingSaves],
+    [getTree, setTreeSync, cancelPendingSave, clearAllPendingSaves, saveContent, restoreTree],
   )
 
   const handleUndo = useCallback(() => {
-    if (opQueue.current.isRunning()) return
     const result = undoStackRef.current.popUndo()
-    if (result) applyUndoResult(result)
-  }, [applyUndoResult, opQueue, undoStackRef])
+    if (result) apply(result)
+  }, [apply, undoStackRef])
 
   const handleRedo = useCallback(() => {
-    if (opQueue.current.isRunning()) return
     const result = undoStackRef.current.popRedo()
-    if (result) applyUndoResult(result)
-  }, [applyUndoResult, opQueue, undoStackRef])
+    if (result) apply(result)
+  }, [apply, undoStackRef])
 
   return { handleUndo, handleRedo }
 }

@@ -4,7 +4,7 @@
  * 设计要点：
  * - 每个 CodeBlock 拥有独立的 CM6 EditorView 实例
  * - 高度随内容自适应（无固定高度滚动）
- * - 语言从 properties.language 获取，切换时通过 Compartment 动态更新
+ * - 语言从 props.language 获取，切换时通过 Compartment 动态更新
  * - 内容变更通过 updateListener → onContentChange 同步到 Wem block 系统
  * - 外部内容变更（如 undo/redo）通过 dispatch 同步到 CM6
  *
@@ -25,9 +25,9 @@ import { syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@cod
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { searchKeymap } from '@codemirror/search'
 
-import type { Block } from '@/types/knowledge'
+import type { BlockNode } from '@/types/knowledge'
 import type { BlockAction } from '../core/types'
-import { codeLanguage } from '../core/blockTree'
+import { codeLanguage } from '../core/node'
 import { wemCmTheme, wemCmHighlight } from './codeblock/cm6-theme'
 import { getLanguageExtension, getLanguageDisplayName, LANGUAGE_OPTIONS } from './codeblock/cm6-languages'
 import { useEditorSettings } from '../contexts/EditorSettings'
@@ -44,7 +44,7 @@ const syncingViews = new WeakSet<EditorView>()
 // ── Props ──
 
 interface CodeBlockProps {
-  block: Block
+  block: BlockNode
   readonly: boolean
   placeholder?: string
   onContentChange: (blockId: string, content: string) => void
@@ -74,8 +74,8 @@ export function CodeBlock({
   const onActionRef = useRef(onAction)
   onActionRef.current = onAction
 
-  const blockIdRef = useRef(block.block_id)
-  blockIdRef.current = block.block_id
+  const blockIdRef = useRef(block.id)
+  blockIdRef.current = block.id
 
   // 追踪最近通过 updateListener 上报的内容，用于区分"自身编辑回声"和"外部变更"
   const lastReportedRef = useRef<string | null>(null)
@@ -120,9 +120,9 @@ export function CodeBlock({
       view.destroy()
       viewRef.current = null
     }
-    // 仅 block.block_id 变化时重建实例；其他 props 通过 compartment 动态更新
+    // 仅 block.id 变化时重建实例；其他 props 通过 compartment 动态更新
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [block.block_id])
+  }, [block.id])
 
   // ── 外部内容同步：block.content 变更且非自身编辑触发 ──
   useEffect(() => {
@@ -181,7 +181,7 @@ export function CodeBlock({
     })
   }, [placeholder])
 
-  // ── 语言切换：更新 properties.language 并同步到后端 ──
+  // ── 语言切换：更新 props.language 并同步到后端 ──
   const handleLanguageChange = useCallback(
     (e: React.ChangeEvent<HTMLSelectElement>) => {
       const newLang = e.target.value
@@ -190,7 +190,7 @@ export function CodeBlock({
         blockId: blockIdRef.current,
         content: viewRef.current?.state.doc.toString() ?? '',
         blockType: 'code_block',
-        properties: { language: newLang },
+        props: { language: newLang },
       })
     },
     [],

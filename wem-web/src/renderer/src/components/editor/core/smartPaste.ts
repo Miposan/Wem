@@ -1,21 +1,21 @@
 /**
- * SmartPaste — 智能粘贴 Markdown
+ * 智能粘贴：把剪贴板里的 Markdown 解析成块，接在光标后面。
  *
- * 检测粘贴板中的 Markdown 块级语法，解析为物理块树，顺序 createBlock 落库，
- * 乐观更新 + refetch 同步。
+ * 第一段是普通段落时并进当前块，其余的各成一块按顺序排在后面，光标后面没写完的文字
+ * 挪到最后。界面先改，落盘排进编辑器的队列。
  */
-import type { Block, BlockType } from '@/types/knowledge'
-import { createBlock, updateBlockContent } from '@/api/knowledge'
-import { makeBlock } from './blockTree'
-import type { CommandContext, SmartPasteParams } from './Commands'
-import { pendingBlockId } from './Commands'
-import { findBlockById, insertAfter, updateBlockInTree } from './BlockOperations'
+import type { BlockNode, BlockType } from '@/types/knowledge'
+import * as api from '@/api/knowledge'
+import type { CommandContext } from './Commands'
+import { findBlockById, insertAfter, parentOf, updateBlockInTree } from './BlockOperations'
+import { canHold, makeNode } from './node'
 import {
   focusBlock,
   findEditable,
   splitContentAtCursor,
   syncBlockContent,
 } from './SelectionManager'
+
 
 // ─── 判断粘贴文本是否为多块 Markdown ──────────────────────────
 
@@ -29,10 +29,10 @@ export function isMultiBlockMarkdown(text: string): boolean {
 // ─── 轻量 Markdown 解析 ──────────────────────────────────────
 
 interface ParsedBlock {
-  block_type: BlockType
+  type: BlockType
   content: string
   /** 类型参数（heading.level / code_block.language / list.ordered） */
-  properties?: Record<string, unknown>
+  props?: Record<string, unknown>
   children?: ParsedBlock[]
 }
 
@@ -40,8 +40,8 @@ function parseHeading(line: string): ParsedBlock | null {
   const match = line.match(/^(#{1,6})\s+(.+)$/)
   if (!match) return null
   return {
-    block_type: 'heading',
-    properties: { level: match[1].length },
+    type: 'heading',
+    props: { level: match[1].length },
     content: match[2].trim(),
   }
 }
@@ -65,8 +65,8 @@ function parseCodeBlock(lines: string[], startIdx: number): { block: ParsedBlock
 
   return {
     block: {
-      block_type: 'code_block',
-      properties: { language: lang || 'text' },
+      type: 'code_block',
+      props: { language: lang || 'text' },
       content: codeLines.join('\n'),
     },
     endIdx: i,
@@ -84,7 +84,7 @@ function parseMathBlock(lines: string[], startIdx: number): { block: ParsedBlock
     mathLines.push(lines[i])
     i++
   }
-  return { block: { block_type: 'math_block', content: mathLines.join('\n').trim() }, endIdx: i }
+  return { block: { type: 'math_block', content: mathLines.join('\n').trim() }, endIdx: i }
 }
 
 function isThematicBreak(line: string): boolean {
@@ -111,12 +111,12 @@ function parseList(lines: string[], startIdx: number): { block: ParsedBlock; end
       ? trimmed.slice(2)
       : trimmed.slice(trimmed.indexOf('.') + 2)
     // list_item 直接承载文本（见 ListItemBlock）
-    items.push({ block_type: 'list_item', content: text })
+    items.push({ type: 'list_item', content: text })
     i++
   }
 
   return {
-    block: { block_type: 'list', properties: { ordered }, content: '', children: items },
+    block: { type: 'list', props: { ordered }, content: '', children: items },
     endIdx: i,
   }
 }
@@ -130,7 +130,7 @@ function parseBlockquote(lines: string[], startIdx: number): { block: ParsedBloc
     i++
   }
   // blockquote 直接承载文本（见 BlockquoteBlock，用 useTextBlock 渲染 content）
-  return { block: { block_type: 'blockquote', content: quoteLines.join('\n') }, endIdx: i }
+  return { block: { type: 'blockquote', content: quoteLines.join('\n') }, endIdx: i }
 }
 
 export function parseMarkdownBlocks(text: string): ParsedBlock[] {
@@ -164,7 +164,7 @@ export function parseMarkdownBlocks(text: string): ParsedBlock[] {
       continue
     }
     if (isThematicBreak(trimmed)) {
-      blocks.push({ block_type: 'thematic_break', content: '' })
+      blocks.push({ type: 'thematic_break', content: '' })
       i++
       continue
     }
@@ -187,158 +187,100 @@ export function parseMarkdownBlocks(text: string): ParsedBlock[] {
       i++
     }
     if (paraLines.length > 0) {
-      blocks.push({ block_type: 'paragraph', content: paraLines.join('\n') })
+      blocks.push({ type: 'paragraph', content: paraLines.join('\n') })
     }
   }
   return blocks
 }
 
-// ─── 占位树构建（乐观更新用）────────────────────────────────
+// ─── 解析结果变成块 ────────────────────────────────────────────
 
-function buildPlaceholderTree(
-  parsed: ParsedBlock[],
-  parentId: string | undefined,
-  docId: string,
-): Block[] {
-  return parsed.map((p) =>
-    makeBlock({
-      block_id: pendingBlockId(),
-      block_type: p.block_type,
-      doc_id: docId,
-      content: p.content,
-      ...(p.properties ? { properties: p.properties } : {}),
-      parent_block_id: parentId,
-      children: p.children ? buildPlaceholderTree(p.children, undefined, docId) : [],
-    }),
-  )
+/** 把解析出来的块变成真正的块：带着子块，ID 都是最终的。 */
+function toNodes(parsed: ParsedBlock[]): BlockNode[] {
+  return parsed.map((block) => ({
+    ...makeNode(block.type, { content: block.content, props: block.props }),
+    children: block.children ? toNodes(block.children) : [],
+  }))
 }
-
-/** 占位树 → 扁平的 pending id 列表（用于聚焦最后一个） */
-function lastPendingId(nodes: Block[]): string | undefined {
-  let last: string | undefined
-  for (const n of nodes) {
-    last = n.block_id
-    if (n.children?.length) {
-      const childLast = lastPendingId(n.children)
-      if (childLast) last = childLast
-    }
-  }
-  return last
-}
-
-// ─── 顺序落库（递归 createBlock）──────────────────────────────
 
 /**
- * 递归创建 ParsedBlock 树。
- * - 同层兄弟用 `after` 串联，保证顺序
- * - 子块用 `parent` 挂到父块（append）
- * 返回最后一个创建的 block_id（用于聚焦）。
+ * 往上找到能装这种块的那一层。光标在列表项里粘贴段落时，列表装不下段落，
+ * 段落要排在那个列表的后面。
  */
-async function createParsedTree(
-  ctx: CommandContext,
-  parsed: ParsedBlock[],
-  parentId: string | undefined,
-  afterId: string | undefined,
-): Promise<string | undefined> {
-  let prevId = afterId
-  for (const p of parsed) {
-    const created = await createBlock({
-      doc_id: ctx.documentId,
-      block_id: crypto.randomUUID(),
-      block_type: p.block_type,
-      content: p.content,
-      ...(p.properties ? { properties: p.properties } : {}),
-      ...(parentId ? { parent: parentId } : {}),
-      ...(prevId ? { after: prevId } : {}),
-    })
-    if (p.children?.length) {
-      await createParsedTree(ctx, p.children, created.block_id, undefined)
-    }
-    prevId = created.block_id
+function hostFor(
+  tree: BlockNode[],
+  blockId: string,
+  type: BlockType,
+): { anchor: string; parent: string | undefined } {
+  let anchor = blockId
+  for (let parent = parentOf(tree, anchor); parent && !canHold(parent, type); ) {
+    anchor = parent.id
+    parent = parentOf(tree, anchor)
   }
-  return prevId
+  return { anchor, parent: parentOf(tree, anchor)?.id }
 }
 
-// ─── 智能粘贴执行 ─────────────────────────────────────────────
+// ─── 执行 ──────────────────────────────────────────────────────
 
-export async function executeSmartPaste(
-  ctx: CommandContext,
-  params: SmartPasteParams,
-): Promise<void> {
-  const editEl = findEditable(params.blockId)
-  if (!editEl) return
+export interface SmartPasteParams {
+  blockId: string
+  text: string
+}
 
-  const { before, after } = splitContentAtCursor(editEl)
-  const parsedBlocks = parseMarkdownBlocks(params.text)
-  if (parsedBlocks.length === 0) return
+/**
+ * 把一段 Markdown 接在光标后面。第一段是普通段落时并进当前块，其余的各成一块。
+ * 光标后面没写完的文字挪到最后，光标停在那里。
+ */
+export function executeSmartPaste(ctx: CommandContext, params: SmartPasteParams): void {
+  const editable = findEditable(params.blockId)
+  const block = findBlockById(ctx.getTree(), params.blockId)
+  if (!editable || !block) return
 
-  const tree = ctx.getTree()
-  const block = findBlockById(tree, params.blockId)
-  if (!block) return
+  const parsed = parseMarkdownBlocks(params.text)
+  if (parsed.length === 0) return
 
+  const { before, after } = splitContentAtCursor(editable)
   ctx.cancelPendingSave(params.blockId)
 
-  const firstBlock = parsedBlocks[0]
-  let updatedContent = before
-  if (firstBlock.block_type === 'paragraph') {
-    updatedContent = before + firstBlock.content
-  }
-  const blocksToCreate =
-    firstBlock.block_type === 'paragraph' ? parsedBlocks.slice(1) : parsedBlocks
-  const parentId = block.parent_block_id
+  const leading = parsed[0].type === 'paragraph' ? parsed[0].content : ''
+  const content = before + leading
+  const rest = parsed[0].type === 'paragraph' ? parsed.slice(1) : parsed
+  const nodes = toNodes(rest)
+  const tail = after.length > 0 ? makeNode('paragraph', { content: after }) : null
+  // 新块都是段落这一类的，找一个装得下它们的位置
+  const host = hostFor(ctx.getTree(), params.blockId, 'paragraph')
 
-  const newNodes = buildPlaceholderTree(blocksToCreate, parentId, ctx.documentId)
-  const hasTail = after.length > 0
-  const tailNode = hasTail
-    ? makeBlock({
-        block_id: pendingBlockId(),
-        block_type: 'paragraph',
-        doc_id: ctx.documentId,
-        content: after,
-        parent_block_id: parentId,
-      })
-    : null
-
-  // ── 乐观更新 UI ──
   ctx.setTreeSync((prev) => {
-    let updated = updateBlockInTree(prev, params.blockId, { content: updatedContent })
-    let afterId: string | null = params.blockId
-    for (const node of newNodes) {
-      updated = insertAfter(updated, afterId, node)
-      afterId = node.block_id
+    let next = updateBlockInTree(prev, params.blockId, { content })
+    let anchor = host.anchor
+    for (const node of nodes) {
+      next = insertAfter(next, anchor, node)
+      anchor = node.id
     }
-    if (tailNode) {
-      updated = insertAfter(updated, afterId, tailNode)
-    }
-    return updated
+    if (tail) next = insertAfter(next, anchor, tail)
+    return next
   })
+  syncBlockContent(params.blockId, content)
 
-  syncBlockContent(params.blockId, updatedContent)
-  const focusId =
-    (tailNode?.block_id) ??
-    lastPendingId(newNodes) ??
-    params.blockId
-  requestAnimationFrame(() => focusBlock(focusId, 0))
-
-  // ── 后台 API ──
-  try {
-    await updateBlockContent(ctx.documentId, params.blockId, updatedContent)
-
-    // 逐段创建新块：每段追加到上一段之后（after 链式定位）
-    let prevId: string | undefined = params.blockId
-    prevId = (await createParsedTree(ctx, blocksToCreate, parentId, prevId)) ?? prevId
-    if (tailNode) {
-      void (await createParsedTree(
-        ctx,
-        [{ block_type: 'paragraph', content: after }],
-        parentId,
-        prevId,
-      ))
-    }
-
-    await ctx.refetchDocument()
-  } catch (err) {
-    console.error('[smart-paste] 智能粘贴失败，回滚:', err)
-    ctx.refetchDocument()
+  if (content !== (block.content ?? '')) {
+    ctx.commit(`update:${params.blockId}`, (version) =>
+      api.updateBlock(ctx.documentId, params.blockId, { content }, version),
+    )
   }
+  // 顶层各块按先后串起来。嵌套的子块随它的父块一次插进去
+  let anchor = host.anchor
+  for (const node of nodes) {
+    ctx.commit(`insert:${node.id}`, (version) =>
+      api.insertBlock(ctx.documentId, { parent: host.parent, after: anchor }, node, version),
+    )
+    anchor = node.id
+  }
+  if (tail) {
+    ctx.commit(`insert:${tail.id}`, (version) =>
+      api.insertBlock(ctx.documentId, { parent: host.parent, after: anchor }, tail, version),
+    )
+  }
+
+  const last = tail?.id ?? nodes.at(-1)?.id ?? params.blockId
+  requestAnimationFrame(() => focusBlock(last, 0))
 }

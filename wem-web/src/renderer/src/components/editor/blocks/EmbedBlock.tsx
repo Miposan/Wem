@@ -1,76 +1,115 @@
 /**
- * EmbedBlock — 嵌入块（iframe / 代码嵌入）
+ * EmbedBlock — 网页块和嵌入块。
  *
- * iframe 类型：url 存储在 properties.url
- * embed 类型：content 存储 embed 代码（HTML snippet）
+ * iframe：ref 是一个网址，画在隔离的 iframe 里。
+ * embed：ref 指向另一个块，这里把那一块的内容显示出来，能点开跳过去。
+ *
+ * 旧的写法是把正文里的 HTML 直接注入页面。文档内容可能来自 AI 或者导入，那样任何一份文档
+ * 都能在编辑器里执行脚本，这里不再支持。
  */
-
-import { useState } from 'react'
-import type { Block } from '@/types/knowledge'
-import { mediaUrl } from '../core/blockTree'
-import { CodeIcon, ExternalLinkIcon } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import type { BlockLookup } from '@/api/generated/BlockLookup'
+import { lookupBlocks } from '@/api/knowledge'
+import type { BlockNode } from '@/types/knowledge'
+import { goTo } from '../core/session'
+import { textOf } from '../core/node'
+import { useTabStore } from '@/stores/tabStore'
+import { ExternalLinkIcon, LinkIcon } from 'lucide-react'
 
 interface EmbedBlockProps {
-  block: Block
+  block: BlockNode
+}
+
+// 最多显示这么多个字，够认出是哪一块
+const PREVIEW_CHARS = 300
+
+
+function Empty({ icon, text }: { icon: ReactNode; text: string }) {
+  return (
+    <div className="wem-embedblock wem-embedblock-empty">
+      {icon}
+      <span className="text-sm text-muted-foreground">{text}</span>
+    </div>
+  )
 }
 
 export function EmbedBlock({ block }: EmbedBlockProps) {
-  const [collapsed, setCollapsed] = useState(false)
+  if (block.type === 'iframe') return <WebPage url={block.ref ?? ''} />
+  const target = block.ref ?? ''
+  // 换了指向就整个重来，不用手动把上一次的结果清掉
+  return <Embedded key={target} target={target} />
+}
 
-  // iframe 类型
-  if (block.block_type === 'iframe') {
-    const url = mediaUrl(block)
-    if (!url) {
-      return (
-        <div className="wem-embedblock wem-embedblock-empty">
-          <ExternalLinkIcon className="h-8 w-8 text-muted-foreground/40" />
-          <span className="text-sm text-muted-foreground">嵌入 URL 为空</span>
-        </div>
-      )
-    }
-
-    return (
-      <div className="wem-embedblock">
-        <div className="wem-embedblock-wrapper">
-          <iframe
-            src={url}
-            className="wem-embedblock-iframe"
-            sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
-            loading="lazy"
-          />
-        </div>
+function WebPage({ url }: { url: string }) {
+  const icon = <ExternalLinkIcon className="h-8 w-8 text-muted-foreground/40" />
+  if (!url) return <Empty icon={icon} text="网页块还没有地址" />
+  if (!/^https?:\/\//.test(url)) {
+    return <Empty icon={icon} text="网页块只能嵌 http 和 https 的地址" />
+  }
+  return (
+    <div className="wem-embedblock">
+      <div className="wem-embedblock-wrapper">
+        <iframe
+          src={url}
+          className="wem-embedblock-iframe"
+          sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+          loading="lazy"
+        />
       </div>
-    )
+    </div>
+  )
+}
+
+function Embedded({ target }: { target: string }) {
+  const openTab = useTabStore((state) => state.openTab)
+  // undefined 是还在读，null 是找不到
+  const [found, setFound] = useState<BlockLookup | null | undefined>(target ? undefined : null)
+
+  useEffect(() => {
+    if (!target) return
+    let cancelled = false
+    lookupBlocks([target])
+      .then(([lookup]) => {
+        if (!cancelled) setFound(lookup ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setFound(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [target])
+
+  const icon = <LinkIcon className="h-8 w-8 text-muted-foreground/40" />
+  if (!target) return <Empty icon={icon} text="嵌入块没有指向任何内容" />
+  if (found === undefined) return <Empty icon={icon} text="正在读取嵌入的内容…" />
+  if (!found || !found.block || !found.doc_id) {
+    return <Empty icon={icon} text="引用的内容找不到，可能已经被删除" />
   }
 
-  // embed 类型 — content 存储 HTML snippet
-  const content = block.content ?? ''
-  if (!content) {
-    return (
-      <div className="wem-embedblock wem-embedblock-empty">
-        <CodeIcon className="h-8 w-8 text-muted-foreground/40" />
-        <span className="text-sm text-muted-foreground">嵌入内容为空</span>
-      </div>
-    )
+  const docId: string = found.doc_id
+  const blockId: string = found.block_id
+  const docTitle = found.doc_title ?? ''
+  const text = textOf(found.block)
+  const open = () => {
+    openTab({ id: docId, title: docTitle, type: 'document' })
+    goTo(docId, blockId)
   }
 
   return (
     <div className="wem-embedblock">
       <div className="wem-embedblock-header">
-        <span className="text-xs text-muted-foreground">嵌入代码</span>
+        <span className="text-xs text-muted-foreground">嵌入 · {docTitle || '无标题'}</span>
         <button
           className="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-          onClick={() => setCollapsed(!collapsed)}
+          onClick={open}
         >
-          {collapsed ? '显示' : '隐藏'}
+          打开
         </button>
       </div>
-      {!collapsed && (
-        <div
-          className="wem-embedblock-content"
-          dangerouslySetInnerHTML={{ __html: content }}
-        />
-      )}
+      <div className="wem-embedblock-content whitespace-pre-wrap text-sm">
+        {text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text || '（这一块没有文字）'}
+      </div>
     </div>
   )
 }

@@ -1059,7 +1059,8 @@
   color: var(--primary, #3575f0);
 }
 
-.wem-editor-root a {
+/* 链接是带属性的 span，不是 a，原因见 InlineParser */
+.wem-editor-root [data-type="link"] {
   color: var(--wem-editor-text);
   text-decoration: underline;
   text-decoration-color: color-mix(in oklab, var(--wem-editor-text) 30%, transparent);
@@ -1068,8 +1069,28 @@
   transition: text-decoration-color 0.1s ease;
 }
 
-.wem-editor-root a:hover {
+.wem-editor-root [data-type="link"]:hover {
   text-decoration-color: var(--wem-editor-text);
+}
+
+/* 指向块和文档的引用用强调色，和普通网页链接分得开 */
+.wem-editor-root [data-type="link"][data-href^="wem://"] {
+  color: var(--wem-editor-accent, #7c3aed);
+}
+
+/* 点引用跳过来之后，目标块闪一下，告诉人落在了哪 */
+.wem-editor-root .wem-ref-flash {
+  animation: wem-ref-flash 1.2s ease-out;
+}
+
+@keyframes wem-ref-flash {
+  0%,
+  35% {
+    background: color-mix(in oklab, var(--wem-editor-accent, #7c3aed) 22%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
 }
 
 /* ─── Slash Command Menu ─── */

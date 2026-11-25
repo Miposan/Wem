@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import type { Block } from '@/types/knowledge'
+import type { BlockNode } from '@/types/knowledge'
 import type { BlockRendererProps } from '../core/types'
 import { ParagraphBlock } from '../blocks/ParagraphBlock'
 import { HeadingBlock } from '../blocks/HeadingBlock'
@@ -10,25 +10,26 @@ import { BlockquoteBlock } from '../blocks/BlockquoteBlock'
 import { MathBlock } from '../blocks/MathBlock'
 import { TableBlock } from '../blocks/TableBlock'
 import { ImageBlock } from '../blocks/ImageBlock'
+import { RenderBlock } from '../blocks/RenderBlock'
 import { VideoBlock } from '../blocks/VideoBlock'
 import { EmbedBlock } from '../blocks/EmbedBlock'
 import { AudioBlock } from '../blocks/AudioBlock'
 import { CalloutBlock } from '../blocks/CalloutBlock'
-import { headingLevel, listOrdered } from '../core/blockTree'
+import { headingLevel, listOrdered } from '../core/node'
 import { UnknownBlock } from '../blocks/UnknownBlock'
 import { ChevronRight, GripVertical, List, ListOrdered, Plus } from 'lucide-react'
 import { focusBlock } from '../core/SelectionManager'
 import { EditorErrorBoundary } from '../contexts/EditorErrorBoundary'
 import { matchEvent } from '../core/shortcuts/registry'
 
-// ─── Block Type → Component 路由 ───
+// ─── BlockNode Type → Component 路由 ───
 
 interface ContentRouterProps extends BlockRendererProps {
-  block: Block
+  block: BlockNode
 }
 
 function BlockContentRouter({ block, ...props }: ContentRouterProps) {
-  switch (block.block_type) {
+  switch (block.type) {
     case 'paragraph':
       return <ParagraphBlock block={block} {...props} />
     case 'heading':
@@ -49,7 +50,9 @@ function BlockContentRouter({ block, ...props }: ContentRouterProps) {
     case 'table':
       return <TableBlock block={block} readonly={props.readonly} onContentChange={props.onContentChange} onAction={props.onAction} />
     case 'image':
-      return <ImageBlock block={block} readonly={props.readonly} onContentChange={props.onContentChange} />
+      return <ImageBlock block={block} readonly={props.readonly} onAction={props.onAction} />
+    case 'render':
+      return <RenderBlock block={block} {...props} />
     case 'video':
       return <VideoBlock block={block} />
     case 'iframe':
@@ -74,15 +77,15 @@ function DropIndicator({ position }: { position: 'before' | 'after' }) {
 // ─── BlockContainer ───
 
 interface BlockContainerProps extends BlockRendererProps {
-  block: Block
+  block: BlockNode
   /** 嵌套深度：list_item 在 list 中的层级，0-based */
   listItemDepth?: number
 }
 
 /** 判断一个块是否可折叠（heading 且有子块） */
-function isCollapsible(block: Block): boolean {
+function isCollapsible(block: BlockNode): boolean {
   return (
-    (block.block_type === 'heading' || block.block_type === 'list') &&
+    (block.type === 'heading' || block.type === 'list') &&
     (block.children ?? []).length > 0
   )
 }
@@ -92,13 +95,13 @@ const NON_TEXT_BLOCK_TYPES = new Set([
   'thematic_break', 'math_block', 'image', 'video', 'audio', 'iframe', 'embed',
 ])
 
-function isNonTextBlock(block: Block): boolean {
-  return NON_TEXT_BLOCK_TYPES.has(block.block_type)
+function isNonTextBlock(block: BlockNode): boolean {
+  return NON_TEXT_BLOCK_TYPES.has(block.type)
 }
 
 /** 获取 List 块的 ordered 属性（用于 CSS data 属性） */
-function getListOrderedAttr(block: Block): string | undefined {
-  if (block.block_type === 'list') return String(listOrdered(block))
+function getListOrderedAttr(block: BlockNode): string | undefined {
+  if (block.type === 'list') return String(listOrdered(block))
   return undefined
 }
 
@@ -120,20 +123,20 @@ const BlockContainer = memo(function BlockContainer({
 }: BlockContainerProps) {
   const { selectedBlockIds } = props
   const collapsible = isCollapsible(block)
-  const collapsed = collapsedIds.has(block.block_id)
-  const selected = selectedBlockIds.has(block.block_id)
-  const isDragging = dragState.draggingBlockId === block.block_id
-  const isDropTarget = dragState.dropTarget?.blockId === block.block_id
+  const collapsed = collapsedIds.has(block.id)
+  const selected = selectedBlockIds.has(block.id)
+  const isDragging = dragState.draggingBlockId === block.id
+  const isDropTarget = dragState.dropTarget?.blockId === block.id
   const nonText = isNonTextBlock(block)
   const childListDepth =
-    block.block_type === 'list'
+    block.type === 'list'
       ? 0
-      : block.block_type === 'list_item'
+      : block.type === 'list_item'
         ? (listItemDepth ?? 0) + 1
         : undefined
   const className = [
     'wem-block-container',
-    `wem-block-type-${block.block_type}`,
+    `wem-block-type-${block.type}`,
     collapsible && 'wem-block-collapsible',
     collapsed && 'wem-block-collapsed',
     selected && 'wem-block-selected',
@@ -149,15 +152,15 @@ const BlockContainer = memo(function BlockContainer({
     onKeyDown: (e: React.KeyboardEvent) => {
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault()
-        props.onAction({ type: 'delete', blockId: block.block_id })
+        props.onAction({ type: 'delete', blockId: block.id })
       }
       if (matchEvent(e.nativeEvent, 'nav.prevBlock') || matchEvent(e.nativeEvent, 'nav.prevBlockH')) {
         e.preventDefault()
-        props.onAction({ type: 'focus-previous', blockId: block.block_id })
+        props.onAction({ type: 'focus-previous', blockId: block.id })
       }
       if (matchEvent(e.nativeEvent, 'nav.nextBlock') || matchEvent(e.nativeEvent, 'nav.nextBlockH')) {
         e.preventDefault()
-        props.onAction({ type: 'focus-next', blockId: block.block_id })
+        props.onAction({ type: 'focus-next', blockId: block.id })
       }
     },
   } : {}
@@ -167,14 +170,14 @@ const BlockContainer = memo(function BlockContainer({
   return (
     <div
       className={className}
-      data-block-id={block.block_id}
-      data-block-type={block.block_type}
-      data-heading-level={block.block_type === 'heading' ? headingLevel(block) : undefined}
+      data-block-id={block.id}
+      data-block-type={block.type}
+      data-heading-level={block.type === 'heading' ? headingLevel(block) : undefined}
       data-list-ordered={getListOrderedAttr(block)}
-      data-list-depth={block.block_type === 'list_item' ? listItemDepth ?? 0 : undefined}
-      onDragOver={(e) => dragHandlers.onDragOver(e, block.block_id)}
-      onDragLeave={(e) => dragHandlers.onDragLeave(e, block.block_id)}
-      onDrop={(e) => dragHandlers.onDrop(e, block.block_id)}
+      data-list-depth={block.type === 'list_item' ? listItemDepth ?? 0 : undefined}
+      onDragOver={(e) => dragHandlers.onDragOver(e, block.id)}
+      onDragLeave={(e) => dragHandlers.onDragLeave(e, block.id)}
+      onDrop={(e) => dragHandlers.onDrop(e, block.id)}
       onContextMenu={(e) => onBlockContextMenu?.(e, block)}
       onClick={(e) => {
         const target = e.target as HTMLElement
@@ -182,7 +185,7 @@ const BlockContainer = memo(function BlockContainer({
         // 避免跨块选区结束后 click 落在公共祖先上导致光标跳转
         const ownContent = (e.currentTarget as HTMLElement).querySelector(':scope > .wem-block-content')
         if (ownContent?.contains(target) && !target.closest('[contenteditable], textarea, input, select')) {
-          focusBlock(block.block_id)
+          focusBlock(block.id)
         }
       }}
     >
@@ -199,7 +202,7 @@ const BlockContainer = memo(function BlockContainer({
             {!props.readonly && (
               <button
                 className="wem-gutter-btn wem-add-btn"
-                onClick={() => props.onAction({ type: 'add-block-after', blockId: block.block_id })}
+                onClick={() => props.onAction({ type: 'add-block-after', blockId: block.id })}
                 title="添加块"
                 tabIndex={-1}
               >
@@ -209,17 +212,17 @@ const BlockContainer = memo(function BlockContainer({
             {collapsible && (
               <button
                 className="wem-gutter-btn"
-                onClick={() => onToggleCollapse(block.block_id)}
+                onClick={() => onToggleCollapse(block.id)}
                 title={collapsed ? '展开子块' : '折叠子块'}
               >
                 <ChevronRight className={`wem-collapse-arrow ${collapsed ? 'collapsed' : ''} h-3.5 w-3.5`} />
               </button>
             )}
             {/* List 类型切换按钮 */}
-            {block.block_type === 'list' && !props.readonly && (
+            {block.type === 'list' && !props.readonly && (
               <button
                 className="wem-gutter-btn wem-list-toggle-btn"
-                onClick={() => props.onAction({ type: 'toggle-list-type', blockId: block.block_id })}
+                onClick={() => props.onAction({ type: 'toggle-list-type', blockId: block.id })}
                 title={listOrdered(block) ? '切换为无序列表' : '切换为有序列表'}
                 tabIndex={-1}
               >
@@ -231,7 +234,7 @@ const BlockContainer = memo(function BlockContainer({
               <button
                 className="wem-gutter-btn wem-drag-handle"
                 draggable
-                onDragStart={(e) => dragHandlers.onDragStart(e, block.block_id)}
+                onDragStart={(e) => dragHandlers.onDragStart(e, block.id)}
                 onDragEnd={dragHandlers.onDragEnd}
                 title="拖拽移动块"
                 tabIndex={-1}
@@ -240,7 +243,7 @@ const BlockContainer = memo(function BlockContainer({
               </button>
             )}
           </div>
-          <EditorErrorBoundary blockId={block.block_id}>
+          <EditorErrorBoundary blockId={block.id}>
             <BlockContentRouter
               block={block}
               collapsedIds={collapsedIds}
@@ -264,7 +267,7 @@ const BlockContainer = memo(function BlockContainer({
           <div className="wem-block-children">
             {children.map((child) => (
               <BlockContainer
-                key={child.block_id}
+                key={child.id}
                 block={child}
                 listItemDepth={childListDepth}
                 collapsedIds={collapsedIds}

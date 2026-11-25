@@ -30,7 +30,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useProjectStore } from '@/stores/projectStore'
 import { listDocuments } from '@/api/knowledge'
 import { readDir, showOpenDialog, isElectron } from '@/api/fs'
-import type { Document } from '@/types/knowledge'
+import type { DocumentSummary } from '@/types/knowledge'
 
 // ─── Props ─────────────────────────────────────────────────────
 
@@ -121,7 +121,7 @@ export function ChatView(props: ChatViewProps) {
   // ── @ 引用浮层：检测光标前 @token；候选 = 知识库文档 + 项目文件 ──
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [mentionSelected, setMentionSelected] = useState(0)
-  const [docCandidates, setDocCandidates] = useState<Document[] | null>(null)
+  const [docCandidates, setDocCandidates] = useState<DocumentSummary[] | null>(null)
   const [fileCandidates, setFileCandidates] = useState<string[]>([])
   useEffect(() => setMentionSelected(0), [mentionQuery])
 

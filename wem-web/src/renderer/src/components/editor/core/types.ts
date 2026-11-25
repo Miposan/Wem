@@ -1,4 +1,4 @@
-import type { Block, BlockType } from '@/types/knowledge'
+import type { BlockNode, BlockType } from '@/types/knowledge'
 
 // ─── Editor Selection ───
 
@@ -31,7 +31,7 @@ export interface DragState {
   dropTarget: DropTarget | null
 }
 
-// ─── Block Actions ───
+// ─── BlockNode Actions ───
 
 /** 文本块键盘/交互操作 */
 export type BlockAction =
@@ -43,21 +43,32 @@ export type BlockAction =
   | { type: 'focus-next'; blockId: string }
   /**
    * Markdown 快捷键 / 斜杠菜单转换块类型（如 `## ` → heading），同时更新内容。
-   * `properties` 携带类型参数（heading.level / code_block.language / ...）。
+   * `props` 携带类型参数（heading.level / code_block.language / ...）。
    */
   | {
       type: 'convert-block'
       blockId: string
       content: string
       blockType: BlockType
-      properties?: Record<string, unknown>
+      props?: Record<string, unknown>
     }
   /** 跨块选区删除 */
   | { type: 'delete-range'; blockIds: string[] }
-  /** 块拖拽移动 */
+  /** 块拖拽移动：连同子树，放到目标块的前面或后面 */
   | { type: 'move-block'; blockId: string; target: DropTarget }
-  /** 折叠的 heading / list 整棵子树拖拽移动（后端 move 子树） */
-  | { type: 'move-heading-tree'; blockId: string; target: DropTarget }
+  /**
+   * 块组件改自己：正文、引用、属性。给字符串是改，给 null 是清掉，不给是不动。
+   */
+  | {
+      type: 'update-block'
+      blockId: string
+      content?: string | null
+      ref?: string | null
+      props?: Record<string, unknown>
+      removeProps?: string[]
+    }
+  /** 给一个图片块换一张图。文件要先存进文档包，所以由编辑器来做 */
+  | { type: 'set-image'; blockId: string; file: File }
   /** 切换 List 的有序/无序类型 */
   | { type: 'toggle-list-type'; blockId: string }
   /** 列表项缩进（Tab）：在当前 ListItem 下创建子 List + ListItem */
@@ -77,7 +88,7 @@ export type BlockAction =
 
 /** 文本块组件共享 Props */
 export interface TextBlockProps {
-  block: Block
+  block: BlockNode
   readonly: boolean
   placeholder?: string
   /** 被选中的块 ID 集合（跨块选中时使用） */
@@ -114,4 +125,4 @@ export interface DragHandlers {
 }
 
 /** 右键菜单处理函数 */
-export type BlockContextMenuHandler = (e: React.MouseEvent, block: Block) => void
+export type BlockContextMenuHandler = (e: React.MouseEvent, block: BlockNode) => void

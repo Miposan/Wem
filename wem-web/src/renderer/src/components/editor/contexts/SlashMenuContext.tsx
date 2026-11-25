@@ -6,23 +6,24 @@ export interface SlashMenuItem {
   description: string
   blockType: BlockType
   /** 类型参数（heading.level / code_block.language / list.ordered / ...） */
-  properties?: Record<string, unknown>
+  props?: Record<string, unknown>
   icon: string
 }
 
 export const SLASH_ITEMS: SlashMenuItem[] = [
   { label: '文本', description: '普通段落', blockType: 'paragraph', icon: 'T' },
-  { label: '标题 1', description: '大标题', blockType: 'heading', properties: { level: 1 }, icon: 'H1' },
-  { label: '标题 2', description: '中标题', blockType: 'heading', properties: { level: 2 }, icon: 'H2' },
-  { label: '标题 3', description: '小标题', blockType: 'heading', properties: { level: 3 }, icon: 'H3' },
-  { label: '无序列表', description: '项目符号列表', blockType: 'list', properties: { ordered: false }, icon: '•' },
-  { label: '有序列表', description: '编号列表', blockType: 'list', properties: { ordered: true }, icon: '1.' },
+  { label: '标题 1', description: '大标题', blockType: 'heading', props: { level: 1 }, icon: 'H1' },
+  { label: '标题 2', description: '中标题', blockType: 'heading', props: { level: 2 }, icon: 'H2' },
+  { label: '标题 3', description: '小标题', blockType: 'heading', props: { level: 3 }, icon: 'H3' },
+  { label: '无序列表', description: '项目符号列表', blockType: 'list', props: { ordered: false }, icon: '•' },
+  { label: '有序列表', description: '编号列表', blockType: 'list', props: { ordered: true }, icon: '1.' },
   { label: '引用', description: '引用块', blockType: 'blockquote', icon: '❝' },
   { label: '提示框', description: '高亮提示', blockType: 'callout', icon: '💡' },
-  { label: '代码块', description: '代码片段', blockType: 'code_block', properties: { language: 'plaintext' }, icon: '</>' },
+  { label: '代码块', description: '代码片段', blockType: 'code_block', props: { language: 'plaintext' }, icon: '</>' },
   { label: '公式', description: '数学公式', blockType: 'math_block', icon: 'fx' },
   { label: '表格', description: 'Markdown 表格', blockType: 'table', icon: '⊞' },
   { label: '分割线', description: '水平分割线', blockType: 'thematic_break', icon: '—' },
+  { label: '展示块', description: '用网页画的图表或动画', blockType: 'render', props: { renderer: 'html' }, icon: '▤' },
 ]
 
 export interface SlashMenuState {

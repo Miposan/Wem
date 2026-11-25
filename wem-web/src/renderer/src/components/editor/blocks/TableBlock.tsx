@@ -13,15 +13,14 @@
  */
 
 import { useRef, useCallback, useEffect, useState } from 'react'
-import type { Block } from '@/types/knowledge'
+import type { BlockNode } from '@/types/knowledge'
 import type { BlockAction } from '../core/types'
-import { updateBlock } from '@/api/knowledge'
 import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, GripVertical, GripHorizontal } from 'lucide-react'
 
 // ─── Props ───
 
 interface TableBlockProps {
-  block: Block
+  block: BlockNode
   readonly: boolean
   onContentChange: (blockId: string, content: string) => void
   onAction: (action: BlockAction) => void
@@ -113,7 +112,7 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; r: number; c: number } | null>(null)
   const [hoverPlus, setHoverPlus] = useState<{ type: 'row' | 'col'; afterIdx: number; side: 'left' | 'right' | 'top' | 'bottom' } | null>(null)
   const [colWidths, setColWidths] = useState<number[]>(() => {
-    try { return JSON.parse((block.properties.colWidths as string | undefined) || '[]') } catch { return [] }
+    try { return JSON.parse((block.props.colWidths as string | undefined) || '[]') } catch { return [] }
   })
   const [selection, setSelection] = useState<{ r1: number; c1: number; r2: number; c2: number } | null>(null)
 
@@ -152,10 +151,8 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
   } | null>(null)
   const onContentChangeRef = useRef(onContentChange)
   onContentChangeRef.current = onContentChange
-  const blockIdRef = useRef(block.block_id)
-  blockIdRef.current = block.block_id
-  const docIdRef = useRef(block.doc_id)
-  docIdRef.current = block.doc_id
+  const blockIdRef = useRef(block.id)
+  blockIdRef.current = block.id
 
   // ─── 外部 content 同步 ───
 
@@ -168,7 +165,7 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
   }, [block.content])
 
   useEffect(() => {
-    if (!block.content?.trim()) onContentChange(block.block_id, DEFAULT_TABLE)
+    if (!block.content?.trim()) onContentChange(block.id, DEFAULT_TABLE)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -204,11 +201,13 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
     setCells(nextCells)
     sync(nextCells, nextAligns)
     if (nextWidths !== undefined) {
-      updateBlock(docIdRef.current, blockIdRef.current, {
-        properties: { colWidths: JSON.stringify(nextWidths) },
-      }).catch(() => {})
+      onAction({
+        type: 'update-block',
+        blockId: blockIdRef.current,
+        props: { colWidths: JSON.stringify(nextWidths) },
+      })
     }
-  }, [sync])
+  }, [sync, onAction])
 
   const handleChange = useCallback((r: number, c: number, value: string, el: HTMLTextAreaElement) => {
     setSelection(null)
@@ -368,10 +367,8 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
   const autoFitColumns = useCallback(() => {
     colWidthsRef.current = []
     setColWidths([])
-    updateBlock(docIdRef.current, blockIdRef.current, {
-      properties: { colWidths: '[]' },
-    }).catch(() => {})
-  }, [])
+    onAction({ type: 'update-block', blockId: blockIdRef.current, props: { colWidths: '[]' } })
+  }, [onAction])
 
   // ─── 键盘导航 ───
 
@@ -841,11 +838,13 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
       document.removeEventListener('mouseup', onUp)
       document.body.style.cursor = ''
       document.body.style.userSelect = ''
-      // 持久化列宽到 properties
+      // 持久化列宽到 props
       if (finalWidths.length > 0) {
-        updateBlock(docIdRef.current, blockIdRef.current, {
-          properties: { colWidths: JSON.stringify(finalWidths) },
-        }).catch(() => {})
+        onAction({
+          type: 'update-block',
+          blockId: blockIdRef.current,
+          props: { colWidths: JSON.stringify(finalWidths) },
+        })
       }
     }
 
@@ -853,7 +852,7 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
     document.body.style.userSelect = 'none'
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
-  }, [readonly])
+  }, [readonly, onAction])
 
   // ─── 右键菜单 ───
 
@@ -1050,12 +1049,12 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
               {ctxMenu.r > 0 && <button className="wem-tableblock-ctx-item destructive" onClick={() => ctxAction(() => deleteRow(ctxMenu.r))}>删除当前行</button>}
               {colCount > 1 && <button className="wem-tableblock-ctx-item destructive" onClick={() => ctxAction(() => deleteCol(ctxMenu.c))}>删除当前列</button>}
               <div className="wem-tableblock-ctx-sep" />
-              <button className="wem-tableblock-ctx-item destructive" onClick={() => ctxAction(() => onAction({ type: 'delete', blockId: block.block_id }))}>删除表格</button>
+              <button className="wem-tableblock-ctx-item destructive" onClick={() => ctxAction(() => onAction({ type: 'delete', blockId: block.id }))}>删除表格</button>
         </div>
       )}
 
       {isEmpty && !readonly && (
-        <button className="wem-tableblock-delete" onClick={() => onAction({ type: 'delete', blockId: block.block_id })}>删除空表格</button>
+        <button className="wem-tableblock-delete" onClick={() => onAction({ type: 'delete', blockId: block.id })}>删除空表格</button>
       )}
     </div>
   )

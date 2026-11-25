@@ -1,17 +1,18 @@
 /**
  * VideoBlock — 视频块
  *
- * url 存储在 properties.url 中。
+ * ref 是资源的 ID，或者一个外链的网址。
  * 支持原生 <video> 和 YouTube/Bilibili 等外链嵌入。
  */
 
 import { useState } from 'react'
-import type { Block } from '@/types/knowledge'
-import { mediaUrl } from '../core/blockTree'
+import type { BlockNode } from '@/types/knowledge'
+import { mediaUrl } from '@/api/assets'
+import { useEditorSession } from '../core/session'
 import { VideoIcon } from 'lucide-react'
 
 interface VideoBlockProps {
-  block: Block
+  block: BlockNode
 }
 
 /** 判断是否为嵌入型视频链接（YouTube / Bilibili / Vimeo） */
@@ -32,7 +33,8 @@ function getEmbedUrl(url: string): string | null {
 }
 
 export function VideoBlock({ block }: VideoBlockProps) {
-  const url = mediaUrl(block)
+  const docId = useEditorSession((state) => state.docId)
+  const url = mediaUrl(docId, block.ref)
   const [error, setError] = useState(false)
   // url 变化时在渲染期重置错误态（官方模式，无级联渲染）
   const [loadedUrl, setLoadedUrl] = useState(url)

@@ -9,7 +9,7 @@ import katex from 'katex'
 
 interface MathBlockProps {
   block: {
-    block_id: string
+    id: string
     content?: string
   }
   readonly: boolean
@@ -46,9 +46,9 @@ export function MathBlock({ block, readonly, onContentChange }: MathBlockProps) 
   const handleFinishEdit = useCallback(() => {
     setEditing(false)
     if (source !== (block.content ?? '')) {
-      onContentChange(block.block_id, source)
+      onContentChange(block.id, source)
     }
-  }, [block.block_id, block.content, source, onContentChange])
+  }, [block.id, block.content, source, onContentChange])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {

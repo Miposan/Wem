@@ -1,14 +1,16 @@
 import { useState } from 'react'
-import type { Block } from '@/types/knowledge'
-import { mediaUrl } from '../core/blockTree'
+import type { BlockNode } from '@/types/knowledge'
+import { mediaUrl } from '@/api/assets'
+import { useEditorSession } from '../core/session'
 import { Music } from 'lucide-react'
 
 interface AudioBlockProps {
-  block: Block
+  block: BlockNode
 }
 
 export function AudioBlock({ block }: AudioBlockProps) {
-  const url = mediaUrl(block)
+  const docId = useEditorSession((state) => state.docId)
+  const url = mediaUrl(docId, block.ref)
   const [error, setError] = useState(false)
   // url 变化时在渲染期重置错误态（官方模式，无级联渲染）
   const [loadedUrl, setLoadedUrl] = useState(url)

@@ -1,72 +1,65 @@
 /**
- * Block 物理树的不可变操作 — 纯函数
+ * 块树的纯操作：查找、插入、删除、更新、移动。
  *
- * 所有函数接受 Block[] 并返回新的 Block[]，不修改原数组。
- * 利用 reference equality 检测子树是否变化，避免不必要的重渲染。
- *
- * Block.children 在编辑器内总是已组装（makeBlock / buildBlockTree 填充），
- * 但类型上为可选（后端扁平 Block 无此字段），故递归处用 kidsOf 兜底。
+ * 全部返回新的数组，没动过的子树保持原来的引用，React 靠这个跳过重渲染。
+ * 插入和移动的定位规则和后端 ops.rs 是同一份：挂到哪个父块下、排在哪个锚点的前后。
+ * 界面先按同一份规则算一遍，乐观更新出来的树才和落盘的一致。
  */
-import type { Block } from '@/types/knowledge'
+import type { BlockNode, Position } from '@/types/knowledge'
+import { canHold, indexTree } from './node'
 
-/** 安全读取子块（children 在编辑器树中总是存在；兜底防御扁平 Block 误传） */
-function kidsOf(block: Block): Block[] {
-  return block.children ?? []
-}
+// ─── 查找 ────────────────────────────────────────────────────────
 
-// ─── 查找 ───
-
-/** 获取扁平化的深度优先列表（累加器模式，O(n)） */
-export function flattenTree(tree: Block[]): Block[] {
-  const result: Block[] = []
-  function walk(blocks: Block[]) {
+/** 深度优先排平，先序：父块在它的子块前面。 */
+export function flattenTree(tree: BlockNode[]): BlockNode[] {
+  const result: BlockNode[] = []
+  const walk = (blocks: BlockNode[]) => {
     for (const block of blocks) {
       result.push(block)
-      walk(kidsOf(block))
+      walk(block.children)
     }
   }
   walk(tree)
   return result
 }
 
-/** 通过 ID 查找块（DFS，提前返回，不创建中间数组） */
-export function findBlockById(tree: Block[], blockId: string): Block | null {
+export function findBlockById(tree: BlockNode[], blockId: string): BlockNode | null {
   for (const block of tree) {
-    if (block.block_id === blockId) return block
-    const found = findBlockById(kidsOf(block), blockId)
+    if (block.id === blockId) return block
+    const found = findBlockById(block.children, blockId)
     if (found) return found
   }
   return null
 }
 
-/** 查找前一个块（深度优先前序，单趟遍历） */
-export function findPrevBlock(tree: Block[], blockId: string): Block | null {
-  let prev: Block | null = null
-  function walk(blocks: Block[]): boolean {
+/** 深度优先顺序里的前一个块。 */
+export function findPrevBlock(tree: BlockNode[], blockId: string): BlockNode | null {
+  let previous: BlockNode | null = null
+  const walk = (blocks: BlockNode[]): boolean => {
     for (const block of blocks) {
-      if (block.block_id === blockId) return true
-      prev = block
-      if (walk(kidsOf(block))) return true
+      if (block.id === blockId) return true
+      previous = block
+      if (walk(block.children)) return true
     }
     return false
   }
   walk(tree)
-  return prev
+  return previous
 }
 
-/** 查找后一个块（深度优先前序，单趟遍历） */
-export function findNextBlock(tree: Block[], blockId: string): Block | null {
+/** 深度优先顺序里的后一个块。 */
+export function findNextBlock(tree: BlockNode[], blockId: string): BlockNode | null {
   let found = false
-  let result: Block | null = null
-  function walk(blocks: Block[]): boolean {
+  let result: BlockNode | null = null
+  const walk = (blocks: BlockNode[]): boolean => {
     for (const block of blocks) {
       if (result) return true
       if (found) {
         result = block
         return true
       }
-      if (block.block_id === blockId) found = true
-      walk(kidsOf(block))
+      if (block.id === blockId) found = true
+      walk(block.children)
     }
     return false
   }
@@ -74,255 +67,178 @@ export function findNextBlock(tree: Block[], blockId: string): Block | null {
   return result
 }
 
-// ─── 插入 ───
-
-/** 在指定父块下插入为第一个子块 */
-export function insertAsFirstChild(tree: Block[], parentId: string, newBlock: Block): Block[] {
-  return tree.map((block) => {
-    if (block.block_id === parentId) {
-      return { ...block, children: [newBlock, ...kidsOf(block)] }
-    }
-    const updated = insertAsFirstChild(kidsOf(block), parentId, newBlock)
-    if (updated !== kidsOf(block)) {
-      return { ...block, children: updated }
-    }
-    return block
-  })
+/** 一个块的父块。文档根下的块返回 null。 */
+export function parentOf(tree: BlockNode[], blockId: string): BlockNode | null {
+  return indexTree(tree).parent(blockId)
 }
 
-/** 在指定块之后插入新块（顶层或嵌套） */
-export function insertAfter(tree: Block[], afterId: string | null, newBlock: Block): Block[] {
-  if (afterId === null) {
-    return [newBlock, ...tree]
+// ─── 遍历 ────────────────────────────────────────────────────────
+
+/**
+ * 对树里的每一个块调用一次 visit。visit 交回新块就换掉它，交回 null 就保持原样。
+ * 子块先于父块被访问，所以父块拿到的 children 已经是处理过的。
+ */
+function mapTree(
+  blocks: BlockNode[],
+  visit: (block: BlockNode) => BlockNode | null,
+): BlockNode[] {
+  let changed = false
+  const next = blocks.map((block) => {
+    const children = mapTree(block.children, visit)
+    const current = children === block.children ? block : { ...block, children }
+    const replaced = visit(current)
+    if (replaced && replaced !== current) {
+      changed = true
+      return replaced
+    }
+    if (current !== block) changed = true
+    return current
+  })
+  return changed ? next : blocks
+}
+
+// ─── 定位 ────────────────────────────────────────────────────────
+
+/**
+ * 把一个块放进树里。放不了交回 null：父块不存在、父块装不了这种子块、
+ * 或者锚点不是那个父块自己的孩子。
+ *
+ * 不给父块就是文档根。after 和 before 是同一层里的锚点，两个都给时 after 优先，
+ * 都不给就排到最后。
+ */
+export function placeNode(tree: BlockNode[], node: BlockNode, at: Position): BlockNode[] | null {
+  const index = indexTree(tree)
+  const parent = at.parent ? index.node(at.parent) : null
+  if (at.parent && !parent) return null
+  if (!canHold(parent, node.type)) return null
+
+  const anchor = at.after ?? at.before ?? null
+  if (anchor && (index.parent(anchor)?.id ?? null) !== (at.parent ?? null)) return null
+
+  const put = (siblings: BlockNode[]): BlockNode[] => {
+    if (!anchor) return [...siblings, node]
+    const position = siblings.findIndex((sibling) => sibling.id === anchor)
+    if (position < 0) return siblings
+    return at.after
+      ? [...siblings.slice(0, position + 1), node, ...siblings.slice(position + 1)]
+      : [...siblings.slice(0, position), node, ...siblings.slice(position)]
   }
 
-  for (let i = 0; i < tree.length; i++) {
-    if (tree[i].block_id === afterId) {
-      return [...tree.slice(0, i + 1), newBlock, ...tree.slice(i + 1)]
-    }
-  }
-
-  // 未在当前层级找到，递归搜索子节点
-  return tree.map((block) => {
-    const kids = kidsOf(block)
-    const updated = insertAfter(kids, afterId, newBlock)
-    if (updated !== kids) {
-      return { ...block, children: updated }
-    }
-    return block
-  })
+  if (!at.parent) return put(tree)
+  return mapTree(tree, (block) =>
+    block.id === at.parent ? { ...block, children: put(block.children) } : null,
+  )
 }
 
-// ─── 删除 ───
-
-/** 从树中移除指定块（及其子块） */
-export function removeBlock(tree: Block[], blockId: string): Block[] {
-  const filtered = tree.filter((b) => b.block_id !== blockId)
-  if (filtered.length !== tree.length) return filtered
-
-  return tree.map((block) => {
-    const kids = kidsOf(block)
-    const updated = removeBlock(kids, blockId)
-    if (updated !== kids) {
-      return { ...block, children: updated }
-    }
-    return block
-  })
+/** 插到一个块的后面，和它做兄弟。放不了交回原来的树。 */
+export function insertAfter(
+  tree: BlockNode[],
+  afterId: string,
+  node: BlockNode,
+): BlockNode[] {
+  const parent = parentOf(tree, afterId)
+  return placeNode(tree, node, { parent: parent?.id, after: afterId }) ?? tree
 }
 
-/** 从树中批量移除多个块（一次遍历） */
-export function removeBlocks(tree: Block[], ids: Set<string>): Block[] {
-  const filtered = tree.filter((b) => !ids.has(b.block_id))
-  if (filtered.length !== tree.length) {
-    return filtered.map((block) => {
-      const kids = kidsOf(block)
-      const updated = removeBlocks(kids, ids)
-      return updated !== kids ? { ...block, children: updated } : block
+/** 插到一个块的前面。 */
+export function insertBefore(tree: BlockNode[], beforeId: string, node: BlockNode): BlockNode[] {
+  const parent = parentOf(tree, beforeId)
+  return placeNode(tree, node, { parent: parent?.id, before: beforeId }) ?? tree
+}
+
+/** 成为某个块的最后一个子块。 */
+export function insertAsLastChild(tree: BlockNode[], parentId: string, node: BlockNode): BlockNode[] {
+  return placeNode(tree, node, { parent: parentId }) ?? tree
+}
+
+// ─── 删除 ────────────────────────────────────────────────────────
+
+/** 移除一个块，连同它的子块。 */
+export function removeBlock(tree: BlockNode[], blockId: string): BlockNode[] {
+  return removeBlocks(tree, new Set([blockId]))
+}
+
+/** 一次移除多个块，连同它们各自的子块。 */
+export function removeBlocks(tree: BlockNode[], ids: ReadonlySet<string>): BlockNode[] {
+  const filter = (blocks: BlockNode[]): BlockNode[] => {
+    let changed = false
+    const next = blocks.map((block) => {
+      if (ids.has(block.id)) {
+        changed = true
+        return null
+      }
+      const children = filter(block.children)
+      if (children !== block.children) {
+        changed = true
+        return { ...block, children }
+      }
+      return block
     })
+    if (!changed) return blocks
+    return next.filter((block): block is BlockNode => block !== null)
   }
-
-  return tree.map((block) => {
-    const kids = kidsOf(block)
-    const updated = removeBlocks(kids, ids)
-    if (updated !== kids) {
-      return { ...block, children: updated }
-    }
-    return block
-  })
+  return filter(tree)
 }
 
-// ─── 更新 ───
+// ─── 更新 ────────────────────────────────────────────────────────
 
-/** 更新指定块的字段（content / block_type / properties / modified 等） */
+export interface BlockPatch {
+  content?: string | undefined
+  ref?: string | undefined
+  type?: string
+  props?: Record<string, unknown>
+}
+
+/**
+ * 改一个块。给了的键就改，content 和 ref 给 undefined 是去掉这个键。
+ * 没找到这个块时交回原来的树。
+ */
 export function updateBlockInTree(
-  tree: Block[],
+  tree: BlockNode[],
   blockId: string,
-  updates: Partial<Pick<Block, 'content' | 'block_type' | 'properties' | 'modified'>>,
-): Block[] {
-  return tree.map((block) => {
-    if (block.block_id === blockId) {
-      return { ...block, ...updates }
+  patch: BlockPatch,
+): BlockNode[] {
+  return mapTree(tree, (block) => {
+    if (block.id !== blockId) return null
+    const next: BlockNode = { ...block }
+    if ('content' in patch) {
+      if (patch.content === undefined) delete next.content
+      else next.content = patch.content
     }
-    const kids = kidsOf(block)
-    const updatedChildren = updateBlockInTree(kids, blockId, updates)
-    if (updatedChildren !== kids) {
-      return { ...block, children: updatedChildren }
+    if ('ref' in patch) {
+      if (patch.ref === undefined) delete next.ref
+      else next.ref = patch.ref
     }
-    return block
+    if (patch.type !== undefined) next.type = patch.type
+    if (patch.props !== undefined) next.props = patch.props
+    return next
   })
 }
 
-/** 替换指定 ID 的块为另一个块（保持子树或替换） */
-export function replaceBlockInTree(tree: Block[], targetId: string, replacement: Block): Block[] {
-  for (let i = 0; i < tree.length; i++) {
-    if (tree[i].block_id === targetId) {
-      return [...tree.slice(0, i), replacement, ...tree.slice(i + 1)]
-    }
-  }
-  return tree.map((block) => {
-    const kids = kidsOf(block)
-    const updated = replaceBlockInTree(kids, targetId, replacement)
-    if (updated !== kids) {
-      return { ...block, children: updated }
-    }
-    return block
-  })
+/** 把一个块整个换成另一个块。 */
+export function replaceBlockInTree(
+  tree: BlockNode[],
+  targetId: string,
+  replacement: BlockNode,
+): BlockNode[] {
+  return mapTree(tree, (block) => (block.id === targetId ? replacement : null))
 }
 
-// ─── 移动（拖拽乐观更新） ───
-
-/** 在指定块之前插入新块（顶层或嵌套） */
-export function insertBefore(tree: Block[], beforeId: string, newBlock: Block): Block[] {
-  for (let i = 0; i < tree.length; i++) {
-    if (tree[i].block_id === beforeId) {
-      return [...tree.slice(0, i), newBlock, ...tree.slice(i)]
-    }
-  }
-  return tree.map((block) => {
-    const kids = kidsOf(block)
-    const updated = insertBefore(kids, beforeId, newBlock)
-    if (updated !== kids) {
-      return { ...block, children: updated }
-    }
-    return block
-  })
-}
-
-/** 将块替换为其子块列表（子块提升到父级） */
-export function replaceWithChildren(tree: Block[], blockId: string): Block[] {
-  for (let i = 0; i < tree.length; i++) {
-    if (tree[i].block_id === blockId) {
-      return [...tree.slice(0, i), ...kidsOf(tree[i]), ...tree.slice(i + 1)]
-    }
-  }
-  return tree.map((block) => {
-    const kids = kidsOf(block)
-    const updated = replaceWithChildren(kids, blockId)
-    if (updated !== kids) {
-      return { ...block, children: updated }
-    }
-    return block
-  })
-}
-
-/** 检查 targetId 是否是 ancestorId 的后代（递归） */
-function isDescendantOf(block: Block, targetId: string): boolean {
-  for (const child of kidsOf(block)) {
-    if (child.block_id === targetId) return true
-    if (isDescendantOf(child, targetId)) return true
-  }
-  return false
-}
+// ─── 移动 ────────────────────────────────────────────────────────
 
 /**
- * 移动单个块（move-block 乐观更新）
- *
- * 对于有子块的 heading：子块留在原位（detach），heading 不带子块移到目标位置。
- * 对于其他块：直接移动（非 heading 通常无子块）。
- * 特殊情况：heading 拖入自身子树 → 只 detach 子块，heading 不动。
+ * 把一个块连同子树挪到别的位置。规则同 placeNode。挪不了交回 null，调用方保持原样：
+ * 位置不成立，或者锚点是它自己、在它的子树里。
  */
-export function moveBlockInTree(
-  tree: Block[],
+export function moveSubtree(
+  tree: BlockNode[],
   blockId: string,
-  target: { blockId: string; position: 'before' | 'after' | 'child' },
-): Block[] {
-  const block = findBlockById(tree, blockId)
-  if (!block) return tree
-
-  const targetBlock = findBlockById(tree, target.blockId)
-  if (!targetBlock) return tree
-
-  if (blockId === target.blockId) return tree
-
-  const isHeading = block.block_type === 'heading'
-  const blockParent = block.parent_block_id
-  const targetParent = targetBlock.parent_block_id
-
-  // heading 拖入自身子树：推导的 target_parent 是自身或自身后代 → 只 detach，不移动
-  if (isHeading && kidsOf(block).length > 0) {
-    const intoOwnSubtree =
-      target.position === 'child'
-        ? isDescendantOf(block, target.blockId) || target.blockId === blockId
-        : isDescendantOf(block, target.blockId) ||
-          targetParent === blockId ||
-          (targetParent ? isDescendantOf(block, targetParent) : false)
-    if (intoOwnSubtree) {
-      // heading 不动，子块释放到 heading 的父级
-      const detached: Block = { ...block, children: [] }
-      return replaceBlockInTree(tree, blockId, detached)
-    }
-  }
-
-  // 判断 heading 是否需要 detach 子块
-  // 与后端一致：只有 parent 改变时才 detach（子块留在原父级）
-  // target.position === 'child' → parent 一定改变（成为目标块的子节点）
-  // before/after → 推导 parent = targetParent，与 block.parent_block_id 比较
-  const parentChanged =
-    target.position === 'child' ? true : blockParent !== targetParent
-
-  const detachChildren = isHeading && kidsOf(block).length > 0 && parentChanged
-  const movedBlock: Block = detachChildren ? { ...block, children: [] } : block
-
-  // 从旧位置移除（heading detach 时用 replaceWithChildren 保留子块）
-  const newTree = detachChildren
-    ? replaceWithChildren(tree, blockId)
-    : removeBlock(tree, blockId)
-
-  // 插入到目标位置
-  switch (target.position) {
-    case 'before':
-      return insertBefore(newTree, target.blockId, movedBlock)
-    case 'after':
-      return insertAfter(newTree, target.blockId, movedBlock)
-    case 'child':
-      return insertAsFirstChild(newTree, target.blockId, movedBlock)
-  }
-}
-
-/**
- * 移动子树（move-heading-tree 乐观更新）
- *
- * heading 及其全部子块作为整体移动到目标位置。
- */
-export function moveHeadingTreeInTree(
-  tree: Block[],
-  blockId: string,
-  target: { blockId: string; position: 'before' | 'after' },
-): Block[] {
-  const block = findBlockById(tree, blockId)
-  if (!block) return tree
-
-  const targetBlock = findBlockById(tree, target.blockId)
-  if (!targetBlock) return tree
-
-  if (blockId === target.blockId) return tree
-
-  // 移除整棵子树
-  const newTree = removeBlock(tree, blockId)
-
-  // 整棵子树插入到目标位置
-  if (target.position === 'before') {
-    return insertBefore(newTree, target.blockId, block)
-  }
-  return insertAfter(newTree, target.blockId, block)
+  at: Position,
+): BlockNode[] | null {
+  const moving = findBlockById(tree, blockId)
+  if (!moving) return null
+  // 摘掉它之后，它子树里的块都不在了，不能再拿它们当锚点
+  const anchor = at.after ?? at.before ?? null
+  if (anchor && (anchor === blockId || findBlockById(moving.children, anchor))) return null
+  return placeNode(removeBlock(tree, blockId), moving, at)
 }

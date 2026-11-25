@@ -1,79 +1,47 @@
 /**
- * useImageHandlers — 粘贴/拖入图片 → 创建图片块
+ * 粘贴或拖进图片：把文件交给编辑器存进文档的包里，再插一个图片块。
+ *
+ * 剪贴板里没有图片时什么都不做，文字照常走浏览器自己的粘贴。
  */
-
 import { useCallback } from 'react'
-import type { Block } from '@/types/knowledge'
-import { uploadAsset } from '@/api/asset'
-import { createBlock } from '@/api/knowledge'
-import { insertAfter } from '../core/BlockOperations'
 
 interface UseImageHandlersOptions {
   readonly: boolean
-  documentId: string
-  getTree: () => Block[]
-  setTreeSync: (updater: (prev: Block[]) => Block[]) => void
+  /** 把一个图片文件插到某个块的后面。afterBlockId 为 null 是插到文档末尾。 */
+  insertImage: (file: File, afterBlockId: string | null) => void
 }
 
-export function useImageHandlers({
-  readonly,
-  documentId,
-  getTree,
-  setTreeSync,
-}: UseImageHandlersOptions) {
-  const insertImageBlock = useCallback(
-    async (file: File, afterBlockId?: string) => {
-      if (readonly) return
-      try {
-        const path = await uploadAsset(file)
-        const content = `![](${path})`
-        const afterId = afterBlockId ?? getTree().at(-1)?.block_id
-        const created = await createBlock({
-          doc_id: documentId,
-          block_id: crypto.randomUUID(),
-          block_type: 'image',
-          content,
-          ...(afterId ? { after: afterId } : {}),
-        })
-        const newBlock: Block = { ...created, children: [] }
-        setTreeSync((prev) => insertAfter(prev, afterId ?? null, newBlock))
-      } catch (err) {
-        console.error('[editor] 图片上传插入失败:', err)
-      }
-    },
-    [readonly, documentId, getTree, setTreeSync],
-  )
-
+export function useImageHandlers({ readonly, insertImage }: UseImageHandlersOptions) {
   const handleEditorPaste = useCallback(
     (e: React.ClipboardEvent) => {
       if (readonly) return
-      const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
+      const files = Array.from(e.clipboardData.files).filter((file) =>
+        file.type.startsWith('image/'),
+      )
       if (files.length === 0) return
       e.preventDefault()
       const active = document.activeElement as HTMLElement | null
-      const blockEl = active?.closest('[data-block-id]')
-      const afterBlockId = blockEl?.getAttribute('data-block-id')
-      for (const file of files) {
-        insertImageBlock(file, afterBlockId ?? undefined)
-      }
+      const afterBlockId = active?.closest('[data-block-id]')?.getAttribute('data-block-id') ?? null
+      for (const file of files) insertImage(file, afterBlockId)
     },
-    [readonly, insertImageBlock],
+    [readonly, insertImage],
   )
 
   const handleEditorDrop = useCallback(
     (e: React.DragEvent) => {
       if (readonly) return
-      const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'))
+      const files = Array.from(e.dataTransfer.files).filter((file) =>
+        file.type.startsWith('image/'),
+      )
       if (files.length === 0) return
       e.preventDefault()
       e.stopPropagation()
-      const blockEl = (e.target as HTMLElement).closest('[data-block-id]')
-      const afterBlockId = blockEl?.getAttribute('data-block-id')
-      for (const file of files) {
-        insertImageBlock(file, afterBlockId ?? undefined)
-      }
+      const afterBlockId =
+        (e.target as HTMLElement).closest('[data-block-id]')?.getAttribute('data-block-id') ??
+        null
+      for (const file of files) insertImage(file, afterBlockId)
     },
-    [readonly, insertImageBlock],
+    [readonly, insertImage],
   )
 
   return { handleEditorPaste, handleEditorDrop }

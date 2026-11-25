@@ -195,11 +195,15 @@ declare global {
   }
 }
 
-function buildWsUrl(): string {
+/** daemon 的 HTTP 根。和 WebSocket 用同一个端口；纯浏览器调试时走页面同源，由开发代理转过去。 */
+export function daemonHttpBase(): string {
   const port = window.wemDaemonPort
-  if (port) return `ws://127.0.0.1:${port}/ws`
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  return `${proto}://${location.host}/ws`
+  if (port) return `http://127.0.0.1:${port}`
+  return `${location.protocol}//${location.host}`
+}
+
+function buildWsUrl(): string {
+  return `${daemonHttpBase().replace(/^http/, 'ws')}/ws`
 }
 
 export const wsClient = new WsClient(buildWsUrl())

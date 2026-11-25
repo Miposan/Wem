@@ -10,8 +10,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
-import type { Block, BlockType } from '@/types/knowledge'
-import { headingLevel } from '../core/blockTree'
+import type { BlockNode, BlockType } from '@/types/knowledge'
+import { headingLevel } from '../core/node'
 
 // ─── Types ───
 
@@ -19,7 +19,7 @@ export interface BlockContextMenuState {
   visible: boolean
   x: number
   y: number
-  block: Block | null
+  block: BlockNode | null
 }
 
 interface BlockContextMenuProps {
@@ -37,11 +37,11 @@ export type BlockContextAction =
       type: 'convert'
       blockId: string
       blockType: BlockType
-      properties?: Record<string, unknown>
+      props?: Record<string, unknown>
     }
   | { type: 'copy-id'; blockId: string }
 
-// ─── Block type labels ───
+// ─── BlockNode type labels ───
 
 const BLOCK_TYPE_LABELS: Record<string, string> = {
   paragraph: '段落',
@@ -59,32 +59,32 @@ const BLOCK_TYPE_LABELS: Record<string, string> = {
   callout: '提示框',
 }
 
-function getBlockTypeLabel(block: Block): string {
-  if (block.block_type === 'heading') return `H${headingLevel(block)}`
-  return BLOCK_TYPE_LABELS[block.block_type] ?? block.block_type
+function getBlockTypeLabel(block: BlockNode): string {
+  if (block.type === 'heading') return `H${headingLevel(block)}`
+  return BLOCK_TYPE_LABELS[block.type] ?? block.type
 }
 
 interface ConvertibleType {
   label: string
   type: BlockType
-  properties?: Record<string, unknown>
+  props?: Record<string, unknown>
 }
 
 /** 获取可转换的目标类型列表 */
-function getConvertibleTypes(block: Block): ConvertibleType[] {
+function getConvertibleTypes(block: BlockNode): ConvertibleType[] {
   const types: ConvertibleType[] = []
-  const isCode = block.block_type === 'code_block'
+  const isCode = block.type === 'code_block'
 
   if (!isCode) {
     types.push({ label: '段落', type: 'paragraph' })
     for (let i = 1; i <= 6; i++) {
-      types.push({ label: `标题 ${i}`, type: 'heading', properties: { level: i } })
+      types.push({ label: `标题 ${i}`, type: 'heading', props: { level: i } })
     }
-    types.push({ label: '无序列表', type: 'list', properties: { ordered: false } })
-    types.push({ label: '有序列表', type: 'list', properties: { ordered: true } })
+    types.push({ label: '无序列表', type: 'list', props: { ordered: false } })
+    types.push({ label: '有序列表', type: 'list', props: { ordered: true } })
     types.push({ label: '引用块', type: 'blockquote' })
     types.push({ label: '提示框', type: 'callout' })
-    types.push({ label: '代码块', type: 'code_block', properties: { language: 'plaintext' } })
+    types.push({ label: '代码块', type: 'code_block', props: { language: 'plaintext' } })
     types.push({ label: '公式块', type: 'math_block' })
     types.push({ label: '表格', type: 'table' })
   } else {
@@ -93,9 +93,9 @@ function getConvertibleTypes(block: Block): ConvertibleType[] {
 
   // 过滤掉当前类型（heading 需额外比较 level）
   return types.filter((t) => {
-    if (t.type !== block.block_type) return true
-    if (t.type === 'heading' && block.block_type === 'heading') {
-      return (t.properties?.level as number) !== headingLevel(block)
+    if (t.type !== block.type) return true
+    if (t.type === 'heading' && block.type === 'heading') {
+      return (t.props?.level as number) !== headingLevel(block)
     }
     return false
   })
@@ -158,7 +158,7 @@ function BlockContextMenuInner({
 }) {
   const [showConvert, setShowConvert] = useState(false)
   const block = state.block!
-  const blockId = block.block_id
+  const blockId = block.id
   const convertibleTypes = getConvertibleTypes(block)
 
   // 计算菜单位置（防止溢出屏幕）
@@ -177,10 +177,7 @@ function BlockContextMenuInner({
       <div className="px-3 py-2 border-b border-border">
         <div className="text-xs text-muted-foreground">
           <span className="font-medium text-foreground">{getBlockTypeLabel(block)}</span>
-          <span className="ml-2 text-muted-foreground/60">{block.block_id.slice(0, 8)}…</span>
-        </div>
-        <div className="text-[10px] text-muted-foreground/50 mt-0.5">
-          {block.created ? new Date(block.created).toLocaleString() : ''}
+          <span className="ml-2 text-muted-foreground/60">{block.id.slice(0, 8)}…</span>
         </div>
       </div>
 
@@ -210,7 +207,7 @@ function BlockContextMenuInner({
                     type: 'convert',
                     blockId,
                     blockType: ct.type,
-                    ...(ct.properties ? { properties: ct.properties } : {}),
+                    ...(ct.props ? { props: ct.props } : {}),
                   })
                   onClose()
                 }}

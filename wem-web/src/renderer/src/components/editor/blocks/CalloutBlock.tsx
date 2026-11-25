@@ -3,7 +3,7 @@ import { useTextBlock, textBlockEditableProps } from '../hooks/useTextBlock'
 
 export function CalloutBlock(props: TextBlockProps) {
   const tb = useTextBlock(props)
-  const icon = (props.block.properties?.icon as string) || '💡'
+  const icon = (props.block.props?.icon as string) || '💡'
 
   return (
     <div className="wem-callout">

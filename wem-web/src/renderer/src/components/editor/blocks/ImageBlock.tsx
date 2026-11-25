@@ -1,168 +1,152 @@
 /**
  * ImageBlock — 图片块
  *
- * 数据模型：
- *   block.content  = ![caption](assets/xxx.png)
- *   String(block.properties?.width ?? '') = "50"  （百分比，可选）
+ * 图片存在文档包里，block.ref 是资源的 ID，地址由文档和资源 ID 拼出来。
+ * 说明文字和宽度是块的属性：caption 是一段文字，width 是占一行宽度的百分比。
+ * 旧格式的图片把地址写在正文里，这里显示不出来，要重新选一次文件。
+ *
+ * 换图要先把文件存进包里，那一步带着版本号排在编辑器的队列里，所以这里只报一个动作。
  */
-
-import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
-import type { Block } from '@/types/knowledge'
-
-import { uploadAsset, getAssetUrl } from '@/api/asset'
-import { updateBlock } from '@/api/knowledge'
+import { useState, useCallback, useRef, useEffect } from 'react'
+import { assetUrl } from '@/api/assets'
+import type { BlockNode } from '@/types/knowledge'
+import type { BlockAction } from '../core/types'
+import { useEditorSession } from '../core/session'
 import { ImageIcon, UploadIcon } from 'lucide-react'
 
-// ─── Markdown 解析 ───
-
-interface ParsedImage {
-  caption: string
-  url: string
-}
-
-function parseImageMarkdown(content: string): ParsedImage {
-  const match = content.match(/^!\[([^\]]*)\]\(([^)]+)\)$/)
-  if (match) return { caption: match[1], url: match[2] }
-  if (content.startsWith('http')) return { caption: '', url: content }
-  return { caption: '', url: '' }
-}
-
-function buildImageMarkdown(caption: string, url: string): string {
-  return `![${caption}](${url})`
-}
-
-// ─── Props ───
-
 interface ImageBlockProps {
-  block: Block
+  block: BlockNode
   readonly: boolean
-  onContentChange: (blockId: string, content: string) => void
+  onAction: (action: BlockAction) => void
 }
 
-// ─── 组件 ───
+// 宽度是占一行的百分比，出了这个范围的都当没设
+const MIN_WIDTH = 10
+const MAX_WIDTH = 100
 
-export function ImageBlock({ block, readonly, onContentChange }: ImageBlockProps) {
-  const { caption, url } = useMemo(() => parseImageMarkdown(block.content ?? ''), [block.content])
-  const widthPct = block.properties?.width ? Number(String(block.properties?.width ?? '')) : undefined
+function widthPercent(block: BlockNode): number | undefined {
+  const value = Number(block.props.width)
+  return Number.isFinite(value) && value >= MIN_WIDTH && value <= MAX_WIDTH
+    ? Math.round(value)
+    : undefined
+}
+
+export function ImageBlock({ block, readonly, onAction }: ImageBlockProps) {
+  const docId = useEditorSession((state) => state.docId)
+  const caption = typeof block.props.caption === 'string' ? block.props.caption : ''
+  const assetId = block.ref ?? ''
+  const url = docId && assetId ? assetUrl(docId, assetId) : ''
+  const widthPct = widthPercent(block)
+  // 旧格式的图片把地址写在正文里
+  const legacy = !assetId && (block.content ?? '').startsWith('!')
+
   const [loaded, setLoaded] = useState(false)
-  const [error, setError] = useState(false)
-  const [uploading, setUploading] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [shownUrl, setShownUrl] = useState(url)
+  // 换了图片，加载状态从头算
+  if (shownUrl !== url) {
+    setShownUrl(url)
+    setLoaded(false)
+    setFailed(false)
+  }
   const imgRef = useRef<HTMLImageElement>(null)
   const captionRef = useRef<HTMLParagraphElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const imageUrl = url ? getAssetUrl(url) : ''
+  // 浏览器已经缓存了这张图时 load 事件不会再触发，挂上去的那一刻就得看出来
+  const attachImage = useCallback((img: HTMLImageElement | null) => {
+    imgRef.current = img
+    if (img?.complete && img.naturalWidth > 0) setLoaded(true)
+  }, [])
 
-  // URL 变化时重置状态
-  useEffect(() => {
-    setLoaded(false)
-    setError(false)
-  }, [imageUrl])
-
-  // 检测浏览器缓存的图片（组件重建时 img.complete 已为 true）
-  useEffect(() => {
-    const img = imgRef.current
-    if (img && img.complete && img.naturalWidth > 0) {
-      setLoaded(true)
-    }
-  }, [imageUrl])
-
-  // 同步 caption DOM
+  // 说明文字的 DOM 由用户直接改，外面换了文字才需要同步进去
   useEffect(() => {
     if (captionRef.current && captionRef.current.textContent !== caption) {
       captionRef.current.textContent = caption
     }
-  }, [block.block_id, caption])
-
-  // ─── Caption ───
+  }, [block.id, caption])
 
   const handleCaptionBlur = useCallback(() => {
-    const el = captionRef.current
-    if (!el) return
-    const newCaption = el.textContent ?? ''
-    if (newCaption !== caption) {
-      onContentChange(block.block_id, buildImageMarkdown(newCaption, url))
-    }
-  }, [block.block_id, caption, url, onContentChange])
+    const next = captionRef.current?.textContent ?? ''
+    if (next !== caption) onAction({ type: 'update-block', blockId: block.id, props: { caption: next } })
+  }, [block.id, caption, onAction])
 
-  // ─── 文件上传 ───
+  const store = useCallback(
+    (file: File | undefined) => {
+      if (readonly || !file || !file.type.startsWith('image/')) return
+      onAction({ type: 'set-image', blockId: block.id, file })
+    },
+    [block.id, onAction, readonly],
+  )
 
-  const handleUpload = useCallback(async (file: File) => {
-    if (readonly || uploading) return
-    setUploading(true)
-    try {
-      const path = await uploadAsset(file)
-      onContentChange(block.block_id, buildImageMarkdown(caption, path))
-    } catch (err) {
-      console.error('图片上传失败:', err)
-    } finally {
-      setUploading(false)
-    }
-  }, [block.block_id, caption, readonly, uploading, onContentChange])
+  const handleFileSelect = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      store(e.target.files?.[0])
+      e.target.value = ''
+    },
+    [store],
+  )
 
-  const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (file) handleUpload(file)
-    e.target.value = ''
-  }, [handleUpload])
-
-  // ─── 拖放 ───
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    const file = e.dataTransfer.files[0]
-    if (file?.type.startsWith('image/')) handleUpload(file)
-  }, [handleUpload])
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      store(e.dataTransfer.files[0])
+    },
+    [store],
+  )
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault()
   }, [])
 
-  // ─── 宽度调整 ───
+  // ─── 宽度调整 ────────────────────────────────────────────────
 
-  const handleResizeStart = useCallback((e: React.MouseEvent, side: 'left' | 'right') => {
-    e.preventDefault()
-    const startX = e.clientX
-    const wrapper = wrapperRef.current
-    if (!wrapper) return
-    const startWidth = wrapper.getBoundingClientRect().width
-    const editorWidth = wrapper.parentElement?.getBoundingClientRect().width ?? startWidth
+  const handleResizeStart = useCallback(
+    (e: React.MouseEvent, side: 'left' | 'right') => {
+      e.preventDefault()
+      const wrapper = wrapperRef.current
+      if (!wrapper) return
+      const startX = e.clientX
+      const startWidth = wrapper.getBoundingClientRect().width
+      const editorWidth = wrapper.parentElement?.getBoundingClientRect().width ?? startWidth
+      const direction = side === 'left' ? -2 : 2
 
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
 
-    const handleMove = (ev: MouseEvent) => {
-      const dx = ev.clientX - startX
-      const multiplier = side === 'left' ? -2 : 2
-      const newPct = Math.max(10, Math.min(100, (startWidth + dx * multiplier) / editorWidth * 100))
-      wrapper.style.width = `${newPct}%`
-    }
+      const handleMove = (ev: MouseEvent) => {
+        const next = Math.max(
+          MIN_WIDTH,
+          Math.min(MAX_WIDTH, ((startWidth + (ev.clientX - startX) * direction) / editorWidth) * 100),
+        )
+        wrapper.style.width = `${next}%`
+      }
 
-    const handleUp = () => {
-      document.removeEventListener('mousemove', handleMove)
-      document.removeEventListener('mouseup', handleUp)
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-      const finalWidth = wrapper.getBoundingClientRect().width
-      const finalPct = Math.round(Math.max(10, Math.min(100, finalWidth / editorWidth * 100)))
-      updateBlock(block.doc_id, block.block_id, { properties: { width: String(finalPct) } }).catch(console.error)
-    }
+      const handleUp = () => {
+        document.removeEventListener('mousemove', handleMove)
+        document.removeEventListener('mouseup', handleUp)
+        document.body.style.cursor = ''
+        document.body.style.userSelect = ''
+        const finalWidth = wrapper.getBoundingClientRect().width
+        const percent = Math.round(
+          Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (finalWidth / editorWidth) * 100)),
+        )
+        onAction({ type: 'update-block', blockId: block.id, props: { width: percent } })
+      }
 
-    document.addEventListener('mousemove', handleMove)
-    document.addEventListener('mouseup', handleUp)
-  }, [block.doc_id, block.block_id])
+      document.addEventListener('mousemove', handleMove)
+      document.addEventListener('mouseup', handleUp)
+    },
+    [block.id, onAction],
+  )
 
-  // ─── 空状态 ───
+  // ─── 还没有图片 ──────────────────────────────────────────────
 
   if (!url) {
     return (
-      <div
-        className="wem-imageblock wem-imageblock-empty"
-        onDrop={handleDrop}
-        onDragOver={handleDragOver}
-      >
+      <div className="wem-imageblock wem-imageblock-empty" onDrop={handleDrop} onDragOver={handleDragOver}>
         <input
           ref={fileInputRef}
           type="file"
@@ -170,70 +154,58 @@ export function ImageBlock({ block, readonly, onContentChange }: ImageBlockProps
           className="hidden"
           onChange={handleFileSelect}
         />
-        {uploading ? (
-          <>
-            <div className="wem-imageblock-spinner" />
-            <span className="text-sm text-muted-foreground">上传中…</span>
-          </>
-        ) : (
-          <>
-            <ImageIcon className="h-8 w-8 text-muted-foreground/40" />
-            <span className="text-sm text-muted-foreground">拖拽图片或点击上传</span>
-            <button
-              className="mt-2 px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground border border-border rounded hover:bg-accent transition-colors cursor-pointer"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <UploadIcon className="h-3.5 w-3.5 inline mr-1" />
-              选择文件
-            </button>
-          </>
+        <ImageIcon className="h-8 w-8 text-muted-foreground/40" />
+        <span className="text-sm text-muted-foreground">
+          {legacy ? '这张图片是旧格式存的，重新选一次文件才会存进文档包' : '拖拽图片到这里，或者选一个文件'}
+        </span>
+        {!readonly && (
+          <button
+            className="mt-2 px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground border border-border rounded hover:bg-accent transition-colors cursor-pointer"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <UploadIcon className="h-3.5 w-3.5 inline mr-1" />
+            选择文件
+          </button>
         )}
       </div>
     )
   }
 
-  // ─── 图片渲染 ───
+  // ─── 有图片 ──────────────────────────────────────────────────
 
   return (
-    <figure
-      className="wem-imageblock"
-      onDrop={handleDrop}
-      onDragOver={handleDragOver}
-    >
+    <figure className="wem-imageblock" onDrop={handleDrop} onDragOver={handleDragOver}>
       <div
         ref={wrapperRef}
         className="wem-imageblock-wrapper"
         style={widthPct ? { width: `${widthPct}%` } : undefined}
       >
-        {/* 图片始终在 DOM 中，这样浏览器缓存能直接触发 onLoad */}
-        {!error && (
+        {/* 图片一直留在 DOM 里，缓存命中时靠挂载那一刻读 complete */}
+        {!failed && (
           <img
-            ref={imgRef}
-            src={imageUrl}
+            ref={attachImage}
+            src={url}
             alt={caption || '图片'}
             className="wem-imageblock-img"
             onLoad={() => setLoaded(true)}
-            onError={() => setError(true)}
+            onError={() => setFailed(true)}
           />
         )}
 
-        {/* 加载中：绝对定位叠加层 */}
-        {!loaded && !error && (
+        {!loaded && !failed && (
           <div className="wem-imageblock-loading">
             <div className="wem-imageblock-spinner" />
           </div>
         )}
 
-        {/* 加载失败 */}
-        {error && (
+        {failed && (
           <div className="wem-imageblock-error">
             <ImageIcon className="h-8 w-8 text-muted-foreground/40" />
             <span className="text-sm text-muted-foreground">图片加载失败</span>
           </div>
         )}
 
-        {/* 宽度把手 */}
-        {!readonly && loaded && !error && (
+        {!readonly && loaded && !failed && (
           <>
             <div
               className="wem-imageblock-resize-handle left"
@@ -247,7 +219,6 @@ export function ImageBlock({ block, readonly, onContentChange }: ImageBlockProps
         )}
       </div>
 
-      {/* Caption */}
       {!readonly ? (
         <p
           ref={captionRef}
@@ -255,7 +226,12 @@ export function ImageBlock({ block, readonly, onContentChange }: ImageBlockProps
           contentEditable
           suppressContentEditableWarning
           onBlur={handleCaptionBlur}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLElement).blur() } }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              ;(e.target as HTMLElement).blur()
+            }
+          }}
           data-placeholder="添加图片说明…"
         />
       ) : caption ? (
