@@ -109,6 +109,13 @@ impl Tool for Timer {
     }
 }
 
+pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+    reg.register_in(
+        crate::agent::source_id::SourceId::builtin("system"),
+        std::sync::Arc::new(Timer),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -44,3 +44,10 @@ impl Tool for CurrentTime {
         ToolResult::ok(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
     }
 }
+
+pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+    reg.register_in(
+        crate::agent::source_id::SourceId::builtin("system"),
+        std::sync::Arc::new(CurrentTime),
+    );
+}

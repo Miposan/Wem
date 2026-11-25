@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::agent::context::estimate_tool;
+use crate::agent::estimate::estimate_tool;
 use crate::agent::provider::ToolDef;
 
 use super::{ToolEntry, ToolRegistry};

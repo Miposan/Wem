@@ -12,9 +12,8 @@ use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ProviderM
 
 use super::ContextManager;
 use super::unit::select_compact_split;
+use crate::agent::ledger::{HistoryWrite, PersistFn};
 use crate::agent::provider::Provider;
-use crate::agent::runtime::loop_runner::PersistFn;
-use crate::agent::sessions::history::HistoryWrite;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。

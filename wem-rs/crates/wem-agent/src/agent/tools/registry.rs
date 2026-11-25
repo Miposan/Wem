@@ -12,10 +12,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use super::{
-    FsTool, ShellTool, SourceId, SourceStatus, SourceView, Tool, ToolOperationView, ToolSpec,
-};
+use super::{FsTool, ShellTool, SourceStatus, SourceView, Tool, ToolOperationView, ToolSpec};
 use crate::agent::permission::ToolVerdict;
+use crate::agent::source_id::SourceId;
 
 /// web_search 未配置时的统一提示（占位 operation 与来源 detail 共用一处）
 const WEB_SEARCH_MISSING: &str = "web_search requires Tavily configuration";
@@ -375,21 +374,18 @@ impl ToolRegistry {
         reg.register_filesystem_tools();
         reg.register_search_tools();
         reg.register_shell_tools();
-        reg.register_in(
-            SourceId::builtin("system"),
-            Arc::new(super::current_time::CurrentTime),
-        );
+        super::current_time::register(&reg);
         // timer：agent 自设的定时唤醒——替代「反复读 task_output」的轮询
-        reg.register_in(SourceId::builtin("system"), Arc::new(super::timer::Timer));
-        reg.register_in(
-            SourceId::builtin("interaction"),
-            Arc::new(super::ask_ops::AskUser),
-        );
-        super::task_ops::register_all(&reg);
-        super::source_ops::register_all(&reg);
-        super::history_ops::register_all(&reg);
+        super::timer::register(&reg);
+        super::ask_user::register(&reg);
+        super::task_list::register(&reg);
+        super::task_output::register(&reg);
+        super::task_terminate::register(&reg);
+        super::source_list::register(&reg);
+        super::source_get::register(&reg);
+        super::history_search::register(&reg);
         // web_fetch 恒注册；web_search 的注册在 set_web_search_config（daemon 注入配置时）
-        super::web_ops::register_web_fetch(&reg);
+        super::web_fetch::register(&reg);
         reg
     }
 
@@ -398,32 +394,26 @@ impl ToolRegistry {
     }
 
     pub fn set_web_search_config(&self, cfg: wem_protocol::config::WebSearchConfig) {
-        if let Some(tool) = super::web_ops::WebSearch::from_search_config(&cfg) {
+        if let Some(tool) = super::web_search::WebSearch::from_search_config(&cfg) {
             self.register_in(SourceId::builtin("web"), Arc::new(tool));
         }
     }
 
     fn register_filesystem_tools(&self) {
-        self.register_fs(super::file_ops::FileRead);
-        self.register_fs(super::file_ops::FileWrite);
-        self.register_fs(super::apply_patch::ApplyPatch);
+        super::read_file::register(self);
+        super::write_file::register(self);
+        super::apply_patch::register(self);
     }
 
     fn register_search_tools(&self) {
         // glob/grep 不走 register_fs：搜索根目录不是「要碰的目标文件」，
         // 危险路径检查管写目标；敏感目录的搜索靠 gitignore 感知遍历拦
-        self.register_in(
-            SourceId::builtin("search"),
-            Arc::new(super::search_ops::Glob),
-        );
-        self.register_in(
-            SourceId::builtin("search"),
-            Arc::new(super::search_ops::Grep),
-        );
+        super::glob::register(self);
+        super::grep::register(self);
     }
 
     fn register_shell_tools(&self) {
-        self.register_shell(super::shell_ops::ShellExec);
+        super::shell_exec::register(self);
     }
 
     // ─── 三个注册入口：能力面的存在性由签名保证 ─────────────────

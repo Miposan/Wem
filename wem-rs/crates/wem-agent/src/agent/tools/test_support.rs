@@ -11,7 +11,7 @@ use crate::agent::runtime::ExecutionResources;
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
 pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
-    let progress = crate::agent::runtime::AgentEventStream::new("test", "main");
+    let progress = crate::agent::event_stream::AgentEventStream::new("test", "main");
     let (roster_tx, _) = tokio::sync::broadcast::channel(1);
     let execution = Arc::new(ExecutionResources::for_session(
         None,
@@ -52,7 +52,7 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
             background: execution.background.clone(),
             tasks: execution.tasks.clone(),
             file_tracker: execution.file_tracker.clone(),
-            // 默认按「放弃」返回；需要断言回答的测试自行替换（见 ask_ops 测试）
+            // 默认按「放弃」返回；需要断言回答的测试自行替换（见 ask_user 测试）
             ask: Arc::new(NoAnswer),
             // 默认不落快照（测试不触碰真实数据目录）
             snapshot: Arc::new(|_| {}),

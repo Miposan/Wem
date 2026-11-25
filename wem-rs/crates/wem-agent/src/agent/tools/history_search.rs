@@ -233,9 +233,9 @@ fn head_clip(text: &str, max_chars: usize) -> String {
     format!("{head}…")
 }
 
-pub fn register_all(registry: &super::ToolRegistry) {
-    registry.register_in(
-        super::SourceId::builtin("history"),
+pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+    reg.register_in(
+        crate::agent::source_id::SourceId::builtin("history"),
         std::sync::Arc::new(HistorySearch),
     );
 }

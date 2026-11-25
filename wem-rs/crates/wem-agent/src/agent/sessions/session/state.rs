@@ -15,9 +15,8 @@ use tokio::sync::{Mutex, RwLock, broadcast};
 
 use wem_protocol::agent::config::main_agent_key;
 
-use crate::agent::runtime::{
-    AgentEventStream, AgentRuntime, ExecutionResources, RunHandle, WorkLease,
-};
+use crate::agent::event_stream::AgentEventStream;
+use crate::agent::runtime::{AgentRuntime, ExecutionResources, RunHandle, WorkLease};
 use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::sessions::agent_message_log::AgentMessageLog;
 use crate::agent::sessions::session_deps::SessionDeps;

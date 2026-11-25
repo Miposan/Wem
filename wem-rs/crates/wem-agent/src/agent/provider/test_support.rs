@@ -1,4 +1,4 @@
-//! 测试支持 — provider 测试共享的辅助函数（规矩：测试独立 _tests.rs，共享 helper 集中在此）
+//! provider 的单元测试共用的辅助函数。只在测试时编译，正式构建里没有这个模块。
 
 /// 写 1×1 png 到临时目录，返回路径（投影物化测试用真实文件）
 pub fn write_test_png(name: &str) -> String {

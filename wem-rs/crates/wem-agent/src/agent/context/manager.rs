@@ -11,8 +11,8 @@ use wem_protocol::agent::context::UserContext;
 use wem_protocol::agent::context::{CompactStatus, ContextPolicy};
 use wem_protocol::agent::message::Message;
 
+use crate::agent::ledger::PersistFn;
 use crate::agent::provider::{Provider, TokenUsage};
-use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
 use super::compact::{self, CompactOutcome};

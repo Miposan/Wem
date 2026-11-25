@@ -121,7 +121,7 @@ pub struct ToolContext {
     pub env: ToolEnv,
     pub resources: ToolResources,
     /// 出口：事件通道（emit 底座）
-    pub progress: crate::agent::runtime::AgentEventStream,
+    pub progress: crate::agent::event_stream::AgentEventStream,
 }
 
 impl ToolContext {

@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use wem_protocol::agent::message::{ContentBlock, Message};
 
-use crate::agent::tools::SourceId;
+use crate::agent::source_id::SourceId;
 
 /// 受管对象所属的域。shell 的后台命令是执行域内置形态，来源对象自带
 /// SourceId。子 Agent 本体不属于这里（会话域管理），没有第三种域。
@@ -742,7 +742,10 @@ mod tests {
     #[test]
     fn open_kind_is_tracked_on_record() {
         let reg = Arc::new(TaskRegistry::new_for_test());
-        let kind = TaskKind::new(crate::agent::tools::SourceId::builtin("indexer"), "build");
+        let kind = TaskKind::new(
+            crate::agent::source_id::SourceId::builtin("indexer"),
+            "build",
+        );
         let guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: kind.clone(),

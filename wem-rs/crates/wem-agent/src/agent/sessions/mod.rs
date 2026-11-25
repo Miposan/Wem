@@ -10,7 +10,6 @@
 //! - control — SessionControl：AgentControl 的实现（工具回调按 id 路由到会话）
 //! - watchers — 两个独立的监听循环（后台任务回流 / 子 agent 空闲休眠）
 //! - session_deps — SessionDeps：装配时注入的会话依赖；与 Session 私有执行资源分开
-//! - input_commands — 待处理输入的写入指令 + 参与者常量
 //! - types — 对外接口的数据形状（错误类型 + 响应摘要）
 //!
 //! 边界：SessionManager 管所有会话与装配，Session 管单个会话的一切。
@@ -23,7 +22,6 @@ pub mod catalog;
 pub mod commands;
 pub mod control;
 pub mod history;
-pub mod input_commands;
 pub mod manager;
 pub mod session;
 pub mod session_deps;
@@ -31,11 +29,8 @@ pub mod snapshots;
 pub mod types;
 pub mod watchers;
 
-#[cfg(test)]
-mod e2e_tests;
-
-pub use history::HistoryWrite;
-pub use input_commands::MAIN_ACTOR;
+/// 主 agent 的成员键：成员表、消息历史与落盘侧都用它对齐
+pub const MAIN_ACTOR: &str = "main";
 pub use manager::{SessionManager, SessionManagerConfig};
 pub use snapshots::{SnapshotManifest, SnapshotStore};
 pub use types::{ReloadSummary, ResolveQuestionError, SnapshotError, StartChatError};

@@ -12,9 +12,10 @@ use wem_protocol::agent::event::AgentEvent;
 use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
 use wem_protocol::agent::run::QueuedInput;
 
-use crate::agent::runtime::loop_runner::InputPersistFn;
+use crate::agent::ledger::InputCommand;
+use crate::agent::ledger::InputPersistFn;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
-use crate::agent::sessions::input_commands::{InputCommand, MAIN_ACTOR};
+use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::sessions::types::StartChatError;
 use crate::agent::tasks::Notice;
 

@@ -3,8 +3,7 @@
 use wem_protocol::agent::message::{ContentBlock, Message};
 use wem_protocol::agent::snapshot::AgentHistoryPage;
 
-use super::history::HistoryWrite;
-use super::input_commands::InputCommand;
+use crate::agent::ledger::{HistoryWrite, InputCommand};
 use crate::repo::Db;
 
 #[derive(Clone)]
@@ -59,7 +58,7 @@ impl AgentMessageLog {
         .map_err(|e| e.to_string())
     }
 
-    pub fn write(&self, write: &HistoryWrite) -> Result<(), String> {
+    pub(crate) fn write(&self, write: &HistoryWrite) -> Result<(), String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(());
         };
@@ -74,7 +73,7 @@ impl AgentMessageLog {
         .map_err(|error| error.to_string())
     }
 
-    pub fn write_input(&self, command: &InputCommand) -> Result<(), String> {
+    pub(crate) fn write_input(&self, command: &InputCommand) -> Result<(), String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(());
         };

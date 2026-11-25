@@ -13,11 +13,12 @@ use std::sync::{Arc, RwLock};
 
 use wem_protocol::agent::context::{ContextLimits, ContextPolicy};
 
+use crate::agent::event_stream::AgentEventStream;
 use crate::agent::hooks::HookEngine;
+use crate::agent::ledger::{InputPersistFn, PersistFn};
 use crate::agent::provider::ModelRegistry;
-use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
+use crate::agent::runtime::RuntimeDeps;
 use crate::agent::runtime::resources::ExecutionResources;
-use crate::agent::runtime::{AgentEventStream, RuntimeDeps};
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::{
     HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
@@ -26,7 +27,7 @@ use crate::agent::tools::{
 use crate::repo::Db;
 
 use super::agent_message_log::{AgentMessageLog, MessageRecord, MessageSearchHit};
-use super::input_commands::InputCommand;
+use crate::agent::ledger::InputCommand;
 
 struct SessionHistoryQuery {
     db: Option<Db>,

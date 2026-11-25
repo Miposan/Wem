@@ -12,9 +12,9 @@ use wem_protocol::agent::event::{AgentEvent, AgentRunState};
 use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
 use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
 
+use crate::agent::ledger::HistoryWrite;
+use crate::agent::ledger::PersistFn;
 use crate::agent::runtime::AgentRuntime;
-use crate::agent::runtime::loop_runner::PersistFn;
-use crate::agent::sessions::HistoryWrite;
 
 use super::state::Session;
 

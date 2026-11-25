@@ -19,13 +19,13 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::context::{ContextManager, effective_context_budget};
+use crate::agent::event_stream::AgentEventStream;
 use crate::agent::hooks::HookEngine;
+use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
-use crate::agent::runtime::loop_runner::{AgentLoop, InputPersistFn, PersistFn};
+use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::resources::ExecutionResources;
-use crate::agent::runtime::stream::AgentEventStream;
-use crate::agent::sessions::input_commands::InputCommand;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::HistoryQuerySource;
 use crate::agent::tools::ToolRegistry;

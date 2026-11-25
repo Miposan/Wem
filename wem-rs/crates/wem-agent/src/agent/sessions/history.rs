@@ -5,7 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use wem_protocol::agent::message::Message;
 use wem_protocol::agent::run::RunEnded;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,28 +36,6 @@ impl HistoryAction {
             Self::RunEnded { .. } => "run_ended",
         }
     }
-}
-
-/// 写入历史时使用的命令。Message 和 HistoryAction 分别路由到各自存储。
-#[derive(Debug, Clone)]
-pub enum HistoryWrite {
-    Message(Message),
-    Compact {
-        summary: Message,
-        /// 被取代的前导消息条数（从当前消息列表头部算起）；0 = 只写了压缩消息。
-        /// 账本据此换算成边界 seq，尾部内容不复制
-        replaced_messages: usize,
-    },
-    Clear,
-    Rewind {
-        target_seq: i64,
-        snapshot_point: Option<String>,
-        reason: String,
-        notice: Message,
-    },
-    RunEnded {
-        run: RunEnded,
-    },
 }
 
 #[derive(Debug, Clone)]

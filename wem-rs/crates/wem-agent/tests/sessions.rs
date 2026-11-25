@@ -1,4 +1,4 @@
-//! 端到端场景测试：跨文件协作的场景测试放本域的独立文件
+//! 会话的端到端场景测试：从一句话进入，到工具执行、压缩、收尾，横跨多个模块。
 //!
 //! mock provider 按脚本吐事件（文本 / 工具调用 / 错误），装配完整
 //! SessionManager（内存 DB + mock 路由 + 真实工具集），从 start_chat 起步
@@ -12,10 +12,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
-use crate::agent::provider::{
-    GenerationEvent, GenerationEventStream, Provider, ProviderError, TokenUsage,
+use wem_agent::agent::provider::{
+    GenerationEvent, GenerationEventStream, ModelRegistry, Provider, ProviderConfig, ProviderError,
+    TokenUsage,
 };
-use crate::agent::sessions::{SessionManager, SessionManagerConfig};
+use wem_agent::agent::sessions::{SessionManager, SessionManagerConfig};
 
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
 
@@ -61,7 +62,7 @@ impl Provider for MockProvider {
         &self,
         _system: &str,
         messages: &[wem_protocol::agent::message::ProviderMessage],
-        _tools: &[crate::agent::provider::ToolDef],
+        _tools: &[wem_agent::agent::provider::ToolDef],
     ) -> Result<GenerationEventStream, ProviderError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
@@ -126,7 +127,7 @@ impl Provider for MockProvider {
         &self,
         _system: &str,
         _messages: &[wem_protocol::agent::message::ProviderMessage],
-        _tools: &[crate::agent::provider::ToolDef],
+        _tools: &[wem_agent::agent::provider::ToolDef],
     ) -> Result<String, ProviderError> {
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())
@@ -168,11 +169,15 @@ fn build_hub_with_models(
         })
         .collect();
     let default_model = models.first().unwrap_or(&"mock-1").to_string();
-    let registry =
-        crate::agent::provider::ModelRegistry::from_test_provider(provider, info, default_model);
-    let db = crate::repo::init_memory_db();
-    let tools = crate::agent::tools::ToolRegistry::new();
-    let hooks = crate::agent::hooks::HookEngine::new(vec![]);
+    let registry = ModelRegistry::from_providers_with(
+        vec![(ProviderConfig::default(), info)],
+        default_model,
+        Arc::new(move |_| provider.clone()),
+    )
+    .expect("装配测试用的模型登记表");
+    let db = wem_agent::repo::init_memory_db();
+    let tools = wem_agent::agent::tools::ToolRegistry::new();
+    let hooks = wem_agent::agent::hooks::HookEngine::new(vec![]);
     Arc::new(SessionManager::with_db(
         db,
         SessionManagerConfig {
@@ -270,6 +275,7 @@ async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
 
 #[tokio::test]
 async fn sub_agent_sends_complete_report_through_send_to_main() {
+    use wem_protocol::agent::event::AgentRunState;
     let report = format!(
         "COMPLETE SUB REPORT\n{}",
         "all details remain intact ".repeat(1_000)
@@ -280,11 +286,12 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
             name: "send_to_main".into(),
             args: serde_json::json!({"message": report}),
         },
+        Step::Text("done".into()),
     ]));
     let hub = build_hub(provider.clone());
     let dir = work_dir("sub_complete_report");
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).expect("session events");
+    let mut events = session_events(&hub, &id);
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
         .spawn_sub_agent("inspect and report", None, Some("reporter".into()))
@@ -326,19 +333,26 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
         "the complete report should reach the main agent"
     );
 
-    let runtime = session
-        .sub_agents
-        .get(&sub_id)
-        .expect("sub agent entry")
-        .value()
-        .lock()
-        .await
-        .runtime
-        .clone()
-        .expect("active sub runtime");
+    // 报过之后，子 agent 走到结束时不再被催：这一轮正常收尾，而不是又被要求回报
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let state = loop {
+        let state = session
+            .agent_snapshot(&sub_id, None, 1)
+            .await
+            .expect("子 agent 应留在成员表")
+            .run_state;
+        if matches!(state, Some(AgentRunState::Idle | AgentRunState::Error)) {
+            break state;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "子 agent 的一轮没有结束，状态 {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     assert!(
-        runtime.lock().await.sent_to_main_this_run(),
-        "send_to_main should mark the current run"
+        matches!(state, Some(AgentRunState::Idle)),
+        "报过的子 agent 应正常收尾，实际 {state:?}"
     );
 }
 
@@ -418,7 +432,7 @@ async fn failed_sub_agent_notifies_main() {
     let hub = build_hub(provider.clone());
     let dir = work_dir("sub_failed_notice");
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).expect("session events");
+    let mut events = session_events(&hub, &id);
     let session = hub.get_session(&id).expect("session");
     session
         .spawn_sub_agent("review the repo", None, Some("评审".into()))
@@ -494,6 +508,16 @@ async fn drain_until_settled(
     (tool_done, text, error)
 }
 
+/// 订阅一个会话主 agent 的实时事件，走对外的那条路：取事件流再订阅
+fn session_events(
+    hub: &SessionManager,
+    id: &str,
+) -> tokio::sync::broadcast::Receiver<wem_protocol::agent::event::AgentStreamEvent> {
+    hub.get_event_sender(id)
+        .expect("session events")
+        .subscribe()
+}
+
 // ─── 场景 ─────────────────────────────────────────────────────
 
 /// 首次进入会话时，MessageView 必须已经使用模型声明的预算，而不是等到
@@ -501,7 +525,7 @@ async fn drain_until_settled(
 #[tokio::test]
 async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     let dir = work_dir("context_restore");
-    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
     let hub = build_hub_with_ctx(provider, Some(123_456));
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).unwrap();
@@ -512,12 +536,19 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     assert!(initial.tokens.tools > 0);
     assert_eq!(initial.tokens.messages, 0);
 
-    session
-        .agent_message_log()
-        .append(&wem_protocol::agent::message::Message::user(
-            "恢复后应立即计入上下文用量",
-        ))
-        .unwrap();
+    // 留下一轮真实的对话：一条用户消息、一条回复
+    let mut events = session_events(&hub, &id);
+    hub.start_chat_stream(
+        &id,
+        "恢复后应立即计入上下文用量".into(),
+        None,
+        None,
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let (_, _, error) = drain_until_settled(&mut events, 15).await;
+    assert!(error.is_none(), "{error:?}");
     assert!(hub.unload_session(&id).await);
     assert!(hub.load_session(&id).await);
 
@@ -549,7 +580,7 @@ async fn tool_call_roundtrip_end_to_end() {
     ]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).unwrap();
+    let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
         .await
         .unwrap();
@@ -580,7 +611,7 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
     ]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).unwrap();
+    let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
         .await
         .unwrap();
@@ -631,7 +662,7 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
     ]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).unwrap();
+    let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
         .await
         .unwrap();
@@ -735,7 +766,7 @@ async fn context_overflow_recovers_via_compaction() {
     ]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).unwrap();
+    let mut events = session_events(&hub, &id);
     for i in 0..3 {
         let prompt = format!("问题{i} {}", "x".repeat(60_000));
         hub.start_chat_stream(&id, prompt, None, None, Vec::new())
@@ -771,7 +802,7 @@ async fn broken_stream_preserves_partial_output() {
     )]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).unwrap();
+    let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
         .await
         .unwrap();
@@ -811,7 +842,7 @@ async fn budget_stops_the_run() {
             ..Default::default()
         })
         .expect("create session");
-    let mut events = hub.subscribe_session_events(&id).unwrap();
+    let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
         .await
         .unwrap();
@@ -832,7 +863,7 @@ async fn snapshot_carries_context_usage() {
     let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).unwrap();
+    let mut events = session_events(&hub, &id);
     hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
         .await
         .unwrap();
@@ -866,7 +897,7 @@ async fn duplicate_request_id_is_delivered_once() {
     let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
-    let mut events = hub.subscribe_session_events(&id).unwrap();
+    let mut events = session_events(&hub, &id);
 
     // 并发重试：两条同 request_id 的投递同时进来
     let (first, second) = tokio::join!(
@@ -890,7 +921,7 @@ async fn duplicate_request_id_is_delivered_once() {
     for result in [&first, &second] {
         match result {
             Ok(()) => {}
-            Err(crate::agent::sessions::StartChatError::DuplicateRequestId) => {}
+            Err(wem_agent::agent::sessions::StartChatError::DuplicateRequestId) => {}
             Err(other) => panic!("同一 request_id 的投递只应幂等放行或报重复: {other:?}"),
         }
     }
@@ -928,7 +959,7 @@ async fn duplicate_request_id_is_delivered_once() {
     assert!(
         matches!(
             retry,
-            Err(crate::agent::sessions::StartChatError::DuplicateRequestId)
+            Err(wem_agent::agent::sessions::StartChatError::DuplicateRequestId)
         ),
         "已处理完的 request_id 重试应报重复: {retry:?}"
     );

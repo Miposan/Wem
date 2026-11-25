@@ -56,10 +56,9 @@ use wem_protocol::agent::config::AgentKind;
 use wem_protocol::agent::message::{MessageKind, MessageSender};
 use wem_protocol::agent::run::{RunEnded, RunOutcome};
 
+use crate::agent::ledger::{HistoryWrite, InputCommand};
 use crate::agent::provider::retry::{self, RetryPolicy};
 use crate::agent::provider::{ContentBlock, GenerationEvent, Message, ProviderError, TokenUsage};
-use crate::agent::sessions::history::HistoryWrite;
-use crate::agent::sessions::input_commands::InputCommand;
 use wem_protocol::agent::event::{AgentEvent, AgentRunState, Phase};
 
 use super::agent::RuntimeDeps;
@@ -117,12 +116,6 @@ fn tool_result_event_summary(result: &ToolResult) -> String {
     }
     summary
 }
-
-/// 流事件写入回调（装配时注入：actor + 事件 → append-only 落库）。
-/// 落盘键（主 = 会话 id、子 = agent_id）在构造闭包时固化，不随调用传递——
-/// AgentLoop 不知道自己写哪条流，也不该知道。
-pub type PersistFn = Arc<dyn Fn(HistoryWrite) -> Result<(), String> + Send + Sync>;
-pub type InputPersistFn = Arc<dyn Fn(InputCommand) -> Result<(), String> + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -251,6 +244,88 @@ pub struct AgentLoop {
 
 /// 本轮编辑快照状态：(快照点 id, 已存文件集)；None = 本轮尚未发生编辑
 pub(crate) type SnapshotTurnState = Option<(String, std::collections::HashSet<std::path::PathBuf>)>;
+
+/// 一轮里跨步骤累计的状态。都是「连续或累计到第几次」的保护，放在一处，
+/// 免得在循环体里散成六个变量
+struct LoopState {
+    step: u32,
+    /// 连续几步的工具调用全部失败
+    consecutive_failures: u32,
+    /// Stop hook 连续拒绝了几次
+    stop_denials: u32,
+    /// 催子 agent 回报过几次
+    send_to_main_nudges: u32,
+    /// 模型连续几次返回不完整的工具调用
+    invalid_calls: u32,
+    /// 本轮是否已切过备选模型，只切一次
+    fallback_tried: bool,
+    /// 本轮已用的 token
+    budget_used: u64,
+    /// 单轮 token 上限，None 表示不限
+    budget: Option<u64>,
+}
+
+impl LoopState {
+    fn new(budget: Option<u64>) -> Self {
+        Self {
+            step: 0,
+            consecutive_failures: 0,
+            stop_denials: 0,
+            send_to_main_nudges: 0,
+            invalid_calls: 0,
+            fallback_tried: false,
+            budget_used: 0,
+            budget,
+        }
+    }
+}
+
+/// 一个结果对应哪个调用：统计用工具名，整批预算看它能不能落盘
+struct CallInfo<'a> {
+    name: &'a str,
+    spillable: bool,
+}
+
+fn call_infos<'a>(
+    results: &[ToolCallOutcome],
+    calls: &'a [PendingToolCall],
+    tool_set: &'a crate::agent::tools::AgentToolSet,
+) -> Vec<CallInfo<'a>> {
+    results
+        .iter()
+        .map(|outcome| {
+            let call = calls.iter().find(|call| call.id == outcome.id);
+            CallInfo {
+                name: call.map(|call| call.name.as_str()).unwrap_or("unknown"),
+                spillable: call
+                    .and_then(|call| tool_set.get(&call.name))
+                    .and_then(|entry| entry.tool().result_spill_limit_chars())
+                    .is_some(),
+            }
+        })
+        .collect()
+}
+
+/// 模型写的工具名有出入时（read、bash、FileRead 这类别名或拼写差异）换成规范名。
+/// 映射后的名字进历史、进权限判定、进执行，下游只见规范名；说明随调用携带，
+/// 执行后回灌给模型
+fn canonicalize_tool_names(
+    tool_calls: &mut [PendingToolCall],
+    tool_set: Option<&crate::agent::tools::AgentToolSet>,
+) {
+    let Some(set) = tool_set else {
+        return;
+    };
+    let names: Vec<String> = set.defs().iter().map(|def| def.name.clone()).collect();
+    for call in tool_calls {
+        if let Some((canonical, note)) =
+            crate::agent::tools::args::resolve_tool_name(&call.name, &names)
+        {
+            call.name = canonical;
+            call.name_note = note;
+        }
+    }
+}
 
 impl AgentLoop {
     fn persist(&self, write: HistoryWrite) -> Result<(), AgentError> {
@@ -421,7 +496,8 @@ impl AgentLoop {
         result
     }
 
-    /// 循环本体（run 的隔离外壳之内的实现）
+    /// 循环本体，在 run 的隔离外壳之内。出错一律交给这里收口：切到失败阶段、落定、
+    /// 把会话状态退回去。循环内部不再各写一遍，也就没有哪条失败路径会漏掉收口
     async fn run_inner(&self) -> Result<(), AgentError> {
         tracing::info!(
             session = %self.session_id,
@@ -429,404 +505,386 @@ impl AgentLoop {
             "loop start"
         );
         let mut phase = Phase::Initializing;
-
-        // 本轮身份快照：hook payload、工具执行与整批预算都按它取证
-        let session_id = self.session_id.clone();
-        {
-            // 入口排空（空闲起轮时队列里积压的条目 / 竞态窗口里入队的）：
-            // 先于任何新输入落位，保持「排队的在前、新说的在后」时序。
-            // 用户输入只有这一条入口：deliver 入队 → 这里与 step 边界排空后
-            // 落账（首条用户消息的物化在落账回调内部完成）并进上下文。
-            // 循环不再接收「首条消息」参数——同一份输入两个入口，排序、落账
-            // 与 hook 迟早有一处落后于另一处
-            let drained = { self.runtime.lock().await.claim_next_step() };
-            self.persist_queued_inputs(drained).await?;
-            self.runtime.lock().await.set_state(AgentRunState::Running);
+        if let Err(error) = self.run_steps(&mut phase).await {
+            self.advance_phase(&mut phase, Phase::Failed)?;
+            return Err(self.settle_failed(error).await);
         }
-        let mut turn_model = self.resolve_turn_model().await;
-        self.advance_phase(&mut phase, Phase::PreparingStep)?;
+        Ok(())
+    }
 
-        // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）。
-        // 但加连续失败保护：模型持续产生失败工具调用（调错工具/坏参数/路径不存在）
-        // 会无限重试烧 token——连续 N 步全失败即终止（对标 Codex guardian/rollout 兜底）。
-        let mut step = 0u32;
-        let mut consecutive_failures = 0u32;
-        // Stop hook 的防死循环计数（连续拒绝超限后放行）
-        let mut stop_denials = 0u32;
-        // 「子 agent 没调 send_to_main」的提醒次数：模型不配合时无限注入会持续
-        // 烧 token——超限后放行本轮（与 stop_denials 同一套兜底思路）
-        let mut send_to_main_nudges = 0u32;
-        let mut invalid_tool_call_nudges = 0u32;
-        // 容灾：本轮是否已切过备选模型（只切一次）
-        let mut fallback_tried = false;
-        // token 预算（会话级快照，loop 期间不变）
-        let budget_tokens = self.runtime.lock().await.config.budget_tokens;
-        let mut budget_used = 0u64;
+    /// 起步，然后一步一步推进到这一轮结束。正常结束（完成、取消）在循环里落定后
+    /// 返回 Ok，出错抛给 run_inner
+    async fn run_steps(&self, phase: &mut Phase) -> Result<(), AgentError> {
+        // 先取走排队里的输入（空闲起轮时积压的、竞态窗口里入队的），先于任何新输入
+        // 落位，保持「排队的在前、新说的在后」。用户输入只有队列这一条入口：
+        // deliver 入队，这里与每个 step 边界取走、落账、进上下文
+        let drained = { self.runtime.lock().await.claim_next_step() };
+        self.persist_queued_inputs(drained).await?;
+        self.runtime.lock().await.set_state(AgentRunState::Running);
+        let mut turn = self.resolve_turn_model().await;
+        self.advance_phase(phase, Phase::PreparingStep)?;
+        self.step_loop(phase, &mut turn).await
+    }
+
+    /// 每一步：取走运行中新到的输入，组装上下文，让模型输出，再按输出执行工具或
+    /// 收尾。不限步数，靠「模型不再调用工具」结束；几条连续出错的保护记在 LoopState
+    async fn step_loop(&self, phase: &mut Phase, turn: &mut TurnModel) -> Result<(), AgentError> {
+        let mut state = LoopState::new(self.runtime.lock().await.config.budget_tokens);
         loop {
             if self.cancel.is_cancelled() {
-                self.advance_phase(&mut phase, Phase::Cancelled)?;
-                self.finish_completed(RunOutcome::Cancelled).await;
-                return Ok(());
+                return self.finish_cancelled(phase).await;
             }
 
-            // 排空 steer 队列（step 边界，组装之前——02 末节排空点 1）：
-            // 运行中/审批挂起期间入队的即时纠正，在这个安全点并入本轮输入。
-            // 排空落 InputClaimed 对账；消息本身以正常 user 消息进流
+            // 运行中、审批挂起期间入队的即时纠正，在这个安全点并入本轮输入
             let steered = { self.runtime.lock().await.claim_next_step() };
             self.persist_queued_inputs(steered).await?;
 
-            let input = self.prepare_step(&turn_model).await?;
-            // 请求发出前先广播一次占用估算：头栏 ctx% 在发消息后立刻反映本步
-            // 组装后的占用，而不是等整步完成（长回复期间头栏静止 = 「不及时」）
+            let input = self.prepare_step(turn).await?;
+            // 请求发出前先广播一次占用估算：发消息后头栏立刻反映本步组装后的占用，
+            // 不必等整步完成
             self.broadcast_usage(None).await;
-
-            // max_steps = 0 表示不限（UI 只显示当前 step）
-            let _ = self
-                .deps
-                .event_tx
-                .send(AgentEvent::StepProgress { step, max_steps: 0 });
-            step += 1;
+            // max_steps 为 0 表示不限，界面只显示当前步
+            let _ = self.deps.event_tx.send(AgentEvent::StepProgress {
+                step: state.step,
+                max_steps: 0,
+            });
+            state.step += 1;
             self.deps.stats.record_step();
 
-            self.advance_phase(&mut phase, Phase::GeneratingModel)?;
-            let mut output = match self.generate_model_output(&input).await {
-                Ok(output) => output,
-                Err(AgentError::ContextTooLong(msg)) => {
-                    // 超窗兜底：填账 → 就地压缩 →
-                    // 重新组装（旧组装产物已超长，必须重来）→ 重发一次；
-                    // 任一子步不成就走普通失败路径，不做重发（防空转）
-                    tracing::warn!(%msg, "上下文超长：填账 + 就地压缩后重发一次");
-                    let retry = if self.recover_context_overflow(&input).await {
-                        let retry_input = self.prepare_step(&turn_model).await?;
-                        self.broadcast_usage(None).await;
-                        self.generate_model_output(&retry_input).await
-                    } else {
-                        Err(AgentError::ContextTooLong(msg))
-                    };
-                    match retry {
-                        Ok(output) => output,
-                        Err(e) => {
-                            self.advance_phase(&mut phase, Phase::Failed)?;
-                            return Err(self.settle_failed(e).await);
-                        }
-                    }
-                }
-                Err(AgentError::StreamInterrupted { text, thinking }) => {
-                    // 断流保全：已产出内容落盘为
-                    // assistant 消息（保住内容），轮次以可恢复错误收尾——
-                    // 用户回「继续」即可接续。不自动重放：内容会重复
-                    let mut content_blocks = Vec::new();
-                    if !thinking.is_empty() {
-                        // 断流保全：签名随流断开没拿到，按无签名落盘（回传时走空签名形态）
-                        content_blocks.push(ContentBlock::Thinking {
-                            text: thinking,
-                            signature: None,
-                        });
-                    }
-                    if !text.is_empty() {
-                        content_blocks.push(ContentBlock::Text { text });
-                    }
-                    let msg = Message::from_parts(
-                        MessageSender::new(MessageSender::ASSISTANT),
-                        MessageKind::Assistant,
-                        content_blocks,
-                    );
-                    self.persist_message(msg).await?;
-                    self.advance_phase(&mut phase, Phase::Failed)?;
-                    return Err(self
-                        .settle_failed(AgentError::ProviderError(
-                            "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
-                        ))
-                        .await);
-                }
-                Err(e) if !fallback_tried => {
-                    // 容灾（3.4）：主模型失败（重试已耗尽）且配了备选——切备
-                    // 重试一次（同一份组装产物；备选也败则走普通失败）。只切一次
-                    // 备选解析只做一次：models 是热重载注册表，guard 与 body
-                    // 各查一次的间隙里备选可能消失，不能靠「上面刚判过」兜底
-                    if let Some(retry_input) = self.fallback_input(&input, &turn_model).await {
-                        fallback_tried = true;
-                        tracing::warn!(error = %e, fallback = %retry_input.model, "主模型失败，切备选模型重试");
-                        let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
-                            text: format!(
-                                "主模型调用失败（{e}），已切换备选模型 {} 重试",
-                                retry_input.model
-                            ),
-                        });
-                        match self.generate_model_output(&retry_input).await {
-                            Ok(output) => output,
-                            Err(e2) => {
-                                self.advance_phase(&mut phase, Phase::Failed)?;
-                                return Err(self.settle_failed(e2).await);
-                            }
-                        }
-                    } else {
-                        self.advance_phase(&mut phase, Phase::Failed)?;
-                        return Err(self.settle_failed(e).await);
-                    }
-                }
-                Err(e) => {
-                    self.advance_phase(&mut phase, Phase::Failed)?;
-                    return Err(self.settle_failed(e).await);
-                }
-            };
+            self.advance_phase(phase, Phase::GeneratingModel)?;
+            let mut output = self
+                .generate_with_recovery(&input, turn, &mut state)
+                .await?;
 
-            // 名字兼容层（入口只做一次）：模型写别名/拼写差异（read、bash、
-            // FileRead）时映射到本步工具集的规范名。映射后的名字进历史、
-            // 进权限判定、进执行——下游只见规范名，各查各的名字必漂移；
-            // 说明随调用携带，执行后回灌给模型（下一轮直接用对名字）
-            if let Some(set) = input.context.tool_set() {
-                let names: Vec<String> = set.defs().iter().map(|d| d.name.clone()).collect();
-                for tc in &mut output.tool_calls {
-                    if let Some((canonical, note)) =
-                        crate::agent::tools::args::resolve_tool_name(&tc.name, &names)
-                    {
-                        tc.name = canonical;
-                        tc.name_note = note;
-                    }
-                }
-            }
-
-            let malformed_calls = malformed_tool_calls(&output.tool_calls);
-            if !malformed_calls.is_empty() {
-                // 一个批次里只要有一个结构坏调用，就整批不执行：合法调用可能已经
-                // 改了工作区，重试整批会造成重复副作用。
+            canonicalize_tool_names(&mut output.tool_calls, input.context.tool_set());
+            let malformed = malformed_tool_calls(&output.tool_calls);
+            if !malformed.is_empty() {
+                // 一个批次里只要有一个结构坏调用，就整批不执行：合法调用可能已经改了
+                // 工作区，重试整批会造成重复副作用
                 output.tool_calls.clear();
             }
             self.persist_assistant_message(&output).await?;
 
-            // 流式被 Ctrl+C 中断（select 分支提前 break）：不再执行工具，直接收尾。
-            // 但 assistant 可能已带 tool_use 落盘——补落「已取消」的 tool_result，
-            // 守住 tool_use↔tool_result 配对（否则下次组装出现孤儿 tool_use，Anthropic 端点 400）
+            // 流式被中断就不再执行工具。assistant 可能已带 tool_use 落盘，补落
+            // 「已取消」的结果，守住调用与结果的配对
             if self.cancel.is_cancelled() {
                 if !output.tool_calls.is_empty() {
                     self.persist_cancelled_tool_results(&output.tool_calls)
                         .await?;
                 }
-                self.advance_phase(&mut phase, Phase::Cancelled)?;
-                self.finish_completed(RunOutcome::Cancelled).await;
-                return Ok(());
+                return self.finish_cancelled(phase).await;
             }
 
-            // 广播上下文占用。ContextManager 维护着占用的估算值，provider 每次
-            // 返回真实用量时拿它校准估算，让两边不越漂越远。provider 不返回用量
-            // （或流被中断）也照样广播：占用取自估算值，不依赖 provider——否则
-            // 新会话第一步在界面上永远看不到占用。没有回报时事件里不带 request
-            let reported = output.usage.as_ref().copied().filter(TokenUsage::has_any);
-            if let Some(u) = reported {
-                self.context_manager.lock().await.calibrate(u);
-                self.deps
-                    .stats
-                    .record_tokens(u.input_tokens as u64, u.output_tokens as u64);
-            }
-            // token 预算（3.4）：input+output 累计超限 → 暂停本轮并给出可操作提示
-            budget_used += reported.map_or(0, |u| (u.input_tokens + u.output_tokens) as u64);
-            if let Some(cap) = budget_tokens
-                && budget_used > cap
-            {
-                self.advance_phase(&mut phase, Phase::Failed)?;
-                return Err(self.settle_failed(AgentError::ProviderError(format!(
-                    "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
-                ))).await);
-            }
-            self.broadcast_usage(reported).await;
-            // 触发点 1（真实 usage）：校准刚完成，用量是最准的——越过压缩线
-            // 即起后台压缩，下一个 step 边界应用（无感替换）
-            self.maybe_schedule_compact(&input.provider, &turn_model.agent_config)
-                .await;
+            self.account_usage(&output, &input, turn, &mut state)
+                .await?;
 
-            if !malformed_calls.is_empty() {
-                invalid_tool_call_nudges += 1;
-                if invalid_tool_call_nudges >= MAX_INVALID_TOOL_CALL_NUDGES {
-                    self.advance_phase(&mut phase, Phase::Failed)?;
-                    return Err(self
-                        .settle_failed(AgentError::ProviderError(format!(
-                            "模型连续 {} 次返回不完整的工具调用，最后错误：{}",
-                            MAX_INVALID_TOOL_CALL_NUDGES,
-                            malformed_calls.join("；")
-                        )))
-                        .await);
-                }
-                let msg = Message::from_parts(
-                    MessageSender::new("runtime-nudge"),
-                    MessageKind::Notice,
-                    vec![ContentBlock::Text {
-                        text: format!(
-                            "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{}。\
-                             请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。",
-                            malformed_calls.join("；")
-                        ),
-                    }],
-                );
-                self.persist_message(msg).await?;
-                let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
-                    text: "工具参数不完整，已丢弃本批调用并请求模型重试".to_string(),
-                });
+            if !malformed.is_empty() {
+                self.reject_malformed_calls(&malformed, &mut state).await?;
                 continue;
             }
-            invalid_tool_call_nudges = 0;
+            state.invalid_calls = 0;
 
             if output.tool_calls.is_empty() {
-                if self.agent_id.is_some()
-                    && !self.runtime.lock().await.sent_to_main_this_run()
-                    // 等待后台任务（长构建 / 测试）时允许结束本轮回 Idle：
-                    // 完成通知会把它唤醒继续。不允许结束的话，它只能靠轮询
-                    // task_output、反复设 timer 空转
-                    && !self.has_running_background_tasks().await
-                    // 提醒有次数上限：模型坚持不调 send_to_main 时，继续注入
-                    // 只会一轮轮烧 token，放行并留痕更划算
-                    && send_to_main_nudges < MAX_SEND_TO_MAIN_NUDGES
-                {
-                    send_to_main_nudges += 1;
-                    // sender 用专属名而不是 system：投影层按「Notice 且非
-                    // system」隐藏机器催促——它是对模型的私话，不该进对话流
-                    let msg = Message::from_parts(
-                        MessageSender::new("runtime-nudge"),
-                        MessageKind::Notice,
-                        vec![ContentBlock::Text {
-                            text: "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string(),
-                        }],
-                    );
-                    self.persist_message(msg).await?;
-                    continue;
+                if self.try_to_finish(phase, turn, &mut state).await? {
+                    return Ok(());
                 }
-                // Stop hook（「测试不过不许停」的闸门）：block = 强制继续。
-                // 防死循环：连续 3 次拒绝后第 4 次放行并广播（闸门有效但不锁死会话）
-                {
-                    let hooks = self
-                        .deps
-                        .hooks
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    if hooks.has_hooks_for(crate::agent::hooks::HookEvent::Stop) {
-                        let cwd = {
-                            let rt = self.runtime.lock().await;
-                            rt.config.working_dir.to_string_lossy().into_owned()
-                        };
-                        let payload = serde_json::json!({
-                            "event": "stop",
-                            "session_id": session_id,
-                            "cwd": cwd,
-                        });
-                        let outcome = hooks
-                            .run(crate::agent::hooks::HookEvent::Stop, None, &payload)
-                            .await;
-                        if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
-                            stop_denials += 1;
-                            if stop_denials <= MAX_STOP_DENIALS {
-                                // 强制继续：理由作为新输入并入
-                                let msg = Message::user(format!("[stop hook] {reason}"));
-                                self.persist_message(msg).await?;
-                                continue;
-                            }
-                            let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
-                                text: "Stop hook 连续拒绝 3 次，强制结束".into(),
-                            });
-                        }
-                    }
-                }
-                // 终止判定（第二个投递点）：队列非空则不落定——两个档位一起
-                // 取走作为新输入继续跑（按序）。「判空」与「落定」必须在同一
-                // 把锁内：先判空、后落定的两步式留了一个窗口——判空之后进来
-                // 的 steer 会入队，但本轮已经结束，没有人再取（滞留到下次发送）
-                let leftover = {
-                    let mut rt = self.runtime.lock().await;
-                    let leftover = rt.drain_pending();
-                    if leftover.is_empty() {
-                        rt.finish_request();
-                        rt.set_state(AgentRunState::Settled);
-                    }
-                    leftover
-                };
-                if !leftover.is_empty() {
-                    self.persist_queued_inputs(leftover).await?;
-                    turn_model = self.resolve_turn_model().await;
-                    fallback_tried = false;
-                    continue;
-                }
-                self.advance_phase(&mut phase, Phase::Completed)?;
-                self.finish_completed(RunOutcome::Completed).await;
-                return Ok(());
+                continue;
             }
 
-            self.advance_phase(&mut phase, Phase::ExecutingTools)?;
-            let tool_set = input
-                .context
-                .tool_set()
-                .expect("ModelContext 必须包含 ToolSet");
-            // args 截断防御在 execute_tools 的 Invalid 分支统一做：半截
-            // JSON 直接判错回灌模型重发，配对不变量不破——每个 tool_use
-            // 都有对应 tool_result
-            let results = self
-                .execute_tools(&output.tool_calls, &session_id, tool_set)
-                .await;
-            // 并发执行的结果按完成先后返回，顺序是乱的；Anthropic 系协议
-            // 要求结果必须按调用的原始顺序排列，乱了端点直接拒绝请求。
-            // 这里按 tool_calls 的顺序重排。
-            let results = Self::reorder_tool_results(results, &output.tool_calls);
-            // 单条消息聚合上限：多个合法结果加起来也不能一次塞进模型上下文。
-            // read_file 等明确豁免的工具保持原样，其余结果超出预算时落盘。
-            let spillable = results
-                .iter()
-                .map(|outcome| {
-                    output
-                        .tool_calls
-                        .iter()
-                        .find(|call| call.id == outcome.id)
-                        .and_then(|call| tool_set.get(&call.name))
-                        .and_then(|entry| entry.tool().result_spill_limit_chars())
-                        .is_some()
-                })
-                .collect::<Vec<_>>();
-            let results = Self::enforce_batch_budget(results, &session_id, &spillable).await;
-
-            // 统计：把结果按 id 配对回工具名，记录每个工具的调用/失败次数
-            let tool_stats: Vec<(&str, bool)> = results
-                .iter()
-                .map(|o| {
-                    let name = output
-                        .tool_calls
-                        .iter()
-                        .find(|tc| tc.id == o.id)
-                        .map(|tc| tc.name.as_str())
-                        .unwrap_or("unknown");
-                    (name, o.result.is_error())
-                })
-                .collect();
-            self.deps.stats.record_tools(&tool_stats);
-
-            // 连续失败保护：本步所有工具调用都失败 = 模型可能陷入错误循环（调错工具名/
-            // 参数/路径）。有任一成功则重置；连续 MAX 步全失败 → 终止，防无限烧 token。
-            // 权限拒绝不计入失败：用户拒绝审批（或审批超时）是正常的把关，不是模型出错——
-            // 连续拒绝（即使 4 次）不应误杀 agent。
-            // 连续失败保护只数 Fault（工具没干成）。Denied（权限拒绝/审批
-            // 被拒——用户把关）和 Done{bad}（命令失败这类结果不好）都不数：
-            // 前者是正常把关，后者模型据此换招，都不该被误杀
-            let all_failed =
-                !results.is_empty() && results.iter().all(|o| o.result.outcome.is_fault());
-            if all_failed {
-                consecutive_failures += 1;
-            } else {
-                consecutive_failures = 0;
-            }
-            if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
-                // 先把失败结果落库（模型能"看到"为什么失败），再终止
-                self.persist_tool_results(results).await?;
-                self.advance_phase(&mut phase, Phase::Failed)?;
-                return Err(self
-                    .settle_failed(AgentError::ProviderError(format!(
-                        "已停止：连续 {} 步工具调用全部失败（模型可能陷入错误循环）",
-                        MAX_CONSECUTIVE_TOOL_FAILURES
-                    )))
-                    .await);
-            }
-
-            self.persist_tool_results(results).await?;
-            // loop 边界信号（hook/扩展消费；UI 忽略）
+            self.advance_phase(phase, Phase::ExecutingTools)?;
+            self.run_tool_calls(&output, &input, &mut state).await?;
+            // 循环边界信号，hook 与扩展消费，界面忽略
             let _ = self.deps.event_tx.send(AgentEvent::LoopEnd);
-            self.advance_phase(&mut phase, Phase::PreparingStep)?;
+            self.advance_phase(phase, Phase::PreparingStep)?;
         }
+    }
+
+    /// 取消收尾
+    async fn finish_cancelled(&self, phase: &mut Phase) -> Result<(), AgentError> {
+        self.advance_phase(phase, Phase::Cancelled)?;
+        self.finish_completed(RunOutcome::Cancelled).await;
+        Ok(())
+    }
+
+    /// 拿到这一步的模型输出，连同三条兜底：超窗就压缩后重发一次；断流先保住已生成
+    /// 的内容再收尾；主模型失败且配了备选，切备选重试一次
+    async fn generate_with_recovery(
+        &self,
+        input: &StepInput,
+        turn: &TurnModel,
+        state: &mut LoopState,
+    ) -> Result<ModelOutput, AgentError> {
+        let first = match self.generate_model_output(input).await {
+            Ok(output) => return Ok(output),
+            Err(error) => error,
+        };
+        match first {
+            AgentError::ContextTooLong(message) => {
+                tracing::warn!(%message, "上下文超长：填账 + 就地压缩后重发一次");
+                if !self.recover_context_overflow(input).await {
+                    return Err(AgentError::ContextTooLong(message));
+                }
+                // 旧的组装产物已超长，必须重新组装
+                let retry_input = self.prepare_step(turn).await?;
+                self.broadcast_usage(None).await;
+                self.generate_model_output(&retry_input).await
+            }
+            AgentError::StreamInterrupted { text, thinking } => {
+                // 已生成的内容落盘保住，本轮以可恢复错误收尾：用户回「继续」即可接续。
+                // 不自动重放，内容会重复
+                self.persist_interrupted_output(text, thinking).await?;
+                Err(AgentError::ProviderError(
+                    "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
+                ))
+            }
+            error if !state.fallback_tried => match self.fallback_input(input, turn).await {
+                Some(retry_input) => {
+                    state.fallback_tried = true;
+                    tracing::warn!(error = %error, fallback = %retry_input.model, "主模型失败，切备选模型重试");
+                    let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
+                        text: format!(
+                            "主模型调用失败（{error}），已切换备选模型 {} 重试",
+                            retry_input.model
+                        ),
+                    });
+                    self.generate_model_output(&retry_input).await
+                }
+                None => Err(error),
+            },
+            error => Err(error),
+        }
+    }
+
+    /// 断流保全：把已经生成的内容落成一条 assistant 消息。思考的签名随流断开没拿到，
+    /// 按无签名落盘，回传时走空签名形态
+    async fn persist_interrupted_output(
+        &self,
+        text: String,
+        thinking: String,
+    ) -> Result<(), AgentError> {
+        let mut content_blocks = Vec::new();
+        if !thinking.is_empty() {
+            content_blocks.push(ContentBlock::Thinking {
+                text: thinking,
+                signature: None,
+            });
+        }
+        if !text.is_empty() {
+            content_blocks.push(ContentBlock::Text { text });
+        }
+        let message = Message::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            content_blocks,
+        );
+        self.persist_message(message).await
+    }
+
+    /// 记这一步的用量。有服务商回报就拿它校准估算、计入统计与预算；占用照样广播，
+    /// 取自估算值，否则新会话第一步在界面上永远看不到占用
+    async fn account_usage(
+        &self,
+        output: &ModelOutput,
+        input: &StepInput,
+        turn: &TurnModel,
+        state: &mut LoopState,
+    ) -> Result<(), AgentError> {
+        let reported = output.usage.as_ref().copied().filter(TokenUsage::has_any);
+        if let Some(usage) = reported {
+            self.context_manager.lock().await.calibrate(usage);
+            self.deps
+                .stats
+                .record_tokens(usage.input_tokens as u64, usage.output_tokens as u64);
+        }
+        state.budget_used += reported.map_or(0, |u| (u.input_tokens + u.output_tokens) as u64);
+        if let Some(cap) = state.budget
+            && state.budget_used > cap
+        {
+            return Err(AgentError::ProviderError(format!(
+                "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
+            )));
+        }
+        self.broadcast_usage(reported).await;
+        // 用量刚校准完最准：过了压缩线就在下一个 step 边界应用
+        self.maybe_schedule_compact(&input.provider, &turn.agent_config)
+            .await;
+        Ok(())
+    }
+
+    /// 一批里有结构坏掉的调用：整批已丢弃，请模型重发。连续太多次就终止
+    async fn reject_malformed_calls(
+        &self,
+        malformed: &[String],
+        state: &mut LoopState,
+    ) -> Result<(), AgentError> {
+        state.invalid_calls += 1;
+        if state.invalid_calls >= MAX_INVALID_TOOL_CALL_NUDGES {
+            return Err(AgentError::ProviderError(format!(
+                "模型连续 {} 次返回不完整的工具调用，最后错误：{}",
+                MAX_INVALID_TOOL_CALL_NUDGES,
+                malformed.join("；")
+            )));
+        }
+        let notice = Message::from_parts(
+            MessageSender::new("runtime-nudge"),
+            MessageKind::Notice,
+            vec![ContentBlock::Text {
+                text: format!(
+                    "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{}。请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。",
+                    malformed.join("；")
+                ),
+            }],
+        );
+        self.persist_message(notice).await?;
+        let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
+            text: "工具参数不完整，已丢弃本批调用并请求模型重试".to_string(),
+        });
+        Ok(())
+    }
+
+    /// 模型没有再调用工具，看这一轮能不能结束。三件事会让它继续跑：子 agent 还没
+    /// 回报、Stop hook 不让停、结束前又排进了新输入。返回 true 表示已经按「完成」落定
+    async fn try_to_finish(
+        &self,
+        phase: &mut Phase,
+        turn: &mut TurnModel,
+        state: &mut LoopState,
+    ) -> Result<bool, AgentError> {
+        if self.needs_report_nudge(state).await? {
+            return Ok(false);
+        }
+        if self.stop_hook_blocks(state).await? {
+            return Ok(false);
+        }
+        // 判空与落定必须在同一把锁内：先判空、后落定之间进来的 steer 没有人再取
+        let leftover = {
+            let mut runtime = self.runtime.lock().await;
+            let leftover = runtime.drain_pending();
+            if leftover.is_empty() {
+                runtime.finish_request();
+                runtime.set_state(AgentRunState::Settled);
+            }
+            leftover
+        };
+        if !leftover.is_empty() {
+            self.persist_queued_inputs(leftover).await?;
+            // 新输入可能换了模型：路由与切备选的机会都重新算
+            *turn = self.resolve_turn_model().await;
+            state.fallback_tried = false;
+            return Ok(false);
+        }
+        self.advance_phase(phase, Phase::Completed)?;
+        self.finish_completed(RunOutcome::Completed).await;
+        Ok(true)
+    }
+
+    /// 子 agent 结束前必须回报，没回报就催一次并继续。等后台任务时允许先结束，
+    /// 完成通知会把它唤醒。催有上限：模型坚持不回报时放行并留痕，比一轮轮空转划算
+    async fn needs_report_nudge(&self, state: &mut LoopState) -> Result<bool, AgentError> {
+        if self.agent_id.is_none() || state.send_to_main_nudges >= MAX_SEND_TO_MAIN_NUDGES {
+            return Ok(false);
+        }
+        if self.runtime.lock().await.sent_to_main_this_run()
+            || self.has_running_background_tasks().await
+        {
+            return Ok(false);
+        }
+        state.send_to_main_nudges += 1;
+        // 发送者用专属名而不是 system：投影层按「Notice 且非 system」隐藏机器催促，
+        // 它是对模型的私话，不进对话流
+        let nudge = Message::from_parts(
+            MessageSender::new("runtime-nudge"),
+            MessageKind::Notice,
+            vec![ContentBlock::Text {
+                text: "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string(),
+            }],
+        );
+        self.persist_message(nudge).await?;
+        Ok(true)
+    }
+
+    /// Stop hook 是「测试不过不许停」的闸门：拒绝就带着理由继续。连续拒绝到上限后
+    /// 放行并广播，闸门有效但不把会话锁死
+    async fn stop_hook_blocks(&self, state: &mut LoopState) -> Result<bool, AgentError> {
+        let hooks = self
+            .deps
+            .hooks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !hooks.has_hooks_for(crate::agent::hooks::HookEvent::Stop) {
+            return Ok(false);
+        }
+        let cwd = {
+            let runtime = self.runtime.lock().await;
+            runtime.config.working_dir.to_string_lossy().into_owned()
+        };
+        let payload = serde_json::json!({
+            "event": "stop",
+            "session_id": self.session_id,
+            "cwd": cwd,
+        });
+        let outcome = hooks
+            .run(crate::agent::hooks::HookEvent::Stop, None, &payload)
+            .await;
+        if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
+            state.stop_denials += 1;
+            if state.stop_denials <= MAX_STOP_DENIALS {
+                self.persist_message(Message::user(format!("[stop hook] {reason}")))
+                    .await?;
+                return Ok(true);
+            }
+            let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
+                text: format!("Stop hook 连续拒绝 {MAX_STOP_DENIALS} 次，强制结束"),
+            });
+        }
+        Ok(false)
+    }
+
+    /// 执行这一步的工具调用，按调用顺序排好，记统计并落账。连续几步全部失败时
+    /// 先把失败结果落库再终止，模型能看到为什么失败
+    async fn run_tool_calls(
+        &self,
+        output: &ModelOutput,
+        input: &StepInput,
+        state: &mut LoopState,
+    ) -> Result<(), AgentError> {
+        let tool_set = input
+            .context
+            .tool_set()
+            .expect("ModelContext 必须包含 ToolSet");
+        let results = self
+            .execute_tools(&output.tool_calls, &self.session_id, tool_set)
+            .await;
+        // 并发执行的结果按完成先后返回；协议要求结果按调用的原始顺序排列
+        let results = Self::reorder_tool_results(results, &output.tool_calls);
+        let calls = call_infos(&results, &output.tool_calls, tool_set);
+        // 明确豁免的工具保持原样，其余结果加起来超出预算时落盘
+        let spillable: Vec<bool> = calls.iter().map(|call| call.spillable).collect();
+        let results = Self::enforce_batch_budget(results, &self.session_id, &spillable).await;
+        let stats: Vec<(&str, bool)> = results
+            .iter()
+            .zip(&calls)
+            .map(|(outcome, call)| (call.name, outcome.result.is_error()))
+            .collect();
+        self.deps.stats.record_tools(&stats);
+
+        // 连续失败保护只数 Fault，也就是工具没干成。权限拒绝是正常把关，命令失败
+        // 这类结果不好模型会据此换招，都不该被误杀
+        let all_failed = !results.is_empty() && results.iter().all(|o| o.result.outcome.is_fault());
+        state.consecutive_failures = if all_failed {
+            state.consecutive_failures + 1
+        } else {
+            0
+        };
+        if state.consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
+            self.persist_tool_results(results).await?;
+            return Err(AgentError::ProviderError(format!(
+                "已停止：连续 {} 步工具调用全部失败（模型可能陷入错误循环）",
+                MAX_CONSECUTIVE_TOOL_FAILURES
+            )));
+        }
+        self.persist_tool_results(results).await
     }
 
     /// 准备一步 LLM 调用的输入。上下文怎么组装、超限怎么压、token 怎么

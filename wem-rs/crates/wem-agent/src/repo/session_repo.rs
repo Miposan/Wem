@@ -10,8 +10,8 @@ use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
 use wem_protocol::agent::session::SessionSummary;
 use wem_protocol::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
 
-use crate::agent::sessions::history::{HistoryAction, HistoryActionRow, HistoryWrite};
-use crate::agent::sessions::input_commands::InputCommand;
+use crate::agent::ledger::{HistoryWrite, InputCommand};
+use crate::agent::sessions::history::{HistoryAction, HistoryActionRow};
 
 /// 一条持久化的 Message 及其存储位置。
 #[derive(Clone)]
@@ -121,7 +121,7 @@ pub(crate) fn append_in_transaction(
 }
 
 /// 写入一条 Message 或一条辅助历史操作。两者在同一事务中提交。
-pub fn write_history(
+pub(crate) fn write_history(
     conn: &Connection,
     agent_id: &str,
     session_id: Option<&str>,
@@ -268,7 +268,7 @@ fn touch_session(
 }
 
 /// 待处理输入进入/离开队列。队列是辅助存储，不写入 Message 历史。
-pub fn write_input(
+pub(crate) fn write_input(
     conn: &Connection,
     agent_id: &str,
     command: &InputCommand,
@@ -648,7 +648,7 @@ pub fn rewind_target_visible(conn: &Connection, agent_id: &str, target_seq: i64)
         return false;
     };
     let actions = load_actions(conn, agent_id).unwrap_or_default();
-    display_message_rows(&rows, &actions)
+    display_rows(&rows, &actions)
         .iter()
         .any(|row| row.seq == target_seq)
 }
@@ -662,28 +662,56 @@ pub struct RewindCandidate {
     pub target_seq: i64,
 }
 
+/// `/rewind` 是选择器，不是历史导出。只保留最近一段可选项，避免大会话把
+/// 数万条边界和无界响应一起塞给客户端。
+const REWIND_POINT_LIMIT: usize = 200;
+
+#[derive(Default)]
+struct ToolPairCursor {
+    uses: std::collections::HashSet<String>,
+    results: std::collections::HashSet<String>,
+}
+
+impl ToolPairCursor {
+    fn observe(&mut self, message: &Message) {
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolUse { id, .. } => {
+                    if !self.results.remove(id) {
+                        self.uses.insert(id.clone());
+                    }
+                }
+                ContentBlock::ToolResult { tool_use_id, .. } => {
+                    // 与已出现的 tool_use 配上对就消掉它；否则先记下这个孤立结果
+                    let paired = self.uses.remove(tool_use_id);
+                    if !paired {
+                        self.results.insert(tool_use_id.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn complete(&self) -> bool {
+        self.uses.is_empty() && self.results.is_empty()
+    }
+}
+
 pub fn rewind_candidates(conn: &Connection, agent_id: &str) -> Vec<RewindCandidate> {
     let Ok(rows) = load_messages(conn, agent_id) else {
         return Vec::new();
     };
     let actions = load_actions(conn, agent_id).unwrap_or_default();
-    let mut out = Vec::new();
-    for row in display_message_rows(&rows, &actions) {
+    let mut pairs = ToolPairCursor::default();
+    let mut out = std::collections::VecDeque::with_capacity(REWIND_POINT_LIMIT);
+    for row in display_rows(&rows, &actions) {
+        pairs.observe(&row.message);
         let message = &row.message;
         if !matches!(message.kind, MessageKind::User | MessageKind::Assistant) {
             continue;
         }
-
-        let Some(original_idx) = rows.iter().position(|event| event.seq == row.seq) else {
-            continue;
-        };
-        let prior_actions = actions
-            .iter()
-            .take_while(|action| action.at_seq < row.seq)
-            .cloned()
-            .collect::<Vec<_>>();
-        let projected = fold_messages(&rows[..=original_idx], &prior_actions);
-        if !tool_pairs_complete(&projected) {
+        if !pairs.complete() {
             continue;
         }
         let prefix = if message.kind == MessageKind::User {
@@ -705,9 +733,12 @@ pub fn rewind_candidates(conn: &Connection, agent_id: &str) -> Vec<RewindCandida
             snapshot_point: None,
             files: Vec::new(),
         };
-        out.push(RewindCandidate { point, target_seq });
+        out.push_back(RewindCandidate { point, target_seq });
+        if out.len() > REWIND_POINT_LIMIT {
+            out.pop_front();
+        }
     }
-    out
+    out.into_iter().collect()
 }
 
 /// 折叠派生消息视图（全会话视角）：按 seq 顺序应用 Message / 压缩边界 /
@@ -821,7 +852,11 @@ fn apply_action_to_view(
 
 /// 展示视图：保留原始 Message，但应用清空与回退边界；压缩只影响模型视图。
 fn display_message_rows(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<MessageRow> {
-    let mut out: Vec<MessageRow> = Vec::new();
+    display_rows(rows, actions).into_iter().cloned().collect()
+}
+
+fn display_rows<'a>(rows: &'a [MessageRow], actions: &[HistoryActionRow]) -> Vec<&'a MessageRow> {
+    let mut out: Vec<&MessageRow> = Vec::new();
     let mut action_idx = 0;
     let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
     while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
@@ -831,7 +866,7 @@ fn display_message_rows(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Ve
     for row in rows {
         if row.message.kind != MessageKind::Environment && row.message.kind != MessageKind::Compact
         {
-            out.push(row.clone());
+            out.push(row);
         }
         while action_idx < actions.len() && actions[action_idx].at_seq == row.seq {
             apply_action_to_display(&mut out, &actions[action_idx]);
@@ -845,7 +880,7 @@ fn display_message_rows(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Ve
     out
 }
 
-fn apply_action_to_display(out: &mut Vec<MessageRow>, action: &HistoryActionRow) {
+fn apply_action_to_display(out: &mut Vec<&MessageRow>, action: &HistoryActionRow) {
     match &action.action {
         HistoryAction::Clear => out.clear(),
         HistoryAction::Rewind { target_seq, .. } => {
@@ -1553,7 +1588,7 @@ mod tests {
                 artifact: None,
             }],
         );
-        append(&conn, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
+        let seq_user = append(&conn, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
         let seq_use = append(&conn, "s1", Some("s1"), &use_msg, "t").unwrap();
         let seq_result = append(&conn, "s1", Some("s1"), &result_msg, "t").unwrap();
 
@@ -1565,10 +1600,40 @@ mod tests {
         assert!(tool_pairs_complete(&whole), "整轮工具交互应判完整");
 
         let points = rewind_candidates(&conn, "s1");
-        assert!(
-            points.iter().all(|point| point.target_seq != seq_use),
-            "不能提供拆散工具配对的回退点"
+        assert_eq!(
+            points
+                .iter()
+                .map(|point| point.target_seq)
+                .collect::<Vec<_>>(),
+            vec![seq_user],
+            "工具调用后、结果返回前不能提供回退点"
         );
+        assert!(seq_result > seq_use);
+    }
+
+    #[test]
+    fn rewind_candidates_keep_only_the_recent_window() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let mut seqs = Vec::new();
+        for index in 0..REWIND_POINT_LIMIT + 25 {
+            seqs.push(
+                append(
+                    &conn,
+                    "s1",
+                    Some("s1"),
+                    &Message::user(format!("message-{index}")),
+                    "t",
+                )
+                .unwrap(),
+            );
+        }
+
+        let points = rewind_candidates(&conn, "s1");
+
+        assert_eq!(points.len(), REWIND_POINT_LIMIT);
+        assert_eq!(points.first().unwrap().target_seq, seqs[25]);
+        assert_eq!(points.last().unwrap().target_seq, *seqs.last().unwrap());
     }
 
     /// 多条 rewind 事件按 seq 顺序依次折叠，后一条以「当时」的投影为基准

@@ -1,13 +1,17 @@
-//! Shell tool — 模型面适配层。
-//!
-//! 这里只负责声明 `shell_exec`、解析模型参数、拦住拿 shell 当定时器的纯等待
-//! 用法，并生成人可读摘要；解释器差异、权限事实与执行编排在 `agent::shell`
-//! 域内处理。
+//! shell_exec 工具。同目录四件：这里声明工具与输入策略（拦住拿 shell 当定时器
+//! 的纯等待、生成人可读摘要）；args 解析模型参数；facts 给权限引擎交命令事实；
+//! exec 编排前台等待与转后台。解释器差异与命令拼装在 agent::shell（平台进程层）。
+
+mod args;
+mod exec;
+mod facts;
 
 use async_trait::async_trait;
 
-use crate::agent::shell::{self, ShellExecArgs};
+use crate::agent::shell::current_prompt;
 use crate::agent::tools::{ShellTool, Tool, ToolContext, ToolResult, schema_for};
+
+use args::{ShellExecArgs, parse_invocation};
 
 pub struct ShellExec;
 
@@ -44,7 +48,7 @@ impl Tool for ShellExec {
     }
 
     fn prompt(&self) -> &str {
-        shell::current_prompt()
+        current_prompt()
     }
 
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
@@ -66,7 +70,7 @@ impl Tool for ShellExec {
     }
 
     fn validate_input(&self, args: &serde_json::Value) -> Result<(), String> {
-        shell::parse_invocation(args.clone()).map(|_| ())
+        parse_invocation(args.clone()).map(|_| ())
     }
 
     /// 同一会话的 shell 调用不并行（默认值是 false，这里显式写出来：判据本身
@@ -95,17 +99,17 @@ impl Tool for ShellExec {
                  时间型提醒请用 timer 工具。\n\n这条命令只是在等 {secs} 秒（纯等待），已拒绝执行。"
             ));
         }
-        let invocation = match shell::parse_invocation(args) {
+        let invocation = match parse_invocation(args) {
             Ok(invocation) => invocation,
             Err(error) => return ToolResult::error(error),
         };
-        shell::execute_invocation(invocation, ctx).await
+        exec::execute_invocation(invocation, ctx).await
     }
 }
 
 impl ShellTool for ShellExec {
     fn command_target(&self, args: &serde_json::Value) -> Option<String> {
-        shell::command_target(args)
+        facts::command_target(args)
     }
 }
 
@@ -272,6 +276,10 @@ fn parse_seconds(text: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+    reg.register_shell(ShellExec);
 }
 
 #[cfg(test)]

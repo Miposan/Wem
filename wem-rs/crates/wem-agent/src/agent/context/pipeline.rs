@@ -16,7 +16,7 @@ use super::compact::CompactOutcome;
 use super::composer::{self, CompositionInput};
 use super::manager::ContextPreview;
 use super::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
-use crate::agent::sessions::history::HistoryWrite;
+use crate::agent::ledger::HistoryWrite;
 
 pub(super) async fn preview(
     cm: &ContextManager,
@@ -347,8 +347,8 @@ mod tests {
 
     use super::*;
     use crate::agent::context::unit::{compact_line_tokens, hot_window_tokens};
+    use crate::agent::ledger::PersistFn;
     use crate::agent::provider::{GenerationEventStream, Provider, ProviderError, ToolDef};
-    use crate::agent::runtime::loop_runner::PersistFn;
     use crate::agent::tools::{ToolRegistry, ToolRole};
 
     /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k

@@ -22,7 +22,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{
-    FsTool, Tool, ToolContext, ToolResult, edit_guard, file_ops::resolve_path, parse_tool_args,
+    FsTool, Tool, ToolContext, ToolResult, edit_guard, parse_tool_args, paths::resolve_path,
     schema_for,
 };
 
@@ -673,6 +673,10 @@ impl FsTool for ApplyPatch {
             })
             .collect()
     }
+}
+
+pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+    reg.register_fs(ApplyPatch);
 }
 
 #[cfg(test)]

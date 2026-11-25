@@ -33,8 +33,9 @@ use super::session_deps::SessionDeps;
 use super::types::{
     ReloadSummary, ResolvePermissionError, SnapshotError, StartChatError, UpdateContextError,
 };
+use crate::agent::event_stream::AgentEventStream;
+use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::resources::ExecutionResources;
-use crate::agent::runtime::{AgentEventStream, AgentRuntime};
 
 /// SessionManager 从全局配置接收的运行参数。
 #[derive(Debug, Clone)]
@@ -740,11 +741,17 @@ impl SessionManager {
     pub async fn list_rewind_points(
         &self,
         id: &str,
-    ) -> Option<Vec<wem_protocol::agent::rewind::RewindPoint>> {
-        self.commands()
+    ) -> Result<Vec<wem_protocol::agent::rewind::RewindPoint>, String> {
+        let session = self
+            .commands()
             .load(id)
             .await
-            .map(|s| s.list_rewind_points())
+            .ok_or_else(|| "会话不存在".to_string())?;
+        // 回退点是历史投影，需要解析整份消息账本。放到阻塞线程执行，
+        // 不让大会话的 JSON 解析占住 async worker、拖慢同连接后续命令。
+        tokio::task::spawn_blocking(move || session.list_rewind_points())
+            .await
+            .map_err(|error| format!("读取回退点失败：{error}"))
     }
 
     /// 撤销到快照点（session.rewind RPC）
@@ -1051,7 +1058,10 @@ impl SessionManager {
     }
 
     /// 取事件通道（便利转发，等价 get_session(id)?.event_sender()）
-    pub fn get_event_sender(&self, id: &str) -> Option<crate::agent::runtime::AgentEventStream> {
+    pub fn get_event_sender(
+        &self,
+        id: &str,
+    ) -> Option<crate::agent::event_stream::AgentEventStream> {
         self.get_session(id).map(|s| s.event_sender())
     }
 
@@ -1068,15 +1078,6 @@ impl SessionManager {
             .agent_stream(agent_id)
             .await?
             .replay_since(epoch, seq)
-    }
-
-    /// 订阅单个会话的实时事件（本模块测试直订用；daemon 走 get_event_sender）
-    #[cfg(test)]
-    pub(super) fn subscribe_session_events(
-        &self,
-        id: &str,
-    ) -> Option<broadcast::Receiver<wem_protocol::agent::event::AgentStreamEvent>> {
-        self.get_event_sender(id).map(|stream| stream.subscribe())
     }
 }
 
@@ -1417,8 +1418,8 @@ mod tests {
         let b = mgr
             .create_session(AgentConfig::default())
             .expect("create session b");
-        let mut events_a = mgr.subscribe_session_events(&a).unwrap();
-        let mut events_b = mgr.subscribe_session_events(&b).unwrap();
+        let mut events_a = mgr.get_event_sender(&a).unwrap().subscribe();
+        let mut events_b = mgr.get_event_sender(&b).unwrap().subscribe();
 
         mgr.get_session(&a).unwrap().event_sender().send(
             wem_protocol::agent::event::AgentEvent::RunSettled {
@@ -1462,11 +1463,13 @@ mod tests {
             .create_session(AgentConfig::default())
             .expect("create second session");
         let mut first_events = mgr
-            .subscribe_session_events(&first)
-            .expect("first event channel");
+            .get_event_sender(&first)
+            .expect("first event channel")
+            .subscribe();
         let mut second_events = mgr
-            .subscribe_session_events(&second)
-            .expect("second event channel");
+            .get_event_sender(&second)
+            .expect("second event channel")
+            .subscribe();
 
         mgr.get_session(&first)
             .unwrap()
@@ -1539,8 +1542,9 @@ mod tests {
             .create_session(AgentConfig::default())
             .expect("create session");
         let mut events = mgr
-            .subscribe_session_events(&id)
-            .expect("session event channel");
+            .get_event_sender(&id)
+            .expect("session event channel")
+            .subscribe();
 
         mgr.get_session(&id)
             .unwrap()
@@ -1670,7 +1674,7 @@ mod tests {
         let log = session.agent_message_log();
         log.append(&wem_protocol::agent::message::Message::user("hello"))
             .unwrap();
-        log.write(&crate::agent::sessions::history::HistoryWrite::RunEnded {
+        log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
             run: wem_protocol::agent::run::RunEnded {
                 outcome: wem_protocol::agent::run::RunOutcome::Failed,
                 error: Some("boom".into()),

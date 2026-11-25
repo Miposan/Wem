@@ -207,6 +207,13 @@ fn encode_answers(questions: &[UserQuestion], reply: &QuestionReply) -> String {
     out
 }
 
+pub(crate) fn register(reg: &super::registry::ToolRegistry) {
+    reg.register_in(
+        crate::agent::source_id::SourceId::builtin("interaction"),
+        std::sync::Arc::new(AskUser),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

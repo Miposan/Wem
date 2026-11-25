@@ -1,42 +1,8 @@
 //! 工具的模型可见规格与所属应用。
 
 use crate::agent::provider::ToolDef;
+use crate::agent::source_id::SourceId;
 use serde::{Deserialize, Serialize};
-
-/// 稳定应用标识。一个应用可以拥有多个模型可调用 operation。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct SourceId(String);
-
-impl SourceId {
-    pub fn builtin(name: impl Into<String>) -> Self {
-        Self(format!("builtin:{}", name.into()))
-    }
-
-    pub fn mcp(server: impl Into<String>) -> Self {
-        Self(format!("mcp:{}", server.into()))
-    }
-
-    pub fn plugin(id: impl Into<String>) -> Self {
-        Self(format!("plugin:{}", id.into()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub fn local_name(&self) -> &str {
-        self.0
-            .rsplit_once(':')
-            .map(|(_, name)| name)
-            .unwrap_or(&self.0)
-    }
-}
-
-impl std::fmt::Display for SourceId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
 
 /// 来源的控制面状态。当前由注册表与配置派生，后续 Provider 可扩展。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

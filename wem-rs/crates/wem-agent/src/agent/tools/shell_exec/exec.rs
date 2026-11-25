@@ -1,9 +1,10 @@
 //! Shell executor — 前台与后台命令的执行编排。
 
+use crate::agent::shell::current;
 use crate::agent::tasks::TaskStatus;
 use crate::agent::tools::{ToolContext, ToolResult};
 
-use super::{ShellInvocation, current};
+use super::args::ShellInvocation;
 
 /// 前台等待默认 5 秒后自动转后台，避免一条长构建阻塞整个 AgentLoop。
 const DEFAULT_FOREGROUND_WAIT_SECS: u64 = 5;

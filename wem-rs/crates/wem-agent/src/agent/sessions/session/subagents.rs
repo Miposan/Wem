@@ -7,9 +7,8 @@ use wem_protocol::agent::config::AgentConfig;
 use wem_protocol::agent::event::AgentRunState;
 use wem_protocol::agent::message::{Message, MessageKind};
 
-use crate::agent::runtime::{
-    AgentEventStream, AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion,
-};
+use crate::agent::event_stream::AgentEventStream;
+use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
 use crate::agent::sessions::MAIN_ACTOR;
 
 use super::state::{AgentEntry, AgentTransition, Session};

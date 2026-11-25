@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use wem_protocol::agent::snapshot::TaskOutputResult;
 
-use crate::agent::sessions::HistoryWrite;
+use crate::agent::ledger::HistoryWrite;
 use crate::agent::tasks::Notice;
 
 use super::state::Session;

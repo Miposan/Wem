@@ -1,7 +1,8 @@
 //! ModelRegistry — 模型路由表
 //!
-//! 从各 ProviderInfo 构建 `model_name → ProviderConfig` 路由。每个 Turn 开始时
-//! 取一份配置模板，写入本次模型和会话级生成参数，再构造该 Turn 的 Provider。
+//! 从各 ProviderInfo 建出「模型名到端点配置」的路由。每个 Turn 开始时取一份
+//! 配置模板，写入本次模型和会话级生成参数，再交给造法得到这一轮用的 Provider。
+//! 实现怎么造由装配时交进来的造法决定，登记表不认识具体的协议。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,12 +11,13 @@ use super::{Provider, ProviderConfig, build_provider};
 use wem_protocol::agent::config::AgentConfig;
 use wem_protocol::agent::provider::{ProviderInfo, normalize_model};
 
+/// 从一份端点配置造出一个模型实现。装配时交进来。
+pub type ProviderBuilder = Arc<dyn Fn(&ProviderConfig) -> Arc<dyn Provider> + Send + Sync>;
+
 /// 一个已注册模型对应的端点配置模板
 #[derive(Clone)]
 pub struct ModelEntry {
     config: ProviderConfig,
-    #[cfg(test)]
-    provider: Option<Arc<dyn Provider>>,
     pub info: ProviderInfo,
     model: String,
 }
@@ -27,6 +29,13 @@ pub struct ModelRegistry {
     default_model: String,
     /// 第一个成功注册的模型；默认模型未命中时稳定回退到它
     fallback_key: Option<String>,
+    /// 按端点配置造模型实现
+    build: ProviderBuilder,
+}
+
+/// 生产用的造法：按端点配置里的协议构造。
+fn built_from_config() -> ProviderBuilder {
+    Arc::new(|config| build_provider(config.clone()))
 }
 
 impl ModelRegistry {
@@ -36,15 +45,27 @@ impl ModelRegistry {
             entries: HashMap::new(),
             default_model: String::new(),
             fallback_key: None,
+            build: built_from_config(),
         }
     }
 
-    /// 从多个端点配置构建路由表。
-    /// 每个 ProviderInfo 的模型映射到同一份 ProviderConfig 模板；模型名按 API
-    /// 使用的规范名去重；同名模型来自多个端点时拒绝构建，避免静默覆盖。
+    /// 从多个端点配置构建路由表，模型实现按配置里的协议现造。
     pub fn from_providers(
         providers: Vec<(ProviderConfig, ProviderInfo)>,
         default_model: String,
+    ) -> Result<Self, String> {
+        Self::from_providers_with(providers, default_model, built_from_config())
+    }
+
+    /// 同 from_providers，模型实现由调用方给的造法提供：装配时给按协议构造的，
+    /// 别的场合可以给一个现成的实现。
+    ///
+    /// 每个 ProviderInfo 的模型映射到同一份 ProviderConfig 模板；模型名按 API
+    /// 使用的规范名去重；同名模型来自多个端点时拒绝构建，避免静默覆盖。
+    pub fn from_providers_with(
+        providers: Vec<(ProviderConfig, ProviderInfo)>,
+        default_model: String,
+        build: ProviderBuilder,
     ) -> Result<Self, String> {
         let mut entries: HashMap<String, ModelEntry> = HashMap::new();
         let mut fallback_key = None;
@@ -63,8 +84,6 @@ impl ModelRegistry {
                     key,
                     ModelEntry {
                         config: config.clone(),
-                        #[cfg(test)]
-                        provider: None,
                         info: info.clone(),
                         model,
                     },
@@ -75,6 +94,7 @@ impl ModelRegistry {
             entries,
             default_model,
             fallback_key,
+            build,
         })
     }
 
@@ -106,40 +126,7 @@ impl ModelRegistry {
             agent.temperature,
             agent.thinking.as_deref(),
         );
-        #[cfg(test)]
-        if let Some(provider) = &entry.provider {
-            return Ok((entry.model.clone(), provider.clone()));
-        }
-        Ok((entry.model.clone(), build_provider(config)))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_test_provider(
-        provider: Arc<dyn Provider>,
-        info: ProviderInfo,
-        default_model: String,
-    ) -> Self {
-        let mut entries = HashMap::new();
-        let mut fallback_key = None;
-        for model in &info.models {
-            let model = model.id().to_string();
-            let key = normalize_model(&model);
-            fallback_key.get_or_insert_with(|| key.clone());
-            entries.insert(
-                key,
-                ModelEntry {
-                    config: ProviderConfig::default(),
-                    provider: Some(provider.clone()),
-                    info: info.clone(),
-                    model,
-                },
-            );
-        }
-        Self {
-            entries,
-            default_model,
-            fallback_key,
-        }
+        Ok((entry.model.clone(), (self.build)(&config)))
     }
 
     /// 回退链：default_model 命中 → 否则第一个注册模型（顺序稳定）
