@@ -58,4 +58,4 @@ usage 与 last_run
 - `agent.event`：已订阅 Agent 的过程流；
 - `session.metadata`：已订阅 Session 的 roster、队列和 工具面代际；
 - `agent.error`：会话级错误，包括 `session.send` 受理后的启动失败和广播丢帧后让客户端重取状态的提示；
-- 知识库变更由 `document.changed` / `document.deleted` 通知承载。接口处理完一次改动会发，监听扫出磁盘上的变化也会发。
+- 知识库变更由 `document.changed` / `document.deleted` 承载，带着空间的句柄和文档 ID；打开或关闭一个空间发 `spaces.changed`。接口处理完一次改动会发，监听扫出磁盘上的变化也会发。

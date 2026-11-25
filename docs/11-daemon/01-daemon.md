@@ -83,7 +83,7 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 
 | 版本号 | 从哪来 | 标识什么 | 用在哪 |
 |---|---|---|---|
-| `GIT_VERSION` | `build.rs` 编译时取 git 短哈希 + dirty 标记 | **这是哪一次构建** | 客户端启动时跟 `server.info` 对比——不一致，说明连着的是一个没重启的旧构建（常驻进程的经典坑：你改了代码、也 `cargo build` 了，但连着的还是旧进程） |
+| `GIT_VERSION` | `build.rs` 编译时取 git 短哈希 + dirty 标记 | **这是哪一次构建** | 客户端启动时跟 `server.info` 对比。不一致说明连着的是一个没重启的旧构建（常驻进程的经典坑：你改了代码、也 `cargo build` 了，但连着的还是旧进程） |
 | `PROTOCOL_VERSION` | 手工维护的常量（当前是 1） | **协议语义变没变** | 做不兼容的协议变更时 +1 |
 
 个人开发期靠 git 版本就够了。等发布之后，客户端和 daemon 各自升级、版本会漂移开来，这时候「协议语义版本」才是判断「两端还能不能对话」的依据。
@@ -120,14 +120,14 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 |---|---|
 | `daemon_main` | `wem daemon` 子命令的入口（日志、初始化、启动服务） |
 | `init` | 初始化序列：配置 → 数据库 → 模型 → 工具 → 运行时 → 知识库（建各部件的唯一入口） |
-| `knowledge` | 知识库服务：数据目录下 `notes` 文件夹里的一个空间，一把锁，盯着这个文件夹的监听。文档只从这里改 |
+| `knowledge` | 知识库服务：所有打开着的空间，每个空间一把锁、一个盯着它文件夹的监听。打开过的记在数据目录的 `spaces.json`。文档只从这里改 |
 | `server` | axum 应用（health 路由 + WS 路由）加退休监控（`retirement_watchdog`） |
 | `state` | `DaemonState`：一个持有 `SessionManager` 的薄容器，`ws` 和 `init` 共用 |
 | `ws/handler` | 连接的生命周期、握手（回环绑定 + Origin 校验）、方法总路由 |
 | `ws/agent_rpc` | `sessions` / `session` / `agent` / `projects` 前缀的方法，以及 `server.info`（全部归 `agent` 命名空间）；模型配置的 `agent.config.*` 也在这里 |
-| `ws/knowledge_rpc` | `documents` / `blocks` 命名空间：打开文档、改文档。解参数，调知识库服务，里面没有规则 |
+| `ws/knowledge_rpc` | `spaces` / `documents` / `blocks` / `assets` 命名空间：打开空间、打开文档、改文档、放资源。解参数，按句柄找到空间，里面没有规则 |
 | `ws/audio_rpc` | `audio.*` 命名空间（语音与语音配置；模型配置的 `agent.config.*` 走上面的 `agent` 命名空间） |
-| `ws/broadcaster` | 知识库变更 → `document.changed` / `document.deleted`，广播给所有连接 |
+| `ws/broadcaster` | 知识库变更 → `document.changed` / `document.deleted` / `spaces.changed`，广播给所有连接 |
 | `settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
 | `config_file` | `wem.json` 的查找、解析、快照、原子写 |
 | `config_watcher` | 文件监视、防抖、读新配置交给 `config_file::apply` |

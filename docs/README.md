@@ -140,13 +140,12 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [10-knowledge/01-block-model.md](10-knowledge/01-block-model.md) | 块模型：一篇文档的三种样子、块的字段、类型、谁能装子块、行内格式、ID | 大部分已实施 |
-| [10-knowledge/02-document-package.md](10-knowledge/02-document-package.md) | 文档包：包里有什么、清单、规范形式、资源、读与写、坏了怎么认 | 已实施 |
-| [10-knowledge/03-space-and-index.md](10-knowledge/03-space-and-index.md) | 空间与索引：文件名和文件夹、扫描、索引表、怎么维护、只读不占锁、旧库怎么迁过来 | 已实施 |
-| [10-knowledge/04-editing.md](10-knowledge/04-editing.md) | 改文档：唯一的写入口、位置与四个操作、版本号、接口、通知、一把锁 | 已实施 |
-| [10-knowledge/05-refs-and-search.md](10-knowledge/05-refs-and-search.md) | 引用与搜索：引用的来源和记录、反链、搜索 | 已实施 |
-| [10-knowledge/06-markdown.md](10-knowledge/06-markdown.md) | Markdown 互操作：导出映射、导入规则、单一解析器、边界上丢什么 | 待按 08 重写 |
-| [10-knowledge/08-roadmap.md](10-knowledge/08-roadmap.md) | 知识库路线图：换掉的原因、做完之后的功能、各部分的分工、落地顺序、已定的决定 | 实施蓝图 |
+| [10-knowledge/01-认识文档与块.md](10-knowledge/01-认识文档与块.md) | 认识文档与块：三个样子、包的结构、规范形式、资源、打开保存与损坏、块的组成、父子关系、标题与节、类型、ID、行内格式 | 大部分已实施 |
+| [10-knowledge/02-认识空间和索引.md](10-knowledge/02-认识空间和索引.md) | 认识空间和索引：空间就是一个文件夹、打开时发生什么、文件夹里的东西、索引是从文档算出来的目录、文件夹变了索引怎么跟上、改文档的人排队、出了错怎么恢复、从上一版升上来 | 大部分已实施 |
+| [10-knowledge/03-editing.md](10-knowledge/03-editing.md) | 改文档：改一篇文档的四步、一步操作怎么说、版本号、接口、别的窗口怎么知道、编辑器的一次按键 | 已实施 |
+| [10-knowledge/04-refs-and-search.md](10-knowledge/04-refs-and-search.md) | 引用与搜索：什么算一次引用、谁引用了它、一个词出现在哪几段、还没有做的 | 大部分已实施 |
+| [10-knowledge/05-markdown.md](10-knowledge/05-markdown.md) | Markdown 互操作：导出映射、导入规则、单一解析器、边界上丢什么 | 待重写 |
+| [10-knowledge/06-roadmap.md](10-knowledge/06-roadmap.md) | 知识库路线图：换掉的原因、做完之后的功能、各部分的分工、落地顺序、已定的决定 | 实施蓝图 |
 
 ### 11 daemon
 
