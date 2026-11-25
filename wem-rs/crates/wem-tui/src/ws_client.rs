@@ -51,6 +51,14 @@ type WsRead = futures_util::stream::SplitStream<
 /// rpc 响应通道（后台读 task resolve pending 时用）
 type PendingRpc = oneshot::Sender<Result<Value, String>>;
 
+/// 一条在断线期间发出、等着重连的请求
+struct QueuedRpc {
+    id: u64,
+    method: String,
+    params: Value,
+    tx: PendingRpc,
+}
+
 /// 断线重连退避区间（1s 起步、翻倍增长、10s 封顶；重连成功重置）
 const RECONNECT_BASE: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(10);
@@ -61,12 +69,27 @@ const IDLE_WINDOW: Duration = Duration::from_secs(30);
 /// 超时即放弃本帧，避免一个卡死的发送阻塞所有并发 rpc
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 断线期间攒着的请求最多等多久：盖过重连退避最坏的几轮，还等不到就报错
+const QUEUE_WAIT: Duration = Duration::from_secs(15);
+/// 攒的条数上限：断线太久时队列不能无限长
+const QUEUE_MAX: usize = 200;
+
+/// 重连后重新订阅，等答复最多等多久
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 等一条请求的答复最多等多久：daemon 侧某个 handler 卡住时不能把调用方永久
+/// 挂起。TUI 后台总线据此把慢请求收敛为一条迟到错误，UI 线程照常响应
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// 连接共享态（跨重连存活：事件 broadcast 不断流重建，App 的 rx 不失效）
 struct ConnState {
     url: String,
     write: Arc<Mutex<Option<WsWrite>>>,
     /// rpc 进行中：id → oneshot（后台读 task 收到响应时 resolve）
     pending: Arc<Mutex<HashMap<u64, PendingRpc>>>,
+    /// 断线期间发出的请求，连上后按先后发出。在途的不进这里：它可能已经被
+    /// daemon 执行、只是答复没送到，重发会把同一件事做两遍，所以断开时照旧判失败
+    queued: Mutex<Vec<QueuedRpc>>,
     next_id: AtomicU64,
     /// agent.event notification → broadcast（App 的 agent_rx 数据源；只放主 agent 事件）
     events_tx: broadcast::Sender<AgentEvent>,
@@ -84,6 +107,9 @@ struct ConnState {
     /// 最近一次名册里的子 agent id（重连后按它重订阅——旧连接的订阅随
     /// 连接销毁，不重订就再也收不到子 agent 事件）
     roster_agents: Mutex<Vec<String>>,
+    /// 主 agent 的事件看到第几条了（纪元，序号）。断线重连时带上它，内核从下一条
+    /// 接着补。同步锁：读循环里写，没有 await
+    cursor: std::sync::RwLock<Option<(String, u64)>>,
     /// 连接健康标志（header 状态点数据源）
     connected: AtomicBool,
 }
@@ -103,6 +129,7 @@ impl AgentClient {
             url: url.to_string(),
             write: Arc::new(Mutex::new(Some(write))),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            queued: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
             events_tx: broadcast::channel::<AgentEvent>(256).0,
             sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
@@ -110,6 +137,7 @@ impl AgentClient {
             focus: std::sync::RwLock::new(None),
             subscribed_agents: Mutex::new(HashSet::new()),
             roster_agents: Mutex::new(Vec::new()),
+            cursor: std::sync::RwLock::new(None),
             connected: AtomicBool::new(true),
         });
 
@@ -121,65 +149,15 @@ impl AgentClient {
 
     /// 发 JSON-RPC 请求，返回反序列化后的结果。
     async fn rpc<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, String> {
-        let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.state.pending.lock().await.insert(id, tx);
-
-        let req = wem_protocol::jsonrpc::Request::new(
-            wem_protocol::jsonrpc::Id::Num(id as i64),
-            method,
-            params,
-        );
-        {
-            let mut write = self.state.write.lock().await;
-            let Some(w) = write.as_mut() else {
-                self.state.pending.lock().await.remove(&id);
-                return Err("未连接 daemon（重连中）".to_string());
-            };
-            // 发送同样受 SEND_TIMEOUT 保护：写锁是全局串行点，一个卡死的
-            // 发送会冻结所有后续 rpc（见 keepalive 注释）
-            match tokio::time::timeout(
-                SEND_TIMEOUT,
-                w.send(WsMessage::Text(
-                    serde_json::to_string(&req).unwrap_or_default().into(),
-                )),
-            )
-            .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    self.state.pending.lock().await.remove(&id);
-                    return Err(format!("rpc 发送失败: {e}"));
-                }
-                Err(_) => {
-                    self.state.pending.lock().await.remove(&id);
-                    return Err("rpc 发送超时".to_string());
-                }
-            }
-        }
-
-        // 响应等待也要超时：daemon 侧某个 handler 卡住时不能把调用方永久
-        // 挂起。TUI 后台总线据此把慢请求收敛为一条迟到错误，UI 线程照常响应
-        const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-        match tokio::time::timeout(RESPONSE_TIMEOUT, rx).await {
-            Ok(Ok(Ok(v))) => serde_json::from_value(v).map_err(|e| e.to_string()),
-            Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(_)) => Err("rpc 通道关闭".to_string()),
-            Err(_) => {
-                self.state.pending.lock().await.remove(&id);
-                Err(format!(
-                    "请求超时（{}s）：{method}",
-                    RESPONSE_TIMEOUT.as_secs()
-                ))
-            }
-        }
+        let value = call(&self.state, method, params).await?;
+        serde_json::from_value(value).map_err(|e| e.to_string())
     }
 }
 
 // ─── 连接监督（读分发 + 断线重连）────────────────────────────
 
 /// 监督循环：读当前连接 → 断开后指数退避重连 → 再读。连接态与 pending 的
-/// 生命周期转换都在这里（断开 = 失败全部 pending + 标记失联）。
+/// 生命周期转换都在这里（断开 = 失败全部 pending + 标记失联；攒着的请求不动）。
 async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
     let mut read = Some(first_read);
     loop {
@@ -209,12 +187,7 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 if let Some(session_id) = focus {
-                    send_subscription(
-                        &state,
-                        wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
-                        json!({ "session_id": session_id }),
-                    )
-                    .await;
+                    resubscribe_focus(&state, &session_id).await;
                     // 旧连接的 per-connection 订阅随连接销毁：按最近名册把
                     // 子 agent 订阅重新建立（订阅集合清零重来）
                     let agents = state.roster_agents.lock().await.clone();
@@ -225,6 +198,7 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
                         spawn_agent_subscription(&state, &session_id, &agent_id);
                     }
                 }
+                flush_queued(&state).await;
                 read = Some(r);
                 break;
             }
@@ -328,6 +302,9 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
                 // 显式订阅已经把流隔开；这里仍按 agent_id 分流，主对话
                 // 不可能收到子 Agent 事件。
                 if n.agent_id == wem_protocol::agent::config::MAIN_AGENT_ID {
+                    // 记下看到第几条了：断线重连时带上它，内核从下一条接着补
+                    *state.cursor.write().unwrap_or_else(|e| e.into_inner()) =
+                        Some((n.epoch.clone(), n.seq));
                     let _ = state.events_tx.send(n.event);
                 } else {
                     let _ = state.sub_events_tx.send((n.agent_id, n.event));
@@ -337,21 +314,175 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
     }
 }
 
+/// 把断线期间攒下的请求按先后发出。没连上就一条不动，留给下一次重连。
+/// 发不出去的那一条当场报错，不留在队列里
+async fn flush_queued(state: &Arc<ConnState>) {
+    let queued = {
+        if state.write.lock().await.is_none() {
+            return;
+        }
+        std::mem::take(&mut *state.queued.lock().await)
+    };
+    for queued in queued {
+        send_request(state, queued.id, &queued.method, queued.params, queued.tx).await;
+    }
+}
+
+/// 发一条请求，等它的答复。所有要等答复的请求都从这里走：连着就发；没连上就
+/// 攒到连上再发。断线那一刻已经在途的请求不归这里，它们照旧判失败
+async fn call(state: &Arc<ConnState>, method: &str, params: Value) -> Result<Value, String> {
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    if state.write.lock().await.is_none() {
+        return wait_in_queue(state, id, method, params, tx, rx).await;
+    }
+    send_request(state, id, method, params, tx).await;
+    await_reply(state, id, rx, method, RESPONSE_TIMEOUT).await
+}
+
+/// 没连上：这条请求攒着，连上后发出，这里等它的答复。攒满了、或者等太久，就报错
+async fn wait_in_queue(
+    state: &Arc<ConnState>,
+    id: u64,
+    method: &str,
+    params: Value,
+    tx: PendingRpc,
+    rx: oneshot::Receiver<Result<Value, String>>,
+) -> Result<Value, String> {
+    {
+        let mut queue = state.queued.lock().await;
+        if queue.len() >= QUEUE_MAX {
+            return Err("未连接 daemon（重连中）".to_string());
+        }
+        queue.push(QueuedRpc {
+            id,
+            method: method.to_string(),
+            params,
+            tx,
+        });
+    }
+    // 放进去的这一刻可能刚好连上了：连上了就立刻发，不等下一次重连
+    flush_queued(state).await;
+    match tokio::time::timeout(QUEUE_WAIT, rx).await {
+        Ok(result) => result.unwrap_or_else(|_| Err("rpc 通道关闭".to_string())),
+        Err(_) => {
+            state.queued.lock().await.retain(|queued| queued.id != id);
+            Err("等待重连超时".to_string())
+        }
+    }
+}
+
+/// 等一条已发出的请求的答复。等不到就撤掉登记，迟到的答复才不会被当成没人要的
+async fn await_reply(
+    state: &Arc<ConnState>,
+    id: u64,
+    rx: oneshot::Receiver<Result<Value, String>>,
+    what: &str,
+    limit: Duration,
+) -> Result<Value, String> {
+    match tokio::time::timeout(limit, rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("rpc 通道关闭".to_string()),
+        Err(_) => {
+            state.pending.lock().await.remove(&id);
+            Err(format!("请求超时（{}s）：{what}", limit.as_secs()))
+        }
+    }
+}
+
+/// 登记一条请求并把它发出去。等待方一定会收到结果：要么是之后的答复，要么是
+/// 发不出去的原因。不等答复，所以重连后的订阅也能用
+async fn send_request(
+    state: &Arc<ConnState>,
+    id: u64,
+    method: &str,
+    params: Value,
+    tx: PendingRpc,
+) {
+    // 先登记再发：答复可能立刻就到，登记晚了读循环认不出这条 id
+    state.pending.lock().await.insert(id, tx);
+    let request = wem_protocol::jsonrpc::Request::new(
+        wem_protocol::jsonrpc::Id::Num(id as i64),
+        method,
+        params,
+    );
+    // 请求里只有字符串、数字和 JSON 值，序列化不会失败；真失败了发出去的是空文本，
+    // 对端会回一条解析错误，等待方照样有结果
+    let text = serde_json::to_string(&request).unwrap_or_default();
+    if let Err(e) = send_frame(state, text).await
+        && let Some(tx) = state.pending.lock().await.remove(&id)
+    {
+        let _ = tx.send(Err(e));
+    }
+}
+
+/// 发一帧，受 SEND_TIMEOUT 保护：写锁是全局串行点，一个卡死的发送会冻结所有后续
+/// 请求（见 keepalive 注释）。没连上交回「未连接」
+async fn send_frame(state: &Arc<ConnState>, text: String) -> Result<(), String> {
+    let mut write = state.write.lock().await;
+    match write.as_mut() {
+        None => Err("未连接 daemon（重连中）".to_string()),
+        Some(sink) => {
+            match tokio::time::timeout(SEND_TIMEOUT, sink.send(WsMessage::Text(text.into()))).await
+            {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(format!("rpc 发送失败: {e}")),
+                Err(_) => Err("rpc 发送超时".to_string()),
+            }
+        }
+    }
+}
+
+/// 重连后重新订阅焦点会话。请求当场发出，要排在攒着的请求前面；答复另起一个
+/// 任务等：读循环要等监督循环把这一棒交出去才开始跑，在这里等就是死等
+async fn resubscribe_focus(state: &Arc<ConnState>, session_id: &str) {
+    let cursor = state
+        .cursor
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let mut params = json!({ "session_id": session_id });
+    if let Some((epoch, seq)) = &cursor {
+        params["since"] = json!({ "epoch": epoch, "seq": seq });
+    }
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    send_request(
+        state,
+        id,
+        wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
+        params,
+        tx,
+    )
+    .await;
+    let state = state.clone();
+    tokio::spawn(async move {
+        let Ok(reply) = await_reply(&state, id, rx, "重新订阅", REPLY_TIMEOUT).await else {
+            return;
+        };
+        let resumed = reply
+            .get("main_agent")
+            .and_then(|main| main.get("resumed_from"));
+        // 续传不上（内核重启过，或者隔得太久），断线期间的事件就补不回来了：
+        // 照「事件流落后」的既有做法告诉界面，让用户重新打开会话来同步
+        if cursor.is_some() && resumed.is_none() {
+            let _ = state.events_tx.send(AgentEvent::Error {
+                message: "断线期间的内容补不回来（内核重启过，或者隔得太久），重新打开会话可以同步"
+                    .to_string(),
+            });
+        }
+    });
+}
+
 /// 发送不需要等待应答的订阅请求。用于重连恢复和 roster 新增成员时自动订阅。
-async fn send_subscription(state: &ConnState, method: &str, params: Value) {
+async fn send_subscription(state: &Arc<ConnState>, method: &str, params: Value) {
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let request = wem_protocol::jsonrpc::Request::new(
         wem_protocol::jsonrpc::Id::Num(id as i64),
         method,
         params,
     );
-    let Ok(text) = serde_json::to_string(&request) else {
-        return;
-    };
-    let mut write = state.write.lock().await;
-    if let Some(sink) = write.as_mut() {
-        let _ = tokio::time::timeout(SEND_TIMEOUT, sink.send(WsMessage::Text(text.into()))).await;
-    }
+    let _ = send_frame(state, serde_json::to_string(&request).unwrap_or_default()).await;
 }
 
 /// 新成员订阅（发完即忘）：名册只能推全量，订阅按去重集合增量发。
@@ -396,6 +527,7 @@ impl DaemonApi for AgentClient {
 
     fn clear_focus(&self) {
         *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.state.cursor.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
@@ -643,6 +775,11 @@ impl DaemonApi for AgentClient {
             )
             .await?;
         let snapshot: SessionSnapshot = serde_json::from_value(r).map_err(|e| e.to_string())?;
+        // 界面从这一份快照建起来，所以「看到第几条了」就是快照记的那一条
+        *self.state.cursor.write().unwrap_or_else(|e| e.into_inner()) = Some((
+            snapshot.main_agent.stream_epoch.clone(),
+            snapshot.main_agent.last_seq,
+        ));
         Ok(snapshot)
     }
 

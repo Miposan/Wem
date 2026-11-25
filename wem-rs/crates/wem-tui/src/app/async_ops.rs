@@ -1779,6 +1779,7 @@ mod tests {
                 history: Default::default(),
                 stream_epoch: String::new(),
                 last_seq: 0,
+                resumed_from: None,
                 pending_approval: None,
                 pending_question: None,
                 usage: Default::default(),

@@ -15,6 +15,7 @@ import type {
   UserQuestion,
 } from '@/api/types'
 import type { Message as ProtocolMessage } from '@/api/generated/Message'
+import type { AgentHistoryPage } from '@/api/generated/AgentHistoryPage'
 
 // ─── 条目模型（渲染单元；稳定 id 作 React key） ─────────────────
 
@@ -128,6 +129,16 @@ function formatArgs(args: unknown): string {
       .slice(0, 100)
   }
   return ''
+}
+
+/** 一页历史里显示出来的消息，重建成界面上的条目。从快照重建会话时用 */
+export function entriesOf(history: AgentHistoryPage): Entry[] {
+  resetEntrySeq()
+  return rebuildEntries(
+    protocolMessagesToSessionMessages(
+      history.entries.flatMap((entry) => (entry.type === 'message' ? [entry.message] : [])),
+    ),
+  )
 }
 
 // ─── 历史重建（会话恢复） ──────────────────────────────────────

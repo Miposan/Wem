@@ -63,10 +63,19 @@ interface Pending {
   reject: (error: Error) => void
 }
 
+/** 断线期间攒着的请求最多等多久：盖过重连退避最坏的几轮，还等不到就报错 */
+const QUEUE_WAIT_MS = 15_000
+/** 攒的条数上限：断线太久时队列不能无限长 */
+const QUEUE_MAX = 200
+
 export class WsClient {
   private ws: WebSocket | null = null
   private nextId = 1
   private pending = new Map<RpcId, Pending>()
+  /** 断线期间发出的请求，连上后按先后发出。只攒连上过之后又断掉的那一段 */
+  private queue: { req: RpcRequest; entry: Pending; timer: ReturnType<typeof setTimeout> }[] = []
+  private reconnectHandlers = new Set<() => void>()
+  private everConnected = false
   private agentHandlers = new Set<NotificationHandler>()
   private readonly url: string
   private reconnectDelay = 1000
@@ -99,6 +108,13 @@ export class WsClient {
         this.reconnectDelay = 1000
         this.connectPromise = null
         resolve()
+        // 第一次连上不算重连。之后每一次连上，旧连接上的订阅都已经销毁
+        const reconnected = this.everConnected
+        this.everConnected = true
+        if (reconnected) {
+          this.reconnectHandlers.forEach((h) => h())
+        }
+        this.flushQueue()
       }
       ws.onmessage = (e) => {
         if (typeof e.data === 'string') this.handleMessage(e.data)
@@ -148,18 +164,51 @@ export class WsClient {
   /** 发 JSON-RPC 请求，返回结果。 */
   rpc<T = unknown>(method: string, params?: unknown): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('WS 未连接'))
-        return
-      }
       const id = this.nextId++
-      this.pending.set(id, {
+      const entry: Pending = {
         resolve: (v) => resolve(v as T),
         reject,
-      })
+      }
       const req: RpcRequest = { jsonrpc: '2.0', id, method, params }
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        // 从没连上过，或者攒得太多：不攒，直接报错
+        if (!this.everConnected || this.queue.length >= QUEUE_MAX) {
+          reject(new Error('WS 未连接'))
+          return
+        }
+        // 连上过又断了：这一条是在重连途中发出的，攒到连上再发
+        const timer = setTimeout(() => {
+          this.queue = this.queue.filter((queued) => queued.req !== req)
+          reject(new Error('等待重连超时'))
+        }, QUEUE_WAIT_MS)
+        this.queue.push({ req, entry, timer })
+        return
+      }
+      this.pending.set(id, entry)
       this.ws.send(JSON.stringify(req))
     })
+  }
+
+  /** 把断线期间攒下的请求按先后发出去。连接打开时才调 */
+  private flushQueue(): void {
+    const ws = this.ws
+    if (!ws || ws.readyState !== WebSocket.OPEN || this.queue.length === 0) return
+    const queued = this.queue
+    this.queue = []
+    for (const { req, entry, timer } of queued) {
+      clearTimeout(timer)
+      this.pending.set(req.id, entry)
+      ws.send(JSON.stringify(req))
+    }
+  }
+
+  /**
+   * 断线后重新连上时调用。连接层的重连只把连接接回来：订阅跟着旧连接一起销毁，
+   * 上层要在这里重新订阅，否则重连之后再收不到事件
+   */
+  onReconnect(handler: () => void): () => void {
+    this.reconnectHandlers.add(handler)
+    return () => this.reconnectHandlers.delete(handler)
   }
 
   /**

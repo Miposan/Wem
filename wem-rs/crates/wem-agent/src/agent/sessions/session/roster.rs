@@ -450,6 +450,7 @@ impl Session {
             history,
             stream_epoch: stream.epoch().to_string(),
             last_seq: stream.last_seq(),
+            resumed_from: None,
             pending_approval,
             pending_question,
             usage: context_usage,

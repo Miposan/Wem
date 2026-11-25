@@ -9,6 +9,7 @@
  */
 import { create } from 'zustand'
 import { wsClient } from '@/api/ws'
+import { rememberEvent } from '@/api/resume'
 import {
   createSession,
   destroySession,
@@ -33,15 +34,16 @@ import {
   applyEvent,
   emptyContext,
   nextId,
-  rebuildEntries,
+  entriesOf,
   resetEntrySeq,
-  protocolMessagesToSessionMessages,
   thinkingToRpc,
   errorToEvent,
   type Entry,
 } from '@/stores/chat-kit'
 import type { AgentErrorNotification, ApprovalDecision, SessionSummary } from '@/api/types'
 import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
+import type { AgentSnapshot } from '@/api/generated/AgentSnapshot'
+import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
 import type { RosterEntry } from '@/api/generated/RosterEntry'
 import type { SessionMetadataNotification } from '@/api/generated/SessionMetadataNotification'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
@@ -49,6 +51,49 @@ import { rpcNotifications } from '@/api/generated/rpcMethods'
 /** projectStore 的目录（项目会话绑定工作空间；惰性读快照） */
 function projectDir(): string | undefined {
   return useProjectStore.getState().dir ?? undefined
+}
+
+type SetState = (partial: Partial<AgentStore>) => void
+
+/** 按会话快照重建当前会话。切换会话、断线后补不上时都走这里 */
+function showSession(
+  set: SetState,
+  id: string,
+  snapshot: SessionSnapshot,
+  fallbackModel: string,
+) {
+  set({
+    ctx: { ...emptyContext(), sessionId: id, entries: entriesOf(snapshot.main_agent.history) },
+    model: snapshot.main_agent.config.model || fallbackModel,
+    agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
+    selectedAgent: 'main',
+  })
+}
+
+/** 按一个成员的快照重建当前视图。选中成员、断线后补不上时都走这里 */
+function showAgent(
+  set: SetState,
+  sessionId: string,
+  agentId: string,
+  snapshot: AgentSnapshot,
+) {
+  set({
+    ctx: {
+      ...emptyContext(),
+      sessionId,
+      entries: entriesOf(snapshot.history),
+      pendingApproval: snapshot.pending_approval
+        ? {
+            approvalId: snapshot.pending_approval.approval_id,
+            toolName: snapshot.pending_approval.tool_name,
+            message: snapshot.pending_approval.message,
+            suggestions: snapshot.pending_approval.suggestions,
+          }
+        : null,
+      pendingQuestions: snapshot.pending_question?.questions ?? [],
+    },
+    selectedAgent: agentId,
+  })
 }
 
 interface AgentStore {
@@ -69,6 +114,8 @@ interface AgentStore {
   switchProject(dir: string | null | undefined, opts?: { force?: boolean }): Promise<void>
   switchSession(id: string): Promise<void>
   selectAgent(id: string): Promise<void>
+  /** 断线重连后重新订阅当前会话 */
+  resubscribe(): Promise<void>
   destroySession(id: string): Promise<void>
   send(text: string): Promise<void>
   abort(): Promise<void>
@@ -101,6 +148,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // daemon 广播所有会话的事件：只认自己的 session_id（助手事件归 assistantStore）
     wsClient.onNotification(rpcNotifications.agent_event, (raw) => {
       const n = raw as AgentStreamEvent
+      rememberEvent(n)
       const { ctx, selectedAgent } = get()
       if (n.session_id === ctx.sessionId && n.agent_id === selectedAgent) {
         set({ ctx: applyEvent(ctx, n.event) })
@@ -117,6 +165,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       if (n.session_id === ctx.sessionId) {
         set({ ctx: applyEvent(ctx, errorToEvent(n)) })
       }
+    })
+    // 事件订阅跟着旧连接销毁，连接层重连上了要重新订阅
+    wsClient.onReconnect(() => {
+      void get().resubscribe()
     })
     await useModelStore.getState().init()
     if (!get().model) set({ model: useModelStore.getState().defaultModel })
@@ -179,48 +231,29 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   async switchSession(id) {
-    const snapshot = await subscribeSession(id)
-    const messages = protocolMessagesToSessionMessages(
-      snapshot.main_agent.history.entries.flatMap((entry) =>
-        entry.type === 'message' ? [entry.message] : [],
-      ),
-    )
-    resetEntrySeq()
-    set({
-      ctx: { ...emptyContext(), sessionId: id, entries: rebuildEntries(messages) },
-      model: snapshot.main_agent.config.model || get().model,
-      agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
-      selectedAgent: 'main',
-    })
+    showSession(set, id, await subscribeSession(id), get().model)
   },
 
   async selectAgent(agentId) {
     const { ctx, selectedAgent } = get()
     if (!ctx.sessionId || agentId === selectedAgent) return
-    const snapshot = await subscribeAgent(ctx.sessionId, agentId)
-    const messages = protocolMessagesToSessionMessages(
-      snapshot.history.entries.flatMap((entry) =>
-        entry.type === 'message' ? [entry.message] : [],
-      ),
-    )
-    resetEntrySeq()
-    set({
-      ctx: {
-        ...emptyContext(),
-        sessionId: ctx.sessionId,
-        entries: rebuildEntries(messages),
-        pendingApproval: snapshot.pending_approval
-          ? {
-              approvalId: snapshot.pending_approval.approval_id,
-              toolName: snapshot.pending_approval.tool_name,
-              message: snapshot.pending_approval.message,
-              suggestions: snapshot.pending_approval.suggestions,
-            }
-          : null,
-        pendingQuestions: snapshot.pending_question?.questions ?? [],
-      },
-      selectedAgent: agentId,
-    })
+    showAgent(set, ctx.sessionId, agentId, await subscribeAgent(ctx.sessionId, agentId))
+  },
+
+  async resubscribe() {
+    const { ctx, selectedAgent } = get()
+    if (!ctx.sessionId) return
+    // 订阅时已经带上了「看到第几条了」。续传上了，补发的事件自己会把界面接上；
+    // 没续传上，快照才是全部现状，按它重建
+    if (selectedAgent === 'main') {
+      const snapshot = await subscribeSession(ctx.sessionId)
+      if (snapshot.main_agent.resumed_from == null) {
+        showSession(set, ctx.sessionId, snapshot, get().model)
+      }
+    } else {
+      const snapshot = await subscribeAgent(ctx.sessionId, selectedAgent)
+      if (snapshot.resumed_from == null) showAgent(set, ctx.sessionId, selectedAgent, snapshot)
+    }
   },
 
   async destroySession(id) {

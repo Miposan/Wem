@@ -30,6 +30,7 @@ fn main() {
     for dir in dirs {
         export::<SessionSnapshot>(&dir);
         export::<AgentStreamEvent>(&dir);
+        export::<wem_protocol::agent::snapshot::EventCursor>(&dir);
         export::<SessionMetadataNotification>(&dir);
         export::<PluginManifest>(&dir);
         export::<TaskOutputResult>(&dir);

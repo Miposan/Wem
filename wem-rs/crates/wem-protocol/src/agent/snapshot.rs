@@ -54,6 +54,14 @@ pub struct AgentHistoryPage {
     pub next_cursor: Option<String>,
 }
 
+/// 订阅者已经看到哪儿了。重连时带上它，内核从下一条开始补发
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EventCursor {
+    pub epoch: String,
+    #[ts(type = "number")]
+    pub seq: u64,
+}
+
 /// 当前 Agent 的完整可恢复状态。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct AgentSnapshot {
@@ -72,6 +80,10 @@ pub struct AgentSnapshot {
     pub stream_epoch: String,
     #[ts(type = "number")]
     pub last_seq: u64,
+    /// 续传生效时，记下「从第几条之后开始补发」。None 表示这次订阅没有续传，
+    /// 快照就是全部现状，客户端要按它重建
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_approval: Option<PendingApprovalSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

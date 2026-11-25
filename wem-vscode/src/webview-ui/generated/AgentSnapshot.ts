@@ -16,4 +16,9 @@ export type AgentSnapshot = { session_id: string, agent_id: string, kind: AgentK
  * 这个成员的运行状态；None = 休眠（运行时已释放，无状态可读）。
  * 客户端据此判断「能不能直接派活」：`is_some()` 即可以，`None` 要先唤醒
  */
-run_state: AgentRunState | null, config: AgentConfig, history: AgentHistoryPage, stream_epoch: string, last_seq: number, pending_approval: PendingApprovalSnapshot | null, pending_question: PendingQuestionSnapshot | null, usage: AgentUsageSnapshot, last_run: RunEnded | null, };
+run_state: AgentRunState | null, config: AgentConfig, history: AgentHistoryPage, stream_epoch: string, last_seq: number,
+/**
+ * 续传生效时，记下「从第几条之后开始补发」。None 表示这次订阅没有续传，
+ * 快照就是全部现状，客户端要按它重建
+ */
+resumed_from: bigint | null, pending_approval: PendingApprovalSnapshot | null, pending_question: PendingQuestionSnapshot | null, usage: AgentUsageSnapshot, last_run: RunEnded | null, };

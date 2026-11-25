@@ -170,15 +170,67 @@ impl SnapshotWatermark {
     }
 }
 
+/// 订阅时带上了「我看到第 seq 条了」：从事件流里把之后的事件取出来，交给转发任务
+/// 先补发。取不到就不补，水位回到快照的那一条，客户端按快照重建。
+/// 交回的是水位、要补发的事件、以及有没有续传上（续传上了记的是从第几条之后）
+async fn resume_or_snapshot(
+    sessions: &Arc<SessionManager>,
+    session_id: &str,
+    agent_id: &str,
+    since: Option<&Value>,
+    snapshot_epoch: &str,
+    snapshot_last_seq: u64,
+) -> (SnapshotWatermark, Vec<AgentStreamEvent>, Option<u64>) {
+    let fallback = || {
+        (
+            SnapshotWatermark::new(snapshot_epoch.to_string(), snapshot_last_seq),
+            Vec::new(),
+            None,
+        )
+    };
+    // 位置认不出来就当没带：退回快照，不让一个坏参数把订阅挡住
+    let Some(cursor) = since.and_then(|value| {
+        serde_json::from_value::<wem_protocol::agent::snapshot::EventCursor>(value.clone()).ok()
+    }) else {
+        return fallback();
+    };
+    match sessions
+        .replay_agent_events(session_id, agent_id, &cursor.epoch, cursor.seq)
+        .await
+    {
+        // 水位记在补发的最后一条上：转发任务接着发实时事件时，这几条不会再发一遍
+        Some(events) => {
+            let last = events.last().map_or(cursor.seq, |event| event.seq);
+            (
+                SnapshotWatermark::new(cursor.epoch, last),
+                events,
+                Some(cursor.seq),
+            )
+        }
+        None => fallback(),
+    }
+}
+
 /// 单个 Agent 订阅的转发任务。
 async fn forward_agent_events(
     mut events: broadcast::Receiver<AgentStreamEvent>,
     watermark: SnapshotWatermark,
+    replay: Vec<AgentStreamEvent>,
     session_id: String,
     agent_id: String,
     sink: WsSink,
     closed: CancellationToken,
 ) {
+    // 先把断线期间没看到的事件按序补上，再接实时流。两段之间不丢不重：订阅在取
+    // 补发内容之前就建立了，重叠的那部分由水位挡掉
+    for event in replay {
+        if matches!(
+            notify(&sink, wem_protocol::rpc::notifications::AGENT_EVENT, &event).await,
+            SendOutcome::Closed
+        ) {
+            return;
+        }
+    }
     loop {
         tokio::select! {
             received = events.recv() => match received {
@@ -341,7 +393,7 @@ async fn handle_text(
                     )
                     .await;
                 };
-                let snapshot = match state
+                let mut snapshot = match state
                     .daemon
                     .session_manager
                     .session_snapshot(session_id)
@@ -353,10 +405,16 @@ async fn handle_text(
                             .await;
                     }
                 };
-                let watermark = SnapshotWatermark::new(
-                    snapshot.main_agent.stream_epoch.clone(),
+                let (watermark, replay, resumed) = resume_or_snapshot(
+                    &state.daemon.session_manager,
+                    session_id,
+                    wem_protocol::agent::config::MAIN_AGENT_ID,
+                    req.params.get("since"),
+                    &snapshot.main_agent.stream_epoch,
                     snapshot.main_agent.last_seq,
-                );
+                )
+                .await;
+                snapshot.main_agent.resumed_from = resumed;
                 // 两路订阅各持一个令牌：session.subscribe 同时开「元数据」与
                 // 「主 Agent 事件」两条转发。若共用一个令牌，后续
                 // agent.subscribe 替换 agent:<sid>:main 键时会 cancel 掉它，
@@ -385,6 +443,7 @@ async fn handle_text(
                 tokio::spawn(forward_agent_events(
                     events,
                     watermark,
+                    replay,
                     session_id.to_string(),
                     wem_protocol::agent::config::MAIN_AGENT_ID.to_string(),
                     sink.clone(),
@@ -470,21 +529,30 @@ async fn handle_text(
                             .unwrap_or(DEFAULT_HISTORY_LIMIT) as usize,
                     )
                     .await;
-                let snapshot = match snapshot {
+                let mut snapshot = match snapshot {
                     Ok(snapshot) => snapshot,
                     Err(e) => {
                         return reply(sink, app_error_to_response(req.id, map_snapshot_error(e)))
                             .await;
                     }
                 };
-                let watermark =
-                    SnapshotWatermark::new(snapshot.stream_epoch.clone(), snapshot.last_seq);
+                let (watermark, replay, resumed) = resume_or_snapshot(
+                    &state.daemon.session_manager,
+                    session_id,
+                    agent_id,
+                    req.params.get("since"),
+                    &snapshot.stream_epoch,
+                    snapshot.last_seq,
+                )
+                .await;
+                snapshot.resumed_from = resumed;
                 let token = closed.child_token();
                 let key = format!("agent:{session_id}:{agent_id}");
                 subscriptions.replace(key, token.clone()).await;
                 tokio::spawn(forward_agent_events(
                     events,
                     watermark,
+                    replay,
                     session_id.to_string(),
                     agent_id.to_string(),
                     sink.clone(),
@@ -833,6 +901,7 @@ mod tests {
         let task = tokio::spawn(forward_agent_events(
             events_rx,
             SnapshotWatermark::new("e1".into(), 2),
+            Vec::new(),
             "s".into(),
             "main".into(),
             sink,
@@ -859,6 +928,50 @@ mod tests {
             serde_json::from_value(value["params"].clone()).expect("事件可解码");
         assert_eq!(forwarded.seq, 3, "水位内的事件不转发");
         assert!(outbox.try_recv().is_err(), "被水位覆盖的事件不该再有帧");
+        closed.cancel();
+        let _ = task.await;
+    }
+
+    /// 从一帧通知里取出事件的序号
+    fn frame_seq(frame: axum::extract::ws::Message) -> u64 {
+        let axum::extract::ws::Message::Text(text) = frame else {
+            panic!("应为文本帧");
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).expect("JSON 帧");
+        serde_json::from_value::<AgentStreamEvent>(value["params"].clone())
+            .expect("事件可解码")
+            .seq
+    }
+
+    /// 断线期间没看到的事件先按序补上，再接实时流。补发的最后一条就是水位：
+    /// 实时流里和它重叠的那一条不再发一遍
+    #[tokio::test]
+    async fn forward_replays_missed_events_before_the_live_stream() {
+        let (events_tx, events_rx) = broadcast::channel(8);
+        let (sink, mut outbox) = mpsc::channel(8);
+        let closed = CancellationToken::new();
+        let task = tokio::spawn(forward_agent_events(
+            events_rx,
+            SnapshotWatermark::new("e1".into(), 2),
+            vec![stream_event("e1", 1), stream_event("e1", 2)],
+            "s".into(),
+            "main".into(),
+            sink,
+            closed.clone(),
+        ));
+        events_tx.send(stream_event("e1", 2)).expect("通道开");
+        events_tx.send(stream_event("e1", 3)).expect("通道开");
+
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outbox.recv())
+                .await
+                .expect("应有转发帧")
+                .expect("通道开");
+            seen.push(frame_seq(frame));
+        }
+        assert_eq!(seen, [1, 2, 3], "先补发 1、2，再转发实时的 3");
+        assert!(outbox.try_recv().is_err(), "和补发重叠的那一条不该再发");
         closed.cancel();
         let _ = task.await;
     }

@@ -17,6 +17,10 @@ import type {
 import type { AgentSnapshot } from './generated/AgentSnapshot'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
+import { adoptSnapshot, cursorOf } from './resume'
+
+/** 协议里主 agent 固定叫 main */
+const MAIN_AGENT = 'main'
 
 // ─── 聊天消息（本地 UI 状态） ───
 
@@ -158,9 +162,14 @@ export async function listProjects(): Promise<
   return r.projects ?? []
 }
 
-/** 建立 Session 订阅并取原子快照。 */
+/** 建立 Session 订阅并取快照。带上「看到第几条了」：内核补得上就接着补发 */
 export async function subscribeSession(id: string): Promise<SessionSnapshot> {
-  return wsClient.rpc<SessionSnapshot>(rpcMethods.session_subscribe, { session_id: id })
+  const snapshot = await wsClient.rpc<SessionSnapshot>(rpcMethods.session_subscribe, {
+    session_id: id,
+    since: cursorOf(id, MAIN_AGENT),
+  })
+  adoptSnapshot(id, MAIN_AGENT, snapshot.main_agent)
+  return snapshot
 }
 
 export async function subscribeAgent(
@@ -169,12 +178,15 @@ export async function subscribeAgent(
   cursor?: string,
   limit = 100,
 ): Promise<AgentSnapshot> {
-  return wsClient.rpc<AgentSnapshot>(rpcMethods.agent_subscribe, {
+  const snapshot = await wsClient.rpc<AgentSnapshot>(rpcMethods.agent_subscribe, {
     session_id: sessionId,
     agent_id: agentId,
     cursor,
     limit,
+    since: cursorOf(sessionId, agentId),
   })
+  adoptSnapshot(sessionId, agentId, snapshot)
+  return snapshot
 }
 
 // ─── Chat ───

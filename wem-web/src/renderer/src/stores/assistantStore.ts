@@ -11,6 +11,7 @@
  */
 import { create } from 'zustand'
 import { wsClient } from '@/api/ws'
+import { rememberEvent } from '@/api/resume'
 import {
   createSession,
   subscribeSession,
@@ -30,17 +31,26 @@ import {
   applyEvent,
   emptyContext,
   nextId,
-  rebuildEntries,
+  entriesOf,
   resetEntrySeq,
-  protocolMessagesToSessionMessages,
   thinkingToRpc,
   errorToEvent,
   type Entry,
 } from '@/stores/chat-kit'
 import type { AgentErrorNotification } from '@/api/types'
 import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
+import type { SessionSnapshot } from '@/api/generated/SessionSnapshot'
 import { rpcNotifications } from '@/api/generated/rpcMethods'
 import type { ApprovalDecision } from '@/api/types'
+
+type SetState = (partial: Partial<AssistantStore>) => void
+
+/** 按会话快照重建当前会话。打开时、断线后补不上时都走这里 */
+function showSession(set: SetState, id: string, snapshot: SessionSnapshot) {
+  set({
+    ctx: { ...emptyContext(), sessionId: id, entries: entriesOf(snapshot.main_agent.history) },
+  })
+}
 
 interface AssistantStore {
   ctx: SessionContext
@@ -50,6 +60,8 @@ interface AssistantStore {
   init(): Promise<void>
   /** 恢复单会话：最近全局会话或新建（幂等；外部入口只管开 tab） */
   resume(): Promise<void>
+  /** 断线重连后重新订阅当前会话 */
+  resubscribe(): Promise<void>
   send(text: string): Promise<void>
   abort(): Promise<void>
   approve(decision: ApprovalDecision): Promise<void>
@@ -78,6 +90,7 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
     // daemon 广播所有会话的事件：只认自己的 session_id
     wsClient.onNotification(rpcNotifications.agent_event, (raw) => {
       const n = raw as AgentStreamEvent
+      rememberEvent(n)
       const { ctx } = get()
       if (n.session_id === ctx.sessionId && n.agent_id === 'main') {
         set({ ctx: applyEvent(ctx, n.event) })
@@ -90,6 +103,10 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
         set({ ctx: applyEvent(ctx, errorToEvent(n)) })
       }
     })
+    // 事件订阅跟着旧连接销毁，连接层重连上了要重新订阅
+    wsClient.onReconnect(() => {
+      void get().resubscribe()
+    })
     await useModelStore.getState().init()
     if (!get().model) set({ model: useModelStore.getState().defaultModel })
     await get().resume()
@@ -100,14 +117,7 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
     const all = await listSessionSummaries().catch(() => [])
     const latest = all.find((s) => !s.workspace)
     if (latest) {
-      const snapshot = await subscribeSession(latest.id)
-      const messages = protocolMessagesToSessionMessages(
-        snapshot.main_agent.history.entries.flatMap((entry) =>
-          entry.type === 'message' ? [entry.message] : [],
-        ),
-      )
-      resetEntrySeq()
-      set({ ctx: { ...emptyContext(), sessionId: latest.id, entries: rebuildEntries(messages) } })
+      showSession(set, latest.id, await subscribeSession(latest.id))
     } else {
       const { thinking } = get()
       const { sessionId } = await createSession({
@@ -119,6 +129,14 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
       resetEntrySeq()
       set({ ctx: { ...emptyContext(), sessionId } })
     }
+  },
+
+  async resubscribe() {
+    const { ctx } = get()
+    if (!ctx.sessionId) return
+    // 续传上了就不动，等补发的事件；没续传上才按快照重建
+    const snapshot = await subscribeSession(ctx.sessionId)
+    if (snapshot.main_agent.resumed_from == null) showSession(set, ctx.sessionId, snapshot)
   },
 
   async send(text) {

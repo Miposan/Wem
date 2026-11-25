@@ -1055,6 +1055,21 @@ impl SessionManager {
         self.get_session(id).map(|s| s.event_sender())
     }
 
+    /// 补发某个成员的事件流里，seq 之后到现在的事件。纪元对不上或者隔得太久，
+    /// 交回 None，调用方退回让客户端按快照重建
+    pub async fn replay_agent_events(
+        &self,
+        id: &str,
+        agent_id: &str,
+        epoch: &str,
+        seq: u64,
+    ) -> Option<Vec<wem_protocol::agent::event::AgentStreamEvent>> {
+        self.get_session(id)?
+            .agent_stream(agent_id)
+            .await?
+            .replay_since(epoch, seq)
+    }
+
     /// 订阅单个会话的实时事件（本模块测试直订用；daemon 走 get_event_sender）
     #[cfg(test)]
     pub(super) fn subscribe_session_events(
