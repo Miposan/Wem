@@ -19,7 +19,7 @@
 
 改标题会换文件名，换文件夹会挪文件。都是新文件写好、索引更新之后，才删旧文件。旧文件删不掉不算失败，比如它正被别的程序开着，日志里记一条。下一次扫描会把它认成这一篇的副本，不进索引。
 
-实现放在 `wem-knowledge/src/workspace.rs` 的 `edit`、`write` 和 `delete`。
+实现放在 `wem-knowledge/src/workspace/` 的 `documents.rs`（`edit`）和 `lifecycle.rs`（`write`、`delete`）。
 
 ## 二、一步操作怎么说
 
@@ -38,7 +38,7 @@
 
 比如把一个段落放进列表，会被拒绝，因为列表里只能放列表项。给标题的级别设成 9，也会被拒绝。
 
-实现放在 `wem-knowledge/src/ops.rs` 和 `rules.rs`。
+实现放在 `wem-knowledge/src/editing/` 下的 `ops.rs` 和 `rules.rs`。
 
 ## 三、版本号
 
