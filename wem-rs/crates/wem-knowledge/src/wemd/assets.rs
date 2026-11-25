@@ -3,7 +3,8 @@
 //! 资源的 ID 是内容 SHA-256 的前 128 位，写成 32 个小写十六进制字符。
 //! 同一张图贴两次，两个块引用同一个 ID，包里只有一个条目。
 //! 读的时候重算哈希，对不上就知道内容坏了。
-//! 扩展名从 MIME 类型来；没有 MIME 的，从内容的前几个字节认。
+//! 包里只记扩展名：放进去时从 MIME 类型来，没有 MIME 的从内容的前几个字节认；
+//! 交出去时的 MIME 类型从扩展名认回来。
 
 use sha2::{Digest, Sha256};
 
@@ -78,9 +79,34 @@ impl Asset {
             .to_string();
         Self { bytes, extension }
     }
+
+    /// 交出去时当什么类型。包里只记扩展名，所以类型从扩展名认回来，不另存一份；
+    /// 认不出的按二进制流交。
+    pub fn mime(&self) -> &'static str {
+        mime_for_extension(&self.extension).unwrap_or("application/octet-stream")
+    }
 }
 
-/// 常见的 MIME 类型对应的扩展名。参数（分号后面那截）和大小写不影响判断。
+/// 常见的 MIME 类型和扩展名的对照，两头都查：放进资源时由 MIME 定扩展名，
+/// 交出去时由扩展名定 MIME。所以每种扩展名只对应一种 MIME。
+const MIME_EXTENSIONS: [(&str, &str); 14] = [
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/gif", "gif"),
+    ("image/webp", "webp"),
+    ("image/svg+xml", "svg"),
+    ("image/bmp", "bmp"),
+    ("audio/mpeg", "mp3"),
+    ("audio/wav", "wav"),
+    ("audio/ogg", "ogg"),
+    ("audio/mp4", "m4a"),
+    ("video/mp4", "mp4"),
+    ("video/webm", "webm"),
+    ("application/pdf", "pdf"),
+    ("text/plain", "txt"),
+];
+
+/// 参数（分号后面那截）和大小写不影响判断。
 fn extension_for_mime(mime: &str) -> Option<&'static str> {
     let essence = mime
         .split(';')
@@ -88,22 +114,23 @@ fn extension_for_mime(mime: &str) -> Option<&'static str> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    Some(match essence.as_str() {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/svg+xml" => "svg",
-        "audio/mpeg" | "audio/mp3" => "mp3",
-        "audio/wav" | "audio/x-wav" => "wav",
-        "audio/ogg" => "ogg",
-        "audio/mp4" => "m4a",
-        "video/mp4" => "mp4",
-        "video/webm" => "webm",
-        "application/pdf" => "pdf",
-        "text/plain" => "txt",
-        _ => return None,
-    })
+    // 浏览器和操作系统给这两种类型起过别名
+    let essence = match essence.as_str() {
+        "audio/mp3" => "audio/mpeg",
+        "audio/x-wav" => "audio/wav",
+        other => other,
+    };
+    MIME_EXTENSIONS
+        .iter()
+        .find(|(known, _)| *known == essence)
+        .map(|(_, extension)| *extension)
+}
+
+fn mime_for_extension(extension: &str) -> Option<&'static str> {
+    MIME_EXTENSIONS
+        .iter()
+        .find(|(_, known)| *known == extension)
+        .map(|(mime, _)| *mime)
 }
 
 /// 从内容的前几个字节认出常见格式，给没有 MIME 的资源定扩展名。
@@ -203,6 +230,20 @@ mod tests {
         assert_eq!(extension_for_mime("image/PNG; charset=binary"), Some("png"));
         assert_eq!(extension_for_mime(" text/plain "), Some("txt"));
         assert_eq!(extension_for_mime("application/x-unknown"), None);
+    }
+
+    #[test]
+    fn an_asset_is_served_as_the_mime_its_extension_came_from() {
+        assert_eq!(Asset::new(PNG.to_vec(), None).mime(), "image/png");
+        assert_eq!(
+            Asset::new(b"hello".to_vec(), Some("text/plain")).mime(),
+            "text/plain"
+        );
+        assert_eq!(
+            Asset::new(b"hello".to_vec(), Some("application/x-unknown")).mime(),
+            "application/octet-stream",
+            "认不出的类型放进去时成了 bin，交出去就是二进制流"
+        );
     }
 
     #[test]

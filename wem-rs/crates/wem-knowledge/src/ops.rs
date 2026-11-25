@@ -65,10 +65,18 @@ pub fn update(tree: &mut DocTree, block_id: &str, change: BlockChange) -> Result
             if let Some(reference) = change.reference {
                 node.reference = reference;
             }
-            for key in &change.remove_props {
-                node.props.remove(key);
+            if let Some(keys) = &change.remove_props {
+                for key in keys {
+                    node.props.remove(key);
+                }
             }
-            node.props.extend(change.set_props);
+            if let Some(props) = &change.set_props {
+                node.props.extend(
+                    props
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+            }
         });
     finish(tree, before, outcome)
 }
@@ -360,7 +368,7 @@ mod tests {
             "p1",
             BlockChange {
                 block_type: Some("heading".into()),
-                set_props: serde_json::from_str(r#"{"level":2,"custom-x":"留"}"#).unwrap(),
+                set_props: Some(serde_json::from_str(r#"{"level":2,"custom-x":"留"}"#).unwrap()),
                 ..BlockChange::default()
             },
         )
@@ -373,7 +381,7 @@ mod tests {
             &mut tree,
             "p1",
             BlockChange {
-                remove_props: vec!["custom-x".into()],
+                remove_props: Some(vec!["custom-x".into()]),
                 content: Some(None),
                 ..BlockChange::default()
             },
@@ -406,7 +414,7 @@ mod tests {
                 "p1",
                 BlockChange {
                     block_type: Some("heading".into()),
-                    set_props: serde_json::from_str(r#"{"level":9}"#).unwrap(),
+                    set_props: Some(serde_json::from_str(r#"{"level":9}"#).unwrap()),
                     ..BlockChange::default()
                 }
             )),

@@ -1,12 +1,16 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use dashmap::DashMap;
 
+use crate::error::AppError;
 use crate::init::DaemonContext;
+use crate::knowledge::Knowledge;
 use crate::settings;
 use crate::ws::{self, WsSink};
 
@@ -34,8 +38,13 @@ pub(crate) fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsS
             },
         });
 
+    let asset_routes = Router::new()
+        .route("/assets/{doc_id}/{asset_id}", get(asset))
+        .with_state(ctx.knowledge.clone());
+
     Router::new()
         .route("/api/v1/health", get(health))
+        .merge(asset_routes)
         .merge(ws_routes)
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
 }
@@ -47,6 +56,30 @@ async fn health() -> Json<serde_json::Value> {
         "status": "ok",
         "version": wem_protocol::GIT_VERSION,
     }))
+}
+
+/// GET /assets/{doc_id}/{asset_id} — 一篇文档里的一份资源，按原始字节交回去，
+/// 类型用资源自己的 MIME。文档或资源找不到回 404，包打不开回 500。
+///
+/// 不占空间的锁：编辑器里每张图都来这里取一次，不该排在一个正在改文档的人后面。
+async fn asset(
+    State(knowledge): State<Arc<Knowledge>>,
+    Path((doc_id, asset_id)): Path<(String, String)>,
+) -> Response {
+    match knowledge.space().asset(&doc_id, &asset_id) {
+        Ok(asset) => (
+            [(header::CONTENT_TYPE, asset.mime().to_string())],
+            asset.bytes,
+        )
+            .into_response(),
+        Err(error) => match AppError::from(error) {
+            AppError::NotFound(_) => StatusCode::NOT_FOUND.into_response(),
+            other => {
+                tracing::warn!(%other, "读资源失败");
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        },
+    }
 }
 
 /// 启动 daemon 服务。生命周期由客户端驱动：无客户端连接且无活干连续
@@ -127,6 +160,62 @@ impl RetirementClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 一个建在临时目录里的知识库，里面一篇文档带着一张图。交回目录、知识库、文档 ID 和资源 ID。
+    async fn knowledge_with_asset() -> (tempfile::TempDir, Arc<Knowledge>, String, String) {
+        use wem_knowledge::index::IndexStore;
+
+        let root = tempfile::tempdir().unwrap();
+        let knowledge = Knowledge::open(
+            root.path(),
+            IndexStore::open(wem_agent::repo::init_memory_db()).unwrap(),
+        )
+        .unwrap();
+        let created = knowledge
+            .with_space(|space| space.create("", "笔记"))
+            .unwrap();
+        let doc_id = created.document.id.clone();
+        let put = knowledge
+            .with_space(|space| {
+                space.put_asset(&doc_id, None, b"\x89PNG\r\n\x1a\n\x00".to_vec(), None)
+            })
+            .unwrap();
+        (root, knowledge, doc_id, put.asset_id)
+    }
+
+    #[tokio::test]
+    async fn an_asset_is_served_with_its_mime_or_404() {
+        let (_root, knowledge, doc_id, asset_id) = knowledge_with_asset().await;
+
+        let response = asset(
+            State(knowledge.clone()),
+            Path((doc_id.clone(), asset_id.clone())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "image/png",
+            "没有给 MIME，类型从内容的头几个字节认出来"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), b"\x89PNG\r\n\x1a\n\x00");
+
+        let missing = asset(
+            State(knowledge.clone()),
+            Path((doc_id.clone(), "0".repeat(32))),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND, "没有这个资源");
+        let odd = asset(State(knowledge), Path((doc_id, "不是资源 ID".to_string()))).await;
+        assert_eq!(
+            odd.status(),
+            StatusCode::NOT_FOUND,
+            "ID 的形状不对也是找不到"
+        );
+    }
 
     /// 连续空置才退休：中途忙碌重置计时；到点触发
     #[test]

@@ -12,7 +12,9 @@ use wem_protocol::agent::snapshot::TaskOutputResult;
 use wem_protocol::plugin::PluginManifest;
 
 use wem_protocol::knowledge::{
-    BlockChange, DocumentSnapshot, DocumentSummary, Position, SearchHit,
+    AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlocksLookupParams,
+    BlocksLookupResult, BlocksRefsParams, BlocksRefsResult, DocumentSnapshot, DocumentSummary,
+    Position, SearchHit,
 };
 use wem_protocol::rpc::{methods, notifications};
 
@@ -37,6 +39,14 @@ fn main() {
         export::<SearchHit>(&dir);
         export::<Position>(&dir);
         export::<BlockChange>(&dir);
+        export::<Backlink>(&dir);
+        export::<BlocksRefsParams>(&dir);
+        export::<BlocksRefsResult>(&dir);
+        export::<BlockLookup>(&dir);
+        export::<BlocksLookupParams>(&dir);
+        export::<BlocksLookupResult>(&dir);
+        export::<AssetsPutParams>(&dir);
+        export::<AssetsPutResult>(&dir);
         let method_entries = methods::ALL
             .iter()
             .map(|value| format!("  {}: {:?},", ts_ident(value), value))

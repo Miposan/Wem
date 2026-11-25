@@ -37,6 +37,9 @@ pub enum BlockType {
     CodeBlock,
     /// content 是 LaTeX。
     MathBlock,
+    /// content 是源码，由前端按 renderer 画出来，图表和可交互的动画是这类。
+    /// renderer 和 height 在 props 里。
+    Render,
     ThematicBreak,
 
     // ─── 引用块：ref 字段指向别的东西 ────────────────────────────
@@ -74,6 +77,7 @@ impl BlockType {
                 | Self::Paragraph
                 | Self::CodeBlock
                 | Self::MathBlock
+                | Self::Render
                 | Self::ThematicBreak
         )
     }
@@ -114,6 +118,7 @@ impl BlockType {
             Self::Paragraph => "paragraph",
             Self::CodeBlock => "code_block",
             Self::MathBlock => "math_block",
+            Self::Render => "render",
             Self::ThematicBreak => "thematic_break",
             Self::Image => "image",
             Self::Audio => "audio",
@@ -134,7 +139,7 @@ impl BlockType {
 mod tests {
     use super::BlockType;
 
-    const ALL: [BlockType; 17] = [
+    const ALL: [BlockType; 18] = [
         BlockType::Heading,
         BlockType::List,
         BlockType::ListItem,
@@ -144,6 +149,7 @@ mod tests {
         BlockType::Paragraph,
         BlockType::CodeBlock,
         BlockType::MathBlock,
+        BlockType::Render,
         BlockType::ThematicBreak,
         BlockType::Image,
         BlockType::Audio,
@@ -185,6 +191,14 @@ mod tests {
             assert!(t.is_structural(), "{t:?} 是容器");
             assert!(!t.is_leaf(), "{t:?} 不是叶子");
         }
+    }
+
+    /// 展示块的正文是源码：不是文本块，全文索引和链接抽取都不收它
+    #[test]
+    fn a_render_block_is_a_leaf_whose_source_is_not_text() {
+        assert!(BlockType::Render.is_leaf());
+        assert!(!BlockType::Render.is_text());
+        assert_eq!(BlockType::Render.as_str(), "render");
     }
 
     #[test]

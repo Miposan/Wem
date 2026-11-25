@@ -550,6 +550,8 @@ fn namespace_of(method: &str) -> Option<&'static str> {
         Some("agent")
     } else if method.starts_with(m::DOCUMENTS_PREFIX) {
         Some("documents")
+    } else if method.starts_with(m::ASSETS_PREFIX) {
+        Some("assets")
     } else if method.starts_with(m::BLOCKS_PREFIX) {
         Some("blocks")
     } else {
@@ -570,6 +572,8 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
         Some("documents") => {
             knowledge_rpc::handle_document(&req.method, &req.params, &state.knowledge)
         }
+        // 资源进包要改文件，和改文档一样走空间的锁
+        Some("assets") => knowledge_rpc::handle_asset(&req.method, &req.params, &state.knowledge),
         Some("blocks") => knowledge_rpc::handle_block(&req.method, &req.params, &state.knowledge),
         _ => Err(AppError::MethodNotFound(format!(
             "未知 method: {}",
@@ -635,6 +639,15 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T
     // 零拷贝：&Value 本身实现 Deserializer，不复制整棵参数树
     //（audio.transcribe 的 audio_b64 上限 10 MB，clone 会多一份完整副本）
     T::deserialize(params).map_err(|e| AppError::BadRequest(format!("参数错误: {e}")))
+}
+
+/// URL-safe 与标准两种字母表都接受（客户端实现自由）。音频和资源都用它解。
+pub(crate) fn decode_base64(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    use base64::Engine;
+    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(text) {
+        return Ok(bytes);
+    }
+    base64::engine::general_purpose::URL_SAFE.decode(text)
 }
 
 pub(crate) fn to_value<T: serde::Serialize>(v: T) -> Result<Value, AppError> {

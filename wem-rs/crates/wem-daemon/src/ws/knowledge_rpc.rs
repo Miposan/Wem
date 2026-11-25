@@ -1,4 +1,4 @@
-//! documents.* / blocks.* 的处理：解参数，调空间，交结果。
+//! documents.* / blocks.* / assets.* 的处理：解参数，调空间或索引，交结果。
 //!
 //! 这里没有业务规则。树合不合法、位置找不找得到、版本新不新，都是空间和块操作的事，
 //! 它们报的错由 AppError 翻译成错误码。
@@ -6,19 +6,23 @@
 //! 一篇文档是一棵块树。打开它拿整棵树。每个改动做完，把新的树和新的版本号一起交回来，
 //! 调用方不用自己算改动落在了哪里。
 //!
+//! 查反链、搜正文只碰索引，取块只碰索引和包，都不占空间的锁：一个正在改文档的人
+//! 不该挡住别人看反链和预览。
+//!
 //! 改动的请求都可以带 version，是调用方读到的版本。带了，而文档此后被别人改过，
 //! 请求就被拒绝。人的操作按锚点生效，不带它；AI 的操作应该带。
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wem_knowledge::index::DocEntry;
+use wem_knowledge::index::{DocEntry, RefKind};
 use wem_knowledge::ops::{self, OpError};
 use wem_protocol::knowledge::{
-    BlockChange, BlockNode, DocTree, DocumentSummary, Position, SearchHit,
+    AssetsPutParams, BlockChange, BlockNode, BlocksLookupParams, BlocksLookupResult,
+    BlocksRefsParams, BlocksRefsResult, DocTree, DocumentSummary, Position, SearchHit,
 };
 use wem_protocol::rpc::methods as m;
 
-use super::handler::{decode, to_value};
+use super::handler::{decode, decode_base64, to_value};
 use crate::error::AppError;
 use crate::knowledge::{Knowledge, KnowledgeEvent};
 
@@ -201,6 +205,51 @@ pub(super) fn handle_block(
                     .search(&p.query, p.doc_id.as_deref(), limit)?;
             to_value(json!({ "hits": hits }))
         }
+        m::BLOCKS_REFS => {
+            let p: BlocksRefsParams = decode(params)?;
+            // 按块查和按文档查二选一
+            let (target, kind) = match (p.block_id, p.doc_id) {
+                (Some(block_id), None) => (block_id, RefKind::Block),
+                (None, Some(doc_id)) => (doc_id, RefKind::Doc),
+                _ => {
+                    return Err(AppError::BadRequest(
+                        "block_id 和 doc_id 要给且只给一个".to_string(),
+                    ));
+                }
+            };
+            to_value(BlocksRefsResult {
+                refs: knowledge.index().refs_to(&target, kind)?,
+            })
+        }
+        m::BLOCKS_LOOKUP => {
+            let p: BlocksLookupParams = decode(params)?;
+            to_value(BlocksLookupResult {
+                blocks: knowledge.space().lookup(&p.block_ids)?,
+            })
+        }
+        _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
+    }
+}
+
+// ─── assets ──────────────────────────────────────────────────────
+
+/// assets.<method> 的处理。
+pub(super) fn handle_asset(
+    method: &str,
+    params: &Value,
+    knowledge: &Knowledge,
+) -> Result<Value, AppError> {
+    match method {
+        m::ASSETS_PUT => {
+            let p: AssetsPutParams = decode(params)?;
+            let bytes = decode_base64(&p.data)
+                .map_err(|error| AppError::BadRequest(format!("data 解不开 base64: {error}")))?;
+            let put = knowledge.with_space(|space| {
+                space.put_asset(&p.doc_id, p.version.as_deref(), bytes, p.mime.as_deref())
+            })?;
+            knowledge.announce(KnowledgeEvent::Changed(p.doc_id));
+            to_value(put)
+        }
         _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
     }
 }
@@ -239,10 +288,13 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use base64::Engine;
     use wem_knowledge::index::IndexStore;
     use wem_knowledge::wemd::Package;
 
     use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
 
     /// 一个建在临时目录里的知识库。先声明它、后声明目录的，目录才能在监听停了之后删掉。
     fn knowledge(root: &Path) -> Arc<Knowledge> {
@@ -256,6 +308,8 @@ mod tests {
     fn call(method: &str, params: Value, knowledge: &Knowledge) -> Result<Value, AppError> {
         if method.starts_with(m::BLOCKS_PREFIX) {
             handle_block(method, &params, knowledge)
+        } else if method.starts_with(m::ASSETS_PREFIX) {
+            handle_asset(method, &params, knowledge)
         } else {
             handle_document(method, &params, knowledge)
         }
@@ -453,6 +507,158 @@ mod tests {
             call(m::DOCUMENTS_GET, json!({ "doc_id": doc_id }), &knowledge).unwrap(),
             second,
             "被拒绝的改动没有落下"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_asset_can_be_put_into_a_document_and_read_back() {
+        let root = tempfile::tempdir().unwrap();
+        let knowledge = knowledge(root.path());
+        let doc = create(&knowledge, "笔记");
+        let doc_id = doc["document"]["id"].as_str().unwrap();
+        let mut events = knowledge.subscribe();
+
+        let data = base64::engine::general_purpose::STANDARD.encode(PNG);
+        let put = call(
+            m::ASSETS_PUT,
+            json!({ "doc_id": doc_id, "mime": "image/png", "data": data }),
+            &knowledge,
+        )
+        .unwrap();
+        let asset_id = put["asset_id"].as_str().unwrap();
+        assert_eq!(asset_id.len(), 32);
+        assert!(
+            asset_id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+        assert_eq!(put["snapshot"], doc, "正文没动，交回的还是这一版");
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            KnowledgeEvent::Changed(id) if id == doc_id
+        ));
+
+        let asset = knowledge.space().asset(doc_id, asset_id).unwrap();
+        assert_eq!(asset.bytes, PNG);
+        assert_eq!(asset.mime(), "image/png");
+
+        // 同一份内容再放一次，还是同一个 ID
+        let again = call(
+            m::ASSETS_PUT,
+            json!({ "doc_id": doc_id, "data": data }),
+            &knowledge,
+        )
+        .unwrap();
+        assert_eq!(again["asset_id"], put["asset_id"]);
+
+        let bad = call(
+            m::ASSETS_PUT,
+            json!({ "doc_id": doc_id, "data": "***" }),
+            &knowledge,
+        )
+        .unwrap_err();
+        assert!(matches!(bad, AppError::BadRequest(_)), "{bad}");
+    }
+
+    #[tokio::test]
+    async fn backlinks_come_back_with_the_text_and_title_of_the_referrer() {
+        let root = tempfile::tempdir().unwrap();
+        let knowledge = knowledge(root.path());
+        let one = create(&knowledge, "甲");
+        let two = create(&knowledge, "乙");
+        let one_id = one["document"]["id"].as_str().unwrap();
+        let two_id = two["document"]["id"].as_str().unwrap();
+        insert(
+            &knowledge,
+            &one,
+            json!({ "id": "h1", "type": "heading", "content": "标题", "props": { "level": 1 } }),
+            json!({}),
+        );
+        let own = format!("自己也提到 [这一段](wem://block/h1) 和 [本篇](wem://doc/{one_id})");
+        insert(&knowledge, &one, paragraph("p0", &own), json!({}));
+        let seen = "见 [这一段](wem://block/h1)，还有 [外链](https://example.com)";
+        insert(&knowledge, &two, paragraph("p1", seen), json!({}));
+        insert(
+            &knowledge,
+            &two,
+            json!({ "id": "e1", "type": "embed", "ref": "h1" }),
+            json!({}),
+        );
+        insert(
+            &knowledge,
+            &two,
+            json!({ "id": "r1", "type": "document_ref", "ref": one_id }),
+            json!({}),
+        );
+
+        // 按块查：文本块的正文跟着交回，embed 块没有正文
+        let by_block = call(m::BLOCKS_REFS, json!({ "block_id": "h1" }), &knowledge).unwrap();
+        assert_eq!(
+            by_block["refs"],
+            json!([
+                { "block_id": "p0", "doc_id": one_id, "doc_title": "甲", "body": own },
+                { "block_id": "p1", "doc_id": two_id, "doc_title": "乙", "body": seen },
+                { "block_id": "e1", "doc_id": two_id, "doc_title": "乙", "body": "" },
+            ])
+        );
+        // 按文档查：指向文档本身的（r1、p0）和指向它的块的（p0、p1、e1），p0 只算一条
+        let by_doc = call(m::BLOCKS_REFS, json!({ "doc_id": one_id }), &knowledge).unwrap();
+        let ids: Vec<&str> = by_doc["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["block_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["p0", "p1", "e1", "r1"]);
+        let none = call(m::BLOCKS_REFS, json!({ "block_id": "nope" }), &knowledge).unwrap();
+        assert_eq!(none["refs"], json!([]));
+
+        for wrong in [json!({}), json!({ "block_id": "h1", "doc_id": one_id })] {
+            let error = call(m::BLOCKS_REFS, wrong, &knowledge).unwrap_err();
+            assert!(matches!(error, AppError::BadRequest(_)), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lookup_returns_whole_blocks_and_nulls_for_the_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let knowledge = knowledge(root.path());
+        let one = create(&knowledge, "甲");
+        let two = create(&knowledge, "乙");
+        insert(
+            &knowledge,
+            &one,
+            json!({ "id": "l1", "type": "list", "children": [
+                { "id": "i1", "type": "list_item", "content": "项" }
+            ] }),
+            json!({}),
+        );
+        insert(&knowledge, &two, paragraph("p1", "正文"), json!({}));
+        let one_id = one["document"]["id"].as_str().unwrap();
+        let two_id = two["document"]["id"].as_str().unwrap();
+
+        let looked = call(
+            m::BLOCKS_LOOKUP,
+            json!({ "block_ids": ["l1", "p1", "nope"] }),
+            &knowledge,
+        )
+        .unwrap();
+        assert_eq!(
+            looked["blocks"],
+            json!([
+                {
+                    "block_id": "l1", "doc_id": one_id, "doc_title": "甲",
+                    "block": { "id": "l1", "type": "list", "props": {}, "children": [
+                        { "id": "i1", "type": "list_item", "content": "项", "props": {}, "children": [] }
+                    ] }
+                },
+                {
+                    "block_id": "p1", "doc_id": two_id, "doc_title": "乙",
+                    "block": { "id": "p1", "type": "paragraph", "content": "正文", "props": {}, "children": [] }
+                },
+                { "block_id": "nope", "doc_id": null, "doc_title": null, "block": null },
+            ]),
+            "块连子块一起交回，找不到的三样都是 null"
         );
     }
 

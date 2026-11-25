@@ -15,7 +15,7 @@ export type BlockNode = { id: string,
  */
 type: string,
 /**
- * 正文。文本块里是行内 Markdown，代码块、公式块里是源码。
+ * 正文。文本块里是行内 Markdown，代码块、公式块、展示块里是源码。
  */
 content?: string,
 /**

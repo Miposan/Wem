@@ -5,8 +5,10 @@ use crate::index::IndexStore;
 use crate::naming::file_name;
 use crate::ops::{insert, update};
 use crate::space::{Scan, Space, SpaceError};
-use crate::wemd::{BlockNode, DocTree, Package, parse};
+use crate::wemd::{AssetId, BlockNode, DocTree, Package, parse};
 use wem_protocol::knowledge::{BlockChange, Position};
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
 
 /// 一篇只有一个段落的文档。body 的长度会变，文件大小跟着变。
 fn package(id: &str, title: &str, body: &str) -> Package {
@@ -168,13 +170,44 @@ fn reserved_folders_and_dot_files_are_skipped() {
 }
 
 #[test]
-fn a_broken_file_names_itself() {
+fn a_broken_file_is_reported_and_the_others_are_still_indexed() {
     let root = tempfile::tempdir().unwrap();
     save(root.path(), "甲.wemd", &package("d-a", "甲", "第一篇"));
     std::fs::write(root.path().join("坏.wemd"), "这不是一个包").unwrap();
+    save(root.path(), "笔记/乙.wemd", &package("d-b", "乙", "第二篇"));
+
     let space = space(root.path());
-    let error = space.scan().unwrap_err().to_string();
-    assert!(error.contains("坏.wemd"), "应说明是哪个文件打不开: {error}");
+    let scan = space.scan().unwrap();
+    let mut indexed = scan.indexed;
+    indexed.sort();
+    assert_eq!(indexed, vec!["d-a", "d-b"], "坏包不挡别的文档进索引");
+    assert_eq!(paths(&space), vec!["甲.wemd", "笔记/乙.wemd"]);
+    assert_eq!(scan.broken.len(), 1, "报的是打不开的那个包");
+    assert_eq!(scan.broken[0].path, "坏.wemd");
+    assert!(
+        scan.broken[0].error.contains("坏.wemd"),
+        "应说明是哪个文件打不开: {}",
+        scan.broken[0].error
+    );
+}
+
+/// 登记在案的文件读不出来：可能是别的工具正在写，索引里它原来的行留着不动
+#[test]
+fn a_registered_document_that_cannot_be_read_keeps_its_rows() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "第一篇"));
+    let space = space(root.path());
+    space.scan().unwrap();
+
+    std::fs::write(root.path().join("甲.wemd"), "写了一半").unwrap();
+    let scan = space.scan().unwrap();
+    assert_eq!(scan.broken.len(), 1);
+    assert!(scan.removed.is_empty(), "不能因为读不出来就把它删了");
+    assert_eq!(paths(&space), vec!["甲.wemd"]);
+    assert_eq!(
+        space.index.doc_of_block("d-a-p").unwrap().as_deref(),
+        Some("d-a")
+    );
 }
 
 fn paragraph(id: &str, content: &str) -> BlockNode {
@@ -339,6 +372,9 @@ fn folders_are_checked_before_anything_is_written() {
         "widgets/plugins",
         ".隐藏",
         "./.git/x",
+        "CON",
+        "资料/nul",
+        "资料/COM1.txt/x",
     ];
     for folder in outside {
         assert!(
@@ -534,5 +570,186 @@ fn a_file_name_never_overwrites_someone_elses_file() {
     assert_eq!(
         file_name(root.path(), Path::new(""), "甲", "d-c", &mut taken),
         "甲 (3).wemd"
+    );
+}
+
+/// 改名时旧文件没删掉，或者有人复制了一份又改了副本：同一篇文档的两个文件正文不一样，
+/// 也还是认登记在案的那个，不然每扫一遍索引都在两个文件之间来回改
+#[test]
+fn a_stale_copy_with_a_different_body_is_still_a_copy() {
+    let root = tempfile::tempdir().unwrap();
+    save(root.path(), "甲.wemd", &package("d-a", "甲", "正文"));
+    let space = space(root.path());
+    space.scan().unwrap();
+
+    let mut copy = Package::open(&root.path().join("甲.wemd")).unwrap();
+    copy.doc.title = "乙".to_string();
+    save(root.path(), "乙.wemd", &copy);
+
+    for _ in 0..2 {
+        let scan = space.scan().unwrap();
+        assert_eq!(scan.duplicates, vec!["乙.wemd".to_string()]);
+        assert!(scan.indexed.is_empty() && scan.relocated.is_empty());
+        let docs = space.index.docs().unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(
+            (docs[0].path.as_str(), docs[0].title.as_str()),
+            ("甲.wemd", "甲")
+        );
+    }
+}
+
+/// Windows 上旧文件被别的程序开着删不掉，是留下这种一对文件最常见的来路
+#[cfg(windows)]
+#[test]
+fn an_undeletable_old_file_after_a_rename_is_a_copy_not_the_document() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let space = space(root.path());
+    let created = space.create("", "甲").unwrap();
+    let doc_id = created.document.id.clone();
+    // 另一个程序开着旧文件读，不许删它
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(root.path().join("甲.wemd"))
+        .unwrap();
+
+    let renamed = space.rename(&doc_id, Some(&created.version), "乙").unwrap();
+    assert!(root.path().join("甲.wemd").exists(), "旧文件删不掉，还在");
+    assert!(root.path().join("乙.wemd").exists());
+
+    for _ in 0..2 {
+        let scan = space.scan().unwrap();
+        assert_eq!(scan.duplicates, vec!["甲.wemd".to_string()]);
+        let docs = space.index.docs().unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(
+            (docs[0].path.as_str(), docs[0].title.as_str()),
+            ("乙.wemd", "乙")
+        );
+    }
+    assert_eq!(
+        space.open(&doc_id).unwrap(),
+        renamed,
+        "打开的还是改名之后的那一版"
+    );
+    drop(held);
+}
+
+/// 只改大小写：在不区分大小写的文件系统上存盘覆盖的是同一个文件，删旧路径会把刚存的删掉。
+/// 不比较路径字符串，区分和不区分大小写的系统上断言都成立
+#[test]
+fn renaming_with_a_different_case_keeps_the_document() {
+    let root = tempfile::tempdir().unwrap();
+    let space = space(root.path());
+    let created = space.create("", "note").unwrap();
+    let doc_id = created.document.id.clone();
+
+    let renamed = space
+        .rename(&doc_id, Some(&created.version), "Note")
+        .unwrap();
+    assert_eq!(renamed.document.title, "Note");
+    assert_eq!(
+        space.open(&doc_id).unwrap(),
+        renamed,
+        "只改大小写之后还打得开"
+    );
+    let files: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(files.len(), 1, "磁盘上只有一个文件");
+    assert_eq!(space.scan().unwrap().unchanged, 1);
+}
+
+#[test]
+fn a_windows_device_name_as_a_title_still_saves() {
+    let root = tempfile::tempdir().unwrap();
+    let space = space(root.path());
+    let created = space.create("", "NUL.txt").unwrap();
+    assert!(root.path().join("NUL_.txt.wemd").exists());
+    assert_eq!(
+        space.open(&created.document.id).unwrap().document.title,
+        "NUL.txt",
+        "标题原样留着，只改文件名"
+    );
+}
+
+#[test]
+fn a_very_long_title_gets_a_file_name_that_fits_a_path() {
+    let root = tempfile::tempdir().unwrap();
+    let space = space(root.path());
+    let title = "长".repeat(200);
+
+    let created = space.create("", &title).unwrap();
+    let name = std::fs::read_dir(root.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    assert!(name.to_string_lossy().chars().count() <= 120 + ".wemd".len());
+    assert_eq!(
+        space.open(&created.document.id).unwrap().document.title,
+        title
+    );
+}
+
+#[test]
+fn an_asset_can_be_put_into_and_read_from_a_document() {
+    let root = tempfile::tempdir().unwrap();
+    let space = space(root.path());
+    let created = space.create("", "笔记").unwrap();
+    let doc_id = created.document.id.clone();
+
+    let put = space
+        .put_asset(
+            &doc_id,
+            Some(&created.version),
+            PNG.to_vec(),
+            Some("image/png"),
+        )
+        .unwrap();
+    assert_eq!(put.snapshot, created, "正文没动，交回的还是这一版");
+    assert_eq!(put.asset_id, AssetId::of(PNG).hex());
+    assert_eq!(
+        Package::open(&root.path().join("笔记.wemd"))
+            .unwrap()
+            .assets
+            .len(),
+        1,
+        "资源进了包"
+    );
+
+    let asset = space.asset(&doc_id, &put.asset_id).unwrap();
+    assert_eq!(asset.bytes, PNG);
+    assert_eq!(asset.mime(), "image/png");
+
+    // 同一份内容再放一次，不重复；扫描也不用重新打开它
+    let again = space.put_asset(&doc_id, None, PNG.to_vec(), None).unwrap();
+    assert_eq!(again.asset_id, put.asset_id);
+    assert_eq!(space.scan().unwrap().unchanged, 1);
+
+    assert!(matches!(
+        space.asset(&doc_id, &"0".repeat(32)),
+        Err(SpaceError::UnknownAsset { .. })
+    ));
+    assert!(matches!(
+        space.asset(&doc_id, "不是资源 ID"),
+        Err(SpaceError::UnknownAsset { .. })
+    ));
+    // 版本旧了，拒绝，包不变
+    assert!(matches!(
+        space.put_asset(&doc_id, Some("旧的版本"), b"other".to_vec(), None),
+        Err(SpaceError::Stale { .. })
+    ));
+    assert_eq!(
+        Package::open(&root.path().join("笔记.wemd"))
+            .unwrap()
+            .assets
+            .len(),
+        1
     );
 }

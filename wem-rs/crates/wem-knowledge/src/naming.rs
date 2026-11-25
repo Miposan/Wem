@@ -4,6 +4,10 @@
 //! 文件夹用相对空间根的路径表达，只接受空间里面的相对路径。
 //! 这里只有规则，不建目录、不写文件。唯一碰磁盘的地方是给重名的文件认一下，
 //! 它是不是同一篇文档。
+//!
+//! 文件最终落在操作系统上，所以除了本机，还要按最挑的那一个的规矩来：Windows 把
+//! 一组名字留给了设备，一条路径最多 260 个字符。在 Linux 上建出来的文件同步到
+//! Windows 一样出事，所以这些规矩所有平台都守。
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -12,8 +16,12 @@ use crate::space::RESERVED;
 use crate::space::SpaceError;
 use crate::wemd::{EXTENSION, Package};
 
+/// 文件名里标题那一段最多这么多个字符。Windows 默认一条路径最多 260 个字符，
+/// 给文件夹、序号和扩展名留出余地。
+const MAX_STEM_CHARS: usize = 120;
+
 /// 标题里能当文件名用的那部分。文件名不许用的字符换成下划线，首尾的点和空格去掉，
-/// 空标题叫「未命名」。
+/// 太长的截短，Windows 的设备名后面加下划线，空标题叫「未命名」。
 pub(crate) fn file_stem(title: &str) -> String {
     let cleaned: String = title
         .chars()
@@ -30,12 +38,37 @@ pub(crate) fn file_stem(title: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim_matches(|character| character == '.' || character == ' ');
+    let short: String = trimmed.chars().take(MAX_STEM_CHARS).collect();
+    // 截断可能把一个点或者空格留在末尾，Windows 不认这样的文件名
+    let trimmed = short.trim_matches(|character| character == '.' || character == ' ');
     // 整个标题都是不能用的字符时，替换完只剩一串下划线，和没有标题是一回事
     if trimmed.is_empty() || trimmed.chars().all(|character| character == '_') {
         "未命名".to_string()
     } else {
-        trimmed.to_string()
+        escape_device_name(trimmed)
     }
+}
+
+/// Windows 把这些名字留给了设备，当文件名用会写不进去。带不带扩展名、什么大小写都算：
+/// NUL.txt 和 nUL 是同一个设备。撞上了在设备名后面加一个下划线，不能加在整个名字的
+/// 末尾，NUL.txt_ 在 Windows 眼里还是 NUL。
+fn escape_device_name(stem: &str) -> String {
+    match stem.split_once('.') {
+        Some((head, rest)) if is_device_name(head) => format!("{head}_.{rest}"),
+        _ if is_device_name(stem) => format!("{stem}_"),
+        _ => stem.to_string(),
+    }
+}
+
+fn is_device_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let serial = |prefix: &str| {
+        upper.strip_prefix(prefix).is_some_and(|rest| {
+            rest.parse::<u8>()
+                .is_ok_and(|digit| (1..=9).contains(&digit))
+        })
+    };
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") || serial("COM") || serial("LPT")
 }
 
 /// 给一篇文档定文件名。
@@ -73,6 +106,7 @@ pub(crate) fn file_name(
 ///
 /// 只接受空间里的相对路径：不能往上走，不能是绝对路径，也不能落在三个保留目录里。
 /// 以点开头的目录扫描时不扫，放进去的文档没有人看得见，所以也不收。
+/// 每一段都不能是 Windows 的设备名，那种文件夹在 Windows 上建不出来。
 pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, SpaceError> {
     let bad = |reason| SpaceError::BadFolder {
         folder: folder.to_string(),
@@ -90,6 +124,9 @@ pub(crate) fn folder_path(folder: &str) -> Result<PathBuf, SpaceError> {
                 }
                 if name.starts_with('.') {
                     return Err(bad("以点开头的目录不扫"));
+                }
+                if name.split('.').next().is_some_and(is_device_name) {
+                    return Err(bad("是 Windows 的设备名，当不了文件夹"));
                 }
                 path.push(name);
             }
@@ -123,5 +160,46 @@ mod tests {
         assert_eq!(file_stem("  名字.  "), "名字");
         assert_eq!(file_stem(""), "未命名");
         assert_eq!(file_stem("///"), "未命名");
+    }
+
+    /// 所有平台都躲开设备名：在 Linux 上建出来的 CON.wemd 同步到 Windows 一样出事
+    #[test]
+    fn windows_device_names_get_an_underscore_on_every_platform() {
+        for raw in [
+            "CON", "con", "NUL", "nul", "PRN", "Aux", "COM1", "com9", "LPT1", "lpt9",
+        ] {
+            assert_eq!(file_stem(raw), format!("{raw}_"), "{raw} 是设备名");
+        }
+        assert_eq!(
+            file_stem("NUL.txt"),
+            "NUL_.txt",
+            "带扩展名也算，下划线加在设备名后面"
+        );
+        assert_eq!(file_stem("console"), "console");
+        assert_eq!(file_stem("COM10"), "COM10", "只有 1 到 9");
+        assert_eq!(file_stem("COM"), "COM");
+    }
+
+    #[test]
+    fn long_titles_are_cut_short_enough_for_a_windows_path() {
+        assert_eq!(file_stem(&"长".repeat(200)).chars().count(), MAX_STEM_CHARS);
+        assert_eq!(file_stem(&"a".repeat(150)).chars().count(), MAX_STEM_CHARS);
+        // 截断把点留在了末尾，去掉
+        assert_eq!(
+            file_stem(&format!("{}{}", "a".repeat(119), ". . .x")),
+            "a".repeat(119)
+        );
+        assert_eq!(file_stem("短标题"), "短标题");
+    }
+
+    #[test]
+    fn folders_refuse_windows_device_names() {
+        for folder in ["CON", "资料/nul", "资料/COM1.txt/x", "aux"] {
+            assert!(
+                matches!(folder_path(folder), Err(SpaceError::BadFolder { .. })),
+                "{folder} 应被拒绝"
+            );
+        }
+        assert!(folder_path("资料/console/COM10").is_ok());
     }
 }

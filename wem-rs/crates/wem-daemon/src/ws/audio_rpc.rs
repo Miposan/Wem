@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::error::AppError;
 use wem_protocol::agent::audio::{TranscribeParams, TranscribeResponse};
 
-use super::handler::{decode, mask_api_key, restore_api_keys, to_value};
+use super::handler::{decode, decode_base64, mask_api_key, restore_api_keys, to_value};
 use crate::DaemonState;
 
 // ─── 分发 ─────────────────────────────────────────────────────
@@ -45,7 +45,7 @@ fn status(state: &DaemonState) -> Result<Value, AppError> {
 
 async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
     let p: TranscribeParams = decode(params)?;
-    let audio = base64_engine_decode(&p.audio_b64)
+    let audio = decode_base64(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
     let cfg = state
         .audio
@@ -74,15 +74,6 @@ fn audio_error(e: wem_protocol::agent::audio::AudioError) -> AppError {
         )),
         AudioError::Provider(msg) => AppError::Internal(msg),
     }
-}
-
-/// URL-safe 与标准两种字母表都接受（客户端实现自由）
-fn base64_engine_decode(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
-    use base64::Engine;
-    if let Ok(v) = base64::engine::general_purpose::STANDARD.decode(s) {
-        return Ok(v);
-    }
-    base64::engine::general_purpose::URL_SAFE.decode(s)
 }
 
 // ─── 配置读写（表单语义，与 agent.config.* 对齐）──────────────

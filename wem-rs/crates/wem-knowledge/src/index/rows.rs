@@ -8,7 +8,7 @@
 //! 位置就是一个整数：df 是阅读顺序，一棵子树是一段连续的区间。
 
 use sha2::{Digest, Sha256};
-use wem_protocol::knowledge::BlockType;
+use wem_protocol::knowledge::{BlockType, DocTree};
 
 use crate::wemd::{BlockNode, BodyError, Package, canonical};
 
@@ -80,7 +80,6 @@ pub struct SearchRow {
 
 /// 从一个包算出索引行。包里的树不合法时返回错误，和保存用同一个判据。
 pub fn of(package: &Package) -> Result<DocRows, BodyError> {
-    let text = canonical(&package.doc)?;
     let mut out = Rows {
         next_df: 0,
         blocks: Vec::new(),
@@ -93,11 +92,16 @@ pub fn of(package: &Package) -> Result<DocRows, BodyError> {
     Ok(DocRows {
         doc_id: package.doc.id.clone(),
         title: package.doc.title.clone(),
-        content_hash: short_hash(&text),
+        content_hash: content_hash(&package.doc)?,
         blocks: out.blocks,
         refs: out.refs,
         search: out.search,
     })
+}
+
+/// 正文规范形式的哈希，也就是文档的版本号。只用它的时候不必把整篇的索引行都算出来。
+pub fn content_hash(tree: &DocTree) -> Result<String, BodyError> {
+    Ok(short_hash(&canonical(tree)?))
 }
 
 struct Rows {
@@ -157,7 +161,7 @@ fn reference_of(node: &BlockNode, block_type: Option<BlockType>) -> Option<(RefK
             None if !target.contains("://") => (RefKind::Block, target.to_string()),
             None => return None,
         },
-        // iframe 指向外部网页，database_ref 还是占位，都不进索引
+        // iframe 指向外部网页，不进索引
         _ => return None,
     })
 }
@@ -206,7 +210,7 @@ mod tests {
     use super::*;
     use crate::wemd::{Asset, AssetId, parse};
 
-    /// 标题、带链接的段落、代码块、两项的列表、图片、文档引用，和一个认不出类型的块
+    /// 标题、带链接的段落、代码块、两项的列表、图片、文档引用，和一个展示块
     fn package() -> Package {
         let asset = AssetId::of(b"picture");
         let text = format!(
@@ -308,6 +312,7 @@ mod tests {
         let before = of(&package).unwrap().content_hash;
         assert_eq!(before.len(), 32);
         assert!(before.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(content_hash(&package.doc).unwrap(), before);
         package.doc.children[0].content = Some("改过的标题".to_string());
         assert_ne!(of(&package).unwrap().content_hash, before);
     }

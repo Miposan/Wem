@@ -9,7 +9,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use wem_db::{Db, DbInitError, lock_db};
-use wem_protocol::knowledge::SearchHit;
+use wem_protocol::knowledge::{Backlink, SearchHit};
 
 use super::rows::{DocRows, RefKind};
 use super::schema;
@@ -46,13 +46,6 @@ pub struct DocEntry {
     pub mtime_ms: i64,
     pub size: u64,
     pub block_count: u32,
-}
-
-/// 一条反向引用：from_block 这个块（在 doc_id 这篇里）指向目标。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Backlink {
-    pub from_block: String,
-    pub doc_id: String,
 }
 
 // ─── 索引库 ──────────────────────────────────────────────────────
@@ -144,7 +137,8 @@ impl IndexStore {
         Ok(())
     }
 
-    /// 文件改名或移动了，内容没变：只更新路径和时间，不重建这一篇的索引。
+    /// 文件换了路径，或者只是在原来的路径上重新存了一次，索引行不用变：
+    /// 只更新路径、时间和大小。下一次扫描看到事实一致，就不会再打开它。
     pub fn relocate(&self, doc_id: &str, path: &str, file: FileFacts) -> Result<(), IndexError> {
         let conn = lock_db(&self.db);
         conn.execute(
@@ -215,21 +209,41 @@ impl IndexStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// 谁引用了某个目标。
+    /// 谁引用了某个目标，连引用方那一块的正文和所在文档的标题一起交回。
+    ///
+    /// 给的是文档，指向它本身的引用和指向它任意一个块的引用都交回。同一个块里引用了
+    /// 多次只算一条。正文只在全文表里有，引用方不是文本块时是空串。
     pub fn refs_to(&self, target: &str, kind: RefKind) -> Result<Vec<Backlink>, IndexError> {
         let conn = lock_db(&self.db);
-        let mut stmt = conn.prepare(
-            "SELECT from_block, doc_id FROM index_refs
-             WHERE target_id = ?1 AND kind = ?2
-             ORDER BY rowid",
-        )?;
-        let rows = stmt.query_map(params![target, kind.as_str()], |row| {
+        let mut stmt = conn.prepare(&format!(
+            "{BACKLINK_COLUMNS} WHERE {filter} ORDER BY r.rowid",
+            filter = match kind {
+                RefKind::Doc => "(r.kind = 'doc' AND r.target_id = ?1)
+                     OR (r.kind = 'block' AND r.target_id IN
+                         (SELECT block_id FROM index_blocks WHERE doc_id = ?1))"
+                    .to_string(),
+                RefKind::Block | RefKind::Asset => {
+                    format!("r.target_id = ?1 AND r.kind = '{}'", kind.as_str())
+                }
+            }
+        ))?;
+        let rows = stmt.query_map([target], |row| {
             Ok(Backlink {
-                from_block: row.get(0)?,
+                block_id: row.get(0)?,
                 doc_id: row.get(1)?,
+                doc_title: row.get(2)?,
+                body: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut seen = std::collections::BTreeSet::new();
+        let mut backlinks = Vec::new();
+        for row in rows {
+            let row = row?;
+            if seen.insert(row.block_id.clone()) {
+                backlinks.push(row);
+            }
+        }
+        Ok(backlinks)
     }
 
     /// 哪些块的正文里出现过某个词。
@@ -269,6 +283,12 @@ impl IndexStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
+
+/// 反链的列：引用方、它所在的文档和标题，还有它的正文（全文表里没有就是 NULL，读成空串）。
+const BACKLINK_COLUMNS: &str = "SELECT r.from_block, r.doc_id, d.title,
+        (SELECT f.body FROM index_fts AS f WHERE f.block_id = r.from_block)
+    FROM index_refs AS r
+    JOIN index_docs AS d ON d.doc_id = r.doc_id";
 
 /// 删掉一篇文档的全部行。
 fn delete_doc(conn: &Connection, doc_id: &str) -> rusqlite::Result<()> {
@@ -366,8 +386,10 @@ mod tests {
         assert_eq!(
             store.refs_to("target", RefKind::Doc).unwrap(),
             vec![Backlink {
-                from_block: "a-p1".to_string(),
-                doc_id: "a".to_string()
+                block_id: "a-p1".to_string(),
+                doc_id: "a".to_string(),
+                doc_title: "甲".to_string(),
+                body: "工具系统的 design 笔记 1".to_string(),
             }]
         );
         assert_eq!(store.doc_by_id("a").unwrap().unwrap().path, "notes/a.wemd");
@@ -411,6 +433,63 @@ mod tests {
             2,
             "两篇都命中"
         );
+    }
+
+    /// 全文表的 block_id 和 doc_id 不参与索引：搜一个块的 ID 不该命中它
+    #[test]
+    fn block_and_doc_ids_are_not_searchable() {
+        let store = open();
+        store
+            .replace(&rows("a", "甲", "1"), "a.wemd", FILE)
+            .unwrap();
+        assert!(
+            store.search("a-p1", None, 50).unwrap().is_empty(),
+            "块的 ID"
+        );
+        assert!(
+            store.search("p1", None, 50).unwrap().is_empty(),
+            "ID 的一段"
+        );
+        assert!(store.search("a", None, 50).unwrap().is_empty(), "文档的 ID");
+        assert_eq!(
+            store.search("工具", None, 50).unwrap().len(),
+            1,
+            "正文照常能搜到"
+        );
+    }
+
+    /// 按文档查反链：指向文档本身的和指向它的块的都交回，同一个块只算一条
+    #[test]
+    fn backlinks_to_a_document_cover_its_blocks_and_dedupe() {
+        let store = open();
+        let mut a = rows("a", "甲", "1");
+        a.refs = vec![
+            RefRow {
+                target: "a".into(),
+                kind: RefKind::Doc,
+                from: "a-p1".into(),
+            },
+            RefRow {
+                target: "a-h1".into(),
+                kind: RefKind::Block,
+                from: "a-p1".into(),
+            },
+        ];
+        let mut b = rows("b", "乙", "2");
+        b.refs = vec![RefRow {
+            target: "a-h1".into(),
+            kind: RefKind::Block,
+            from: "b-p1".into(),
+        }];
+        store.replace(&a, "a.wemd", FILE).unwrap();
+        store.replace(&b, "b.wemd", FILE).unwrap();
+        let links = store.refs_to("a", RefKind::Doc).unwrap();
+        let ids: Vec<&str> = links.iter().map(|link| link.block_id.as_str()).collect();
+        assert_eq!(ids, ["a-p1", "b-p1"]);
+        let titles: Vec<&str> = links.iter().map(|link| link.doc_title.as_str()).collect();
+        assert_eq!(titles, ["甲", "乙"], "标题是引用方所在文档的标题");
+        assert_eq!(store.refs_to("a-h1", RefKind::Block).unwrap().len(), 2);
+        assert!(store.refs_to("nothing", RefKind::Doc).unwrap().is_empty());
     }
 
     #[test]

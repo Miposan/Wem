@@ -57,7 +57,8 @@ pub(crate) enum OpenError {
 // ─── 知识库 ──────────────────────────────────────────────────────
 
 pub(crate) struct Knowledge {
-    space: Mutex<Space>,
+    /// 空间放在 Arc 上：改文档的走锁，只读的拿一个句柄就走，见 space。
+    space: Mutex<Arc<Space>>,
     /// 只读的事走它，不进空间的锁。列文档、搜正文都只碰索引。
     index: IndexStore,
     events: broadcast::Sender<KnowledgeEvent>,
@@ -73,6 +74,7 @@ impl Knowledge {
             source,
         })?;
         let space = Space::new(root, index.clone());
+        let space = Arc::new(space);
         space.scan()?;
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let knowledge = Arc::new(Self {
@@ -94,6 +96,12 @@ impl Knowledge {
         // 每个方法都是读文件、写文件、动索引，接着用是安全的
         let space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
         use_it(&space)
+    }
+
+    /// 只读地用空间：拿一个共享句柄就走，不等空间的锁。只碰索引和读文件的事才可以从
+    /// 这里走，不然就和一个正在改文档的人撞上。取块的悬浮预览、读资源的字节走它。
+    pub(crate) fn space(&self) -> Arc<Space> {
+        Arc::clone(&self.space.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// 只读索引。列文档、搜正文这些不碰文件夹的事从这里走，不用等空间的锁。
@@ -124,6 +132,9 @@ impl Knowledge {
         };
         for path in &scan.duplicates {
             tracing::warn!(path, "同一篇文档出现在两个文件里，这一个没有进索引",);
+        }
+        for broken in &scan.broken {
+            tracing::warn!(path = %broken.path, %broken.error, "这个包打不开，跳过了");
         }
         for doc_id in scan.indexed.into_iter().chain(scan.relocated) {
             self.announce(KnowledgeEvent::Changed(doc_id));

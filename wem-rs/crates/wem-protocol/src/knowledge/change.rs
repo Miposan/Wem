@@ -54,13 +54,15 @@ pub struct BlockChange {
     )]
     #[ts(optional)]
     pub reference: Option<Option<String>>,
-    /// 设进去的属性，同名覆盖。
-    #[serde(default)]
+    /// 设进去的属性，同名覆盖。不给就是不设。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "Record<string, unknown>")]
-    pub set_props: BlockProps,
-    /// 删掉的属性。
-    #[serde(default)]
-    pub remove_props: Vec<String>,
+    #[ts(optional)]
+    pub set_props: Option<BlockProps>,
+    /// 删掉的属性。不给就是一个都不删。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remove_props: Option<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -74,10 +76,12 @@ mod tests {
         assert_eq!(cleared.content, Some(None));
         let set: super::BlockChange = serde_json::from_str(r#"{"content":"正文"}"#).unwrap();
         assert_eq!(set.content, Some(Some("正文".to_string())));
+        assert_eq!(untouched.set_props, None);
+        assert_eq!(untouched.remove_props, None);
         assert_eq!(
             serde_json::to_value(&untouched).unwrap(),
-            serde_json::json!({ "set_props": {}, "remove_props": [] }),
-            "不动的那种写回去时不占键"
+            serde_json::json!({}),
+            "什么都没给的那种，写回去时一个键都不占"
         );
     }
 }

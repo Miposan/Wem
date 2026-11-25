@@ -7,14 +7,17 @@
 //!
 //! - 时间和大小都没变的文件不打开，直接跳过
 //! - 索引里没有的文件：打开、算行、写进索引
-//! - 换了路径、正文没变的文档：只改路径。原来登记的文件还在，新文件就是副本，不进索引
+//! - 换了路径、正文没变的文档：只改路径
 //! - 变了的文件：正文哈希和索引里一样就只更新时间和大小，不一样就重建这一篇
+//! - 同一篇文档出现在两个文件里：原来登记的那个还在，另一个就是副本，不进索引，
+//!   两边的正文一样不一样都这样
 //! - 索引里有、磁盘上没有的文档：删掉它的行
+//! - 打不开的包跳过，别的文档照常扫，记进 broken 由调用方记日志；它在索引里原来的行不动
 //!
 //! 路径按空间根的相对路径记，整个空间搬走也不会断。
-//! 只读索引的事不在这里，列文档和搜正文直接问索引。
+//! 只读索引的事不在这里，列文档、搜正文、查反链直接问索引。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -22,8 +25,8 @@ use crate::index::rows;
 use crate::index::{DocEntry, DocRows, FileFacts, IndexError, IndexStore};
 use crate::naming::{file_name, folder_of, folder_path};
 use crate::ops::OpError;
-use crate::wemd::{DocTree, EXTENSION, Package, PackageError, new_id};
-use wem_protocol::knowledge::DocumentSnapshot;
+use crate::wemd::{Asset, AssetId, DocTree, EXTENSION, Package, PackageError, new_id};
+use wem_protocol::knowledge::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 
 /// 空间根下不扫的三个目录，它们各有自己的管理方式。
 pub(crate) const RESERVED: [&str; 3] = ["assets", "widgets", "plugins"];
@@ -56,6 +59,8 @@ pub enum SpaceError {
     },
     #[error("空间里没有 {0} 这篇文档")]
     UnknownDoc(String),
+    #[error("{doc_id} 这篇文档里没有 {asset_id} 这个资源")]
+    UnknownAsset { doc_id: String, asset_id: String },
     #[error("文件夹 {folder} 不能用：{reason}")]
     BadFolder {
         folder: String,
@@ -86,8 +91,17 @@ pub struct Scan {
     pub removed: Vec<String>,
     /// 同一篇文档出现在两个文件里。记下没被采用的那个文件的路径，它不进索引。
     pub duplicates: Vec<String>,
+    /// 打不开的包。跳过了，索引里它原来的行不动。
+    pub broken: Vec<BrokenPackage>,
     /// 什么都没变、没有被打开的文件数。
     pub unchanged: usize,
+}
+
+/// 一个打不开的包：路径，和打不开的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokenPackage {
+    pub path: String,
+    pub error: String,
 }
 
 impl Space {
@@ -117,13 +131,31 @@ impl Space {
                 seen.insert(known.doc_id.clone());
                 continue;
             }
-            let package = self.load(&absolute, &path)?;
-            let doc_id = package.doc.id.clone();
-            let rows = rows::of(&package).map_err(|source| SpaceError::Package {
-                path: path.clone(),
-                source: PackageError::Body(source),
-            })?;
-            let same_text = |known: &crate::index::DocEntry| known.entry_hash == rows.content_hash;
+            let rows = match self
+                .load(&absolute, &path)
+                .and_then(|package| self.rows(&package, &path))
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    // 读不出来的包跳过，别的文档照常进索引。它登记在案的那一篇的行留着不动：
+                    // 文件可能是别的工具正在写，监听一会儿还会再扫一遍；现在删掉的话，
+                    // 这篇文档会在界面上先消失再出现
+                    if let Some(known) = &at_path {
+                        seen.insert(known.doc_id.clone());
+                    }
+                    scan.broken.push(BrokenPackage {
+                        path: path.clone(),
+                        error: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            let doc_id = rows.doc_id.clone();
+            let same_text = |known: &DocEntry| known.entry_hash == rows.content_hash;
+            let registered_elsewhere = self
+                .index
+                .doc_by_id(&doc_id)?
+                .filter(|known| known.path != path);
             if at_path
                 .as_ref()
                 .is_some_and(|known| known.doc_id == doc_id && same_text(known))
@@ -131,18 +163,17 @@ impl Space {
                 // 还在原来的路径上，只是被重新存了一次，内容没变
                 self.index.relocate(&doc_id, &path, facts)?;
                 scan.touched.push(doc_id.clone());
-            } else if let Some(known) = self
-                .index
-                .doc_by_id(&doc_id)?
-                .filter(|known| known.path != path && same_text(known))
+            } else if registered_elsewhere
+                .as_ref()
+                .is_some_and(|known| self.root.join(&known.path).exists())
             {
-                if self.root.join(&known.path).exists() {
-                    // 同一篇文档在两个文件里。认登记在案的那个还在的，这一个当副本：
-                    // 两边都认的话，每扫一遍，索引都会在两个路径之间来回改
-                    scan.duplicates.push(path.clone());
-                    seen.insert(doc_id);
-                    continue;
-                }
+                // 同一篇文档出现在两个文件里。认登记在案的那个还在的，这一个当副本。
+                // 不看正文哈希：改名时旧文件没删掉，两边只差标题，哈希必然不一样；
+                // 按哈希判断的话，每扫一遍，索引都会在两个路径之间来回改
+                scan.duplicates.push(path.clone());
+                seen.insert(doc_id);
+                continue;
+            } else if registered_elsewhere.as_ref().is_some_and(same_text) {
                 // 这一篇原来登记在别的路径上：文件被改名或移动了
                 self.index.relocate(&doc_id, &path, facts)?;
                 scan.relocated.push(doc_id.clone());
@@ -166,6 +197,42 @@ impl Space {
         let known = self.locate(doc_id)?;
         let package = self.load(&self.root.join(&known.path), &known.path)?;
         self.opened(&package, &known.path)
+    }
+
+    /// 按块 ID 取块本身，连子块一起，从它所在的包里读。找不到的块，doc_id、doc_title
+    /// 和 block 都是空的。只碰索引和读文件，不改任何东西。
+    pub fn lookup(&self, block_ids: &[String]) -> Result<Vec<BlockLookup>, SpaceError> {
+        let mut packages: BTreeMap<String, Package> = BTreeMap::new();
+        let mut found = Vec::with_capacity(block_ids.len());
+        for block_id in block_ids {
+            let missing = || BlockLookup {
+                block_id: block_id.clone(),
+                doc_id: None,
+                doc_title: None,
+                block: None,
+            };
+            let Some(doc_id) = self.index.doc_of_block(block_id)? else {
+                found.push(missing());
+                continue;
+            };
+            let Some(known) = self.index.doc_by_id(&doc_id)? else {
+                found.push(missing());
+                continue;
+            };
+            if !packages.contains_key(&known.path) {
+                packages.insert(
+                    known.path.clone(),
+                    self.load(&self.root.join(&known.path), &known.path)?,
+                );
+            }
+            found.push(BlockLookup {
+                block_id: block_id.clone(),
+                doc_id: Some(doc_id),
+                doc_title: Some(known.title),
+                block: packages[&known.path].doc.get(block_id).cloned(),
+            });
+        }
+        Ok(found)
     }
 
     /// 改一篇文档：打开它的包，在树上做改动，存盘，再重建这一篇的索引。
@@ -194,8 +261,49 @@ impl Space {
                 path: known.path.clone(),
                 source,
             })?;
-        self.reindex(&package, &known.path, &absolute)?;
-        self.opened(&package, &known.path)
+        self.reindex(&package, &known.path, &absolute)
+    }
+
+    /// 往一篇文档的包里放进一份资源，交回这一版的快照和资源的 ID。
+    ///
+    /// 资源不进索引行，正文也没动，所以存盘之后不重建索引，只把索引里记的文件时间和
+    /// 大小对上，下一次扫描才不会把它当成变了的文件重新打开。
+    pub fn put_asset(
+        &self,
+        doc_id: &str,
+        expected_hash: Option<&str>,
+        bytes: Vec<u8>,
+        mime: Option<&str>,
+    ) -> Result<AssetsPutResult, SpaceError> {
+        let (known, mut package) = self.open_checked(doc_id, expected_hash)?;
+        let absolute = self.root.join(&known.path);
+        let asset_id = package.put_asset(bytes, mime);
+        package
+            .save(&absolute)
+            .map_err(|source| SpaceError::Package {
+                path: known.path.clone(),
+                source,
+            })?;
+        self.index
+            .relocate(doc_id, &known.path, file_facts(&absolute)?)?;
+        Ok(AssetsPutResult {
+            snapshot: self.opened(&package, &known.path)?,
+            asset_id: asset_id.hex(),
+        })
+    }
+
+    /// 按 ID 读出一篇文档里的一份资源。
+    pub fn asset(&self, doc_id: &str, asset_id: &str) -> Result<Asset, SpaceError> {
+        let known = self.locate(doc_id)?;
+        let not_found = || SpaceError::UnknownAsset {
+            doc_id: doc_id.to_string(),
+            asset_id: asset_id.to_string(),
+        };
+        let Some(id) = AssetId::from_hex(asset_id) else {
+            return Err(not_found());
+        };
+        let mut package = self.load(&self.root.join(&known.path), &known.path)?;
+        package.assets.remove(&id).ok_or_else(not_found)
     }
 
     /// 新建一篇空文档，ID 由这里生成。folder 是相对空间根的文件夹，空串就是根。
@@ -256,11 +364,19 @@ impl Space {
         })
     }
 
-    /// 存盘之后重建这一篇的索引。文件的时间按存盘之后的算。
-    fn reindex(&self, package: &Package, path: &str, absolute: &Path) -> Result<(), SpaceError> {
+    /// 存盘之后重建这一篇的索引，交回这一版的快照。文件的时间按存盘之后的算。
+    fn reindex(
+        &self,
+        package: &Package,
+        path: &str,
+        absolute: &Path,
+    ) -> Result<DocumentSnapshot, SpaceError> {
         let rows = self.rows(package, path)?;
         self.index.replace(&rows, path, file_facts(absolute)?)?;
-        Ok(())
+        Ok(DocumentSnapshot {
+            version: rows.content_hash,
+            document: package.doc.clone(),
+        })
     }
 
     /// 一篇文档在索引里登记的位置。
@@ -279,7 +395,7 @@ impl Space {
         let known = self.locate(doc_id)?;
         let package = self.load(&self.root.join(&known.path), &known.path)?;
         if let Some(expected) = expected_hash
-            && self.rows(&package, &known.path)?.content_hash != expected
+            && self.version_of(&package, &known.path)? != expected
         {
             return Err(SpaceError::Stale {
                 doc_id: doc_id.to_string(),
@@ -291,8 +407,16 @@ impl Space {
     /// 交给调用方的：树，和这一版的版本号。
     fn opened(&self, package: &Package, path: &str) -> Result<DocumentSnapshot, SpaceError> {
         Ok(DocumentSnapshot {
-            version: self.rows(package, path)?.content_hash,
+            version: self.version_of(package, path)?,
             document: package.doc.clone(),
+        })
+    }
+
+    /// 这一版正文的哈希。只用哈希的时候不把整篇的索引行都算出来。
+    fn version_of(&self, package: &Package, path: &str) -> Result<String, SpaceError> {
+        rows::content_hash(&package.doc).map_err(|source| SpaceError::Package {
+            path: path.to_string(),
+            source: PackageError::Body(source),
         })
     }
 
@@ -324,16 +448,36 @@ impl Space {
                 path: path.clone(),
                 source,
             })?;
-        self.reindex(package, &path, &absolute)?;
+        let snapshot = self.reindex(package, &path, &absolute)?;
         if let Some(previous) = previous
             && previous != path
         {
-            // 旧文件删不掉不算失败：新文件已经写好，旧的那份下一次扫描会作为副本报出来
-            if let Err(source) = std::fs::remove_file(self.root.join(previous)) {
-                tracing::warn!(path = previous, %source, "改名之后旧文件没有删掉");
-            }
+            self.drop_previous(previous, &absolute);
         }
-        self.opened(package, &path)
+        Ok(snapshot)
+    }
+
+    /// 改名或换文件夹之后，旧路径上的文件不要了。
+    ///
+    /// 只差大小写的两个路径在 Windows 和 macOS 默认的文件系统上是同一个文件，存盘已经把它
+    /// 覆盖了：这时删旧路径就是把刚存的删掉，所以改成把磁盘上的名字换成新的写法。
+    /// 两个路径都 canonicalize 之后比较，拿不到就按不同的文件处理。
+    fn drop_previous(&self, previous: &str, current: &Path) {
+        let old = self.root.join(previous);
+        let same_file = std::fs::canonicalize(&old)
+            .ok()
+            .zip(std::fs::canonicalize(current).ok())
+            .is_some_and(|(a, b)| a == b);
+        let dropped = if same_file {
+            std::fs::rename(&old, current)
+        } else {
+            std::fs::remove_file(&old)
+        };
+        if let Err(source) = dropped {
+            // 旧文件删不掉不算失败：新文件已经写好，索引也指向它。留下的旧文件下一次扫描
+            // 会作为副本报出来，不会被采用
+            tracing::warn!(path = previous, %source, "改名之后旧文件没有删掉");
+        }
     }
 
     /// 空间里的全部文档包：绝对路径，和相对空间根的路径。按相对路径排。

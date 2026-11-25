@@ -8,7 +8,7 @@
 //! - handler — 连接生命周期 + method 总路由 + 应答辅助（/ws 入口在此）
 //! - agent_rpc — session* / agent.* 命名空间的 handler（会话/聊天/权限/模型/统计）
 //! - audio_rpc — audio.* 命名空间的 handler（转写 / 音频配置读写 / 状态）
-//! - knowledge_rpc — documents.* / blocks.* 的处理（打开文档、改文档）
+//! - knowledge_rpc — documents.* / blocks.* / assets.* 的处理（打开文档、改文档、放资源）
 //! - broadcaster — 知识库变更 → 全部连接的 notification 广播
 
 mod agent_rpc;

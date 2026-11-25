@@ -7,10 +7,10 @@
  */
 export type BlockChange = { block_type?: string, content?: string | null, reference?: string | null,
 /**
- * 设进去的属性，同名覆盖。
+ * 设进去的属性，同名覆盖。不给就是不设。
  */
-set_props: Record<string, unknown>,
+set_props?: Record<string, unknown>,
 /**
- * 删掉的属性。
+ * 删掉的属性。不给就是一个都不删。
  */
-remove_props: Array<string>, };
+remove_props?: Array<string>, };

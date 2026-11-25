@@ -65,6 +65,16 @@ impl Package {
         }
     }
 
+    /// 放进一份资源，交回它的 ID。ID 是内容的哈希，所以同一份内容放几次都只有一条，
+    /// 扩展名由先进来的那一次定。
+    pub fn put_asset(&mut self, bytes: Vec<u8>, mime: Option<&str>) -> AssetId {
+        let id = AssetId::of(&bytes);
+        self.assets
+            .entry(id)
+            .or_insert_with(|| Asset::new(bytes, mime));
+        id
+    }
+
     /// 从字节读出一个包。
     pub fn read(bytes: &[u8]) -> Result<Package, PackageError> {
         let entries = archive::read(bytes)?;
@@ -271,6 +281,22 @@ mod tests {
             Package::read(&bytes),
             Err(PackageError::CorruptAsset { .. })
         ));
+    }
+
+    #[test]
+    fn the_same_bytes_are_stored_once() {
+        let mut package = Package::new(parse("{\"id\":\"d1\",\"type\":\"doc\"}").unwrap());
+        let first = package.put_asset(PNG.to_vec(), None);
+        assert_eq!(package.assets.len(), 1);
+        assert_eq!(
+            package.assets[&first].extension, "png",
+            "没有 MIME 就从内容认"
+        );
+        let again = package.put_asset(PNG.to_vec(), Some("image/x-png"));
+        assert_eq!(again, first);
+        assert_eq!(package.assets.len(), 1, "同一份内容只有一条");
+        package.put_asset(b"other".to_vec(), None);
+        assert_eq!(package.assets.len(), 2);
     }
 
     #[test]

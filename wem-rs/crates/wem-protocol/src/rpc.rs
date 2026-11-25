@@ -21,6 +21,7 @@ pub mod methods {
     pub const AGENT_PREFIX: &str = "agent.";
     pub const DOCUMENTS_PREFIX: &str = "documents.";
     pub const BLOCKS_PREFIX: &str = "blocks.";
+    pub const ASSETS_PREFIX: &str = "assets.";
 
     // ─── 会话生命周期（sessions.*）────────────────────────────────
 
@@ -67,8 +68,9 @@ pub mod methods {
     pub const AGENT_CONFIG_WRITE: &str = "agent.config.write";
     pub const AGENT_PROVIDER_MODELS: &str = "agent.provider.models";
 
-    // ─── 知识库（documents.* / blocks.*）─────────────────────────
-    // 一篇文档是一棵块树。打开它拿整棵树；改它用下面四个操作，做完把新的树交回来。
+    // ─── 知识库（documents.* / blocks.* / assets.*）───────────────
+    // 一篇文档是一棵块树。打开它拿整棵树；改它用四个块操作，做完把新的树交回来。
+    // 反链和取块只读索引和包，资源放进文档的包里。
 
     pub const DOCUMENTS_LIST: &str = "documents.list";
     pub const DOCUMENTS_GET: &str = "documents.get";
@@ -82,6 +84,10 @@ pub mod methods {
     pub const BLOCKS_MOVE: &str = "blocks.move";
     pub const BLOCKS_DELETE: &str = "blocks.delete";
     pub const BLOCKS_SEARCH: &str = "blocks.search";
+    pub const BLOCKS_REFS: &str = "blocks.refs";
+    pub const BLOCKS_LOOKUP: &str = "blocks.lookup";
+
+    pub const ASSETS_PUT: &str = "assets.put";
 
     // ─── 设置与语音（settings.* / audio.*）──────────────────────
 
@@ -153,6 +159,9 @@ pub mod methods {
         BLOCKS_MOVE,
         BLOCKS_DELETE,
         BLOCKS_SEARCH,
+        BLOCKS_REFS,
+        BLOCKS_LOOKUP,
+        ASSETS_PUT,
         SETTINGS_GET,
         SETTINGS_SET,
         AUDIO_STATUS,
@@ -209,6 +218,7 @@ mod tests {
                 AGENT_PREFIX,
                 DOCUMENTS_PREFIX,
                 BLOCKS_PREFIX,
+                ASSETS_PREFIX,
                 SETTINGS_PREFIX,
                 AUDIO_PREFIX,
             ]

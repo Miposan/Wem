@@ -84,7 +84,7 @@ pub struct BlockNode {
     #[serde(rename = "type")]
     #[ts(rename = "type")]
     pub block_type: String,
-    /// 正文。文本块里是行内 Markdown，代码块、公式块里是源码。
+    /// 正文。文本块里是行内 Markdown，代码块、公式块、展示块里是源码。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub content: Option<String>,

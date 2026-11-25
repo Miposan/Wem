@@ -12,7 +12,7 @@
 //!
 //! 块树和操作参数的类型（DocTree、BlockNode、Position、BlockChange）定义在
 //! wem-protocol::knowledge，接口和前端用的是同一份。
-//! 使用方是 daemon：接口处理调空间，agent 的文档工具也调空间。
+//! 使用方只有 daemon：接口处理调空间。给 agent 用的文档工具还没有做。
 
 #![warn(unreachable_pub)]
 

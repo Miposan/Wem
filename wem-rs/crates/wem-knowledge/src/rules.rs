@@ -4,7 +4,7 @@
 //! 这里是写的时候用的尺子：保存、插入、更新、移动之后，树必须过这一关。
 //! 非法组合整个操作拒绝，不替用户改数据：改写用户数据的事要明说。
 //!
-//! 规则和块模型一致：列表只装列表项；列表项、引用块、提示块装任意块；
+//! 规则和块模型一致：列表只装列表项；列表项、blockquote、提示块装任意块；
 //! 叶子不装任何块；文档根装任意块。
 
 use wem_protocol::knowledge::BlockType;
@@ -118,9 +118,25 @@ fn check_node(node: &BlockNode) -> Result<(), RuleError> {
         }
         BlockType::ListItem => boolean(node, "checked")?,
         BlockType::CodeBlock => text(node, "language")?,
+        BlockType::Render => {
+            text(node, "renderer")?;
+            positive_integer(node, "height")?;
+        }
         _ => {}
     }
     Ok(())
+}
+
+fn positive_integer(node: &BlockNode, key: &str) -> Result<(), RuleError> {
+    match node.props.get(key) {
+        None => Ok(()),
+        Some(value) if value.as_u64().is_some_and(|number| number > 0) => Ok(()),
+        Some(value) => Err(RuleError::BadProperty {
+            id: node.id.clone(),
+            key: key.to_string(),
+            problem: format!("应该是正整数，现在是 {value}"),
+        }),
+    }
 }
 
 fn integer_between(node: &BlockNode, key: &str, low: u64, high: u64) -> Result<(), RuleError> {
@@ -189,6 +205,8 @@ mod tests {
   {"id":"q1","type":"blockquote","children":[{"id":"p3","type":"paragraph"}]},
   {"id":"c1","type":"callout","content":"提示","emoji":"💡","children":[{"id":"k1","type":"code_block","language":"rust"}]},
   {"id":"a1","type":"image","ref":"9f2c7b04d1e6a3c85b0f7d2e4a69c1b3"},
+  {"id":"r1","type":"render","content":"{\"type\":\"bar\"}","renderer":"chart","height":320},
+  {"id":"r2","type":"render","content":"<svg/>"},
   {"id":"t1","type":"thematic_break"}
 ]"#,
         );
@@ -241,6 +259,18 @@ mod tests {
             rejected(r#"[{"id":"k1","type":"code_block","language":1}]"#),
             RuleError::BadProperty { key, .. } if key == "language"
         ));
+        assert!(matches!(
+            rejected(r#"[{"id":"r1","type":"render","renderer":"chart","height":0}]"#),
+            RuleError::BadProperty { key, .. } if key == "height"
+        ));
+        assert!(matches!(
+            rejected(r#"[{"id":"r1","type":"render","height":"300"}]"#),
+            RuleError::BadProperty { key, .. } if key == "height"
+        ));
+        assert!(matches!(
+            rejected(r#"[{"id":"r1","type":"render","renderer":1}]"#),
+            RuleError::BadProperty { key, .. } if key == "renderer"
+        ));
     }
 
     #[test]
@@ -250,8 +280,8 @@ mod tests {
             RuleError::ContainerWithContent { id, .. } if id == "l1"
         ));
         assert!(matches!(
-            rejected(r#"[{"id":"x1","type":"render"}]"#),
-            RuleError::UnknownType { found, .. } if found == "render"
+            rejected(r#"[{"id":"x1","type":"scribble"}]"#),
+            RuleError::UnknownType { found, .. } if found == "scribble"
         ));
     }
 }

@@ -45,6 +45,7 @@ impl From<wem_knowledge::space::SpaceError> for AppError {
         let text = error.to_string();
         match error {
             S::UnknownDoc(id) => AppError::NotFound(id),
+            S::UnknownAsset { asset_id, .. } => AppError::NotFound(asset_id),
             S::Stale { doc_id } => AppError::VersionConflict(doc_id),
             S::BadFolder { .. } | S::Op { .. } => AppError::BadRequest(text),
             S::Walk { .. } | S::Package { .. } | S::Index(_) => AppError::Internal(text),

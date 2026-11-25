@@ -11,4 +11,8 @@ mod wire;
 pub use block::{BlockProps, BlockType};
 pub use change::{BlockChange, Position};
 pub use tree::{BlockNode, DocTree};
-pub use wire::{DocumentSnapshot, DocumentSummary, SearchHit};
+pub use wire::{
+    AssetsPutParams, AssetsPutResult, Backlink, BlockLookup, BlocksLookupParams,
+    BlocksLookupResult, BlocksRefsParams, BlocksRefsResult, DocumentSnapshot, DocumentSummary,
+    SearchHit,
+};
