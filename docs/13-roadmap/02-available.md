@@ -144,7 +144,7 @@
 
 write_file 已与 apply_patch 走同一套 edit_guard：读前校验、共用快照、落盘后回行级 diff。判据是**内容指纹**：格式化工具原样回写会刷新 mtime 但内容没变，按 mtime 拦是误报。指纹跨 daemon 重启持久化。
 
-**落点。** tools/file_ops.rs、tools/apply_patch.rs（抽共享）。
+**落点。** tools/write_file/、tools/apply_patch/（共用 edit_guard 与 paths）。
 
 **验收。** 对没读过的既有文件调用 write_file 被拒并提示先读；往工作目录之外写入被拒；成功写入的结果里带 diff。
 

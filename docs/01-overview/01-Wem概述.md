@@ -135,7 +135,7 @@ flowchart TB
 | 执行     | `wem-agent/src/agent/runtime/`                                                                                  | 一轮怎么跑                                                                                                                    |
 | 领域     | `wem-agent/src/agent/` 下 permission、hooks、context、tasks、tools；`wem-knowledge/src/editing/`        | 规则和状态，一个能力一个目录                                                                                                  |
 | 基础设施 | `wem-agent/src/agent/` 下 provider、shell；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/`   | 存、取、发请求、起进程                                                                                                        |
-| 词汇     | `wem-agent/src/agent/` 顶层的几个文件                                                                           | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                                      |
+| 共用     | `wem-agent/src/agent/` 顶层的几个文件                                                                           | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                                      |
 | 契约     | `wem-protocol`、`wem-db`                                                                                      | 协议按域分目录（agent、knowledge），不属于任何一域的放顶层                                                                    |
 
 一个请求从接入进来，穿过应用、领域，到基础设施再回去。接入只解参数、调应用层、翻译结果；一个用例只有一个入口，在应用层；领域要用外面的东西走接口，实现留在基础设施。
@@ -189,12 +189,13 @@ wem-rs/crates/wem-agent/src/
 │   ├── context/      每一步发给模型什么。pipeline 组装，manager 管状态，
 │   │                 compact 和 masking 是两种压缩，usage 计量，validate 校验
 │   ├── tools/        工具。interface、spec、registry、tool_surface 是接口和登记；
-│   │                 file_ops、search_ops、shell_ops、apply_patch 这些是内置工具；
-│   │                 mcp 是外部来源
+│   │                 每个工具一个目录（read_file、write_file、glob、grep、
+│   │                 shell_exec、apply_patch 等），paths / source_disclosure /
+│   │                 web_http 是被多个工具共用的概念；mcp 是外部来源
 │   ├── provider/     三家模型协议各一个客户端
 │   ├── permission/   权限引擎
 │   ├── tasks/        后台任务和通知
-│   ├── shell/        起进程、执行命令
+│   ├── shell.rs      起进程：平台差异与命令拼装
 │   ├── hooks.rs      钩子的执行
 │   ├── endpoints.rs  端点装配：产品配置变成模型注册表
 │   ├── plugins.rs    会话内插件实例的存活状态
@@ -303,7 +304,7 @@ wem-vscode/src/
 | 执行     | 一轮怎么跑：一步 = 要输入、调模型、跑工具、记事件            | runtime                                               |
 | 领域     | 规则和状态：权限、钩子、上下文、工具的规则、任务登记         | permission、hooks、context、tools、tasks              |
 | 基础设施 | 和外面打交道：模型服务商、进程、会话库                       | provider、shell、repo                                 |
-| 词汇     | 大家都要用、但谁也不属于的东西：账本的读写形状、事件流、估算 | 目标是 agent 顶层几个谁也不认识的文件，现在还散在各处 |
+| 共用     | 几层都要用、但谁也不属于的东西：账本的写入形状、排队输入的记录、事件流、来源标识 | agent 顶层几个谁也不认识的文件，现在还散在各处 |
 
 ```mermaid
 flowchart TB
@@ -313,7 +314,7 @@ flowchart TB
     d --> i[基础设施：模型接入、进程、会话库]
     r --> i
     app --> i
-    app --> v[词汇]
+    app --> v[共用]
     r --> v
     d --> v
 ```
@@ -455,7 +456,7 @@ sequenceDiagram
 
 | 现在的样子                                                             | 没守住的规矩                 | 怎么补                                                                         |
 | ---------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------ |
-| agent 里应用、执行、领域里的上下文和工具四块两两互相引用               | 第 1 条，在 crate 内部的版本 | 先把共用的词汇搬到最底下，再把两处「下级找上级」改成上级来实现                 |
+| agent 里应用、执行、领域里的上下文和工具四块两两互相引用               | 第 1 条，在 crate 内部的版本 | 先把共用的东西搬到最底下，再把两处「下级找上级」改成上级来实现                 |
 | 一个工具模型能不能看到，由三处规则共同决定                             | 第 2 条：同一件事有多个来源  | 收成一个判定，输入是登记表、角色、启用项和预算，输出是工具集和每个被裁掉的原因 |
 | 插件代码和宿主同进程、同权限，能调全部接口                             | 没有边界                     | 插件代码进隔离环境，和内核之间只留一条窄通道。设计稿还没写                     |
 | 终端和桌面的两个大文件各装了太多概念（后台结果、会话管理、终端根状态） | 一件事一个家                 | 按职责拆开                                                                     |
