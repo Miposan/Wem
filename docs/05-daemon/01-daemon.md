@@ -98,13 +98,13 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 
 **什么时候生效：下一轮对话。** 正在跑的那一轮对话不会被打断，跑完自然切到新配置。
 
-**两阶段提交，保证不会「换一半」。** 顺序是：`config_watcher` 先读好新配置（`config_file::read_config`），再交给 `config_file::apply`；里面的 `SessionManager::reload_config` 把 providers 建成新的模型注册表、重建 hook 引擎，**全部构建成功，才**让 MCP 连接与配置对齐，再替换运行时共享句柄和配置快照。任何一步失败都保留旧状态，不会出现「配置已经是新的、运行时还是旧的一半」这种分裂。
+**两阶段提交，保证不会「换一半」。** 顺序是：`config_watcher` 先读好新配置（`config_file::read_config`），再交给 `config_file::apply`；里面的 `SessionManager::reload_config` 把 providers 建成新的模型注册表、重建 hook 引擎，**全部构建成功，才**替换运行时共享句柄和配置快照。任何一步失败都保留旧状态，不会出现「配置已经是新的、运行时还是旧的一半」这种分裂。MCP 连接不在这一步等：新的 server 列表只投给后台的对齐循环，保存立刻返回。
 
 这里还有一条界线：**内核（core）不碰文件系统**。读哪个文件、什么时候读，由 daemon 决定，读好了再把结果交给内核。
 
 **不在热重载范围内的**（这些要重启）：数据库路径、端口绑定、`shell` 覆盖。
 
-**MCP 连接的策略：** 启动时让连接与配置对齐一次，逐个 server 独立连接，某一个失败就记一条 warn 跳过（不拖垮其他 server；就算全部失败也照常启动，只是没有 MCP 工具）。修改 wem.json 里的 MCP server 列表走同一条热重载：新加的连上，删掉的断开，配置变了的按新配置重连，没变的连接不动。运行期断了，由工具调用时按需重连（重新拉起进程 + 握手），重试一次。已连接 server 发出 `tools/list_changed` 时，daemon 会重新发现工具并原子替换该 server 的 operation 集合；当前 Step 使用旧快照，下一步使用新 generation。
+**MCP 连接的策略：** 启动时让连接与配置对齐一次，逐个 server 独立连接，某一个失败就记一条 warn 跳过（不拖垮其他 server；就算全部失败也照常启动，只是没有 MCP 工具）。修改 wem.json 里的 MCP server 列表走同一条热重载：新加的连上，删掉的断开，配置变了的按新配置重连，没变的连接不动；这一轮对齐在后台跑，保存与热重载不等它连上，连续几次改动合并成一次首轮加一次收尾。运行期断了，由工具调用时按需重连（重新拉起进程 + 握手），重试一次。已连接 server 发出 `tools/list_changed` 时，daemon 会重新发现工具并原子替换该 server 的 operation 集合；当前 Step 使用旧快照，下一步使用新 generation。
 
 ## 对外只有两样接口
 
@@ -130,5 +130,6 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 | `settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
 | `config_file` | `wem.json` 的查找、解析、快照、原子写 |
 | `config_watcher` | 文件监视、防抖、读新配置交给 `config_file::apply` |
+| `mcp_align` | MCP 对齐的后台循环：保存与热重载只投递最新的 server 列表，连续改动合并成首轮加收尾一轮 |
 | `process_lifetime` | 进程生命周期兜底（`install`）：Windows 上把 daemon 放进 `KILL_ON_JOB_CLOSE` 的 Job Object，daemon 退出或被杀时它派生的 shell / hook / MCP 进程一起清理 |
 | `logging` | 文件日志（按天滚动）加开发模式的控制台输出 |

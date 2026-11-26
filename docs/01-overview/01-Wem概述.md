@@ -149,7 +149,6 @@ Wem/
 │   └── scripts/      从契约生成两个前端的类型，并检查有没有落后
 ├── wem-web/         桌面端
 ├── wem-vscode/      VSCode 插件
-├── plugins/         插件的样例，每个子目录一个
 ├── docs/            这套文档
 └── README.md        仓库的入口
 ```

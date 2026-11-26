@@ -43,7 +43,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `max_sub_agents` | 子 agent 池上限 | 10 | 热重载 |
 | `idle_timeout_secs` | 子 agent 空闲休眠超时（秒） | 300 | 热重载 |
 | `shell` | shell 可执行文件（支持 powershell / pwsh / cmd / bash / sh） | 无（Windows 用 powershell、Unix 用 sh） | **要重启** |
-| `mcp_servers` | MCP 服务器列表（stdio：`name` + `command`/`args`/`env`；HTTP：`name` + `url` + `headers`，逐字段见下） | 空 | 热重载（新加的连上，删掉的断开，配置变了的按新配置重连） |
+| `mcp_servers` | MCP 服务器列表（stdio：`name` + `command`/`args`/`env`；HTTP：`name` + `url` + `headers`，逐字段见下） | 空 | 热重载，但连接在后台对齐（新加的连上，删掉的断开，配置变了的按新配置重连）；保存不等连接完成 |
 | `web_search` | 网络搜索（`env_key` 指向存 Tavily key 的环境变量；key 读不到就不注册该工具） | 无 | **要重启** |
 | `fallback_model` | 主模型失败后的备选模型 | 无 | **要重启**（启动时拍进快照，只影响之后新建的会话） |
 | `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口 | 无（不限） | 需要重启 |
@@ -90,12 +90,14 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 | 字段 | 含义 |
 |---|---|
-| `name` | server 名。工具名按 `mcp__{name}__{工具名}` 拼，所以不能为空、不能重名、不能含 `__` |
-| `command` / `args` / `env` | stdio 形态：命令、参数、子进程环境变量 |
+| `name` | server 名。工具名按 `mcp__{name}__{工具名}` 拼、来源标识按 `mcp:{name}` 拼，所以不能为空、不能重名、不能含 `__` 与 `:`（冒号会让 `agent.mcp.status` 的失败原因挂到别人的键上） |
+| `command` / `args` / `env` | stdio 形态：命令、参数、子进程环境变量。`env` 的键名不能为空、不能含空格或 `=` |
 | `url` | HTTP 形态：Streamable HTTP 端点，必须是 `http://` 或 `https://` |
 | `headers` | HTTP 形态的额外请求头（托管型 server 的 `Authorization` 一类）。stdio 形态忽略 |
 
 `env` 与 `headers` 的**值**支持 `${VAR}` 取环境变量，只在建立连接时展开：配置文件里保持占位符原文，明文 token 不必落盘，daemon 也不会把展开后的值写回去。变量没设置时这个 server 判定为连不上，原因是「缺环境变量 X」——不会静默传空串（空 token 打到远端只会得到 401，看不出是配置问题）。
+
+密钥也可以直接把明文写在这两处。`agent.config.read` 读给配置界面时它们一律打码成 `***` 加尾四位（原文不出 daemon），表单把打码值原样写回表示「没改动」，daemon 按 server 名 + 键名找回旧真值；给新 server 或已有 server 上新写的键回传打码值会被拒（没有旧值可还原，`***` 不落盘）。
 
 ```json
 {
@@ -120,8 +122,8 @@ daemon 常驻监听配置文件所在目录，按文件名过滤（编辑器「�
 
 TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页是同一套 RPC：
 
-- `agent.config.read` 读的是**文件当前的内容**（不是运行中的状态）：保留未知字段，`api_key` 打码成 `***` 加尾四位，原文不出 daemon。表单没展示的字段（hooks、手写注释等）保存时原样保留；
-- `agent.config.write` 只覆盖 `providers` / `default_model` / `max_tokens` / `mcp_servers` 四个字段。打码值原样回传 = 未修改（daemon 按 id 找回真 key），回传空串 = 清除该 key。`mcp_servers` 先按 mcp_servers 的字段规则校验（名字空/重名/含 `__`、既没 `url` 也没 `command`、`url` 不是 http(s)、头名不合法都在落盘前拒），非法输入退回表单，磁盘和运行时都没动过。写盘先校验（JSON 要能解析、`providers` 不能为空），再临时文件 + rename 原子落盘；
+- `agent.config.read` 读的是**文件当前的内容**（不是运行中的状态）：保留未知字段，密钥（`api_key` 与 MCP 的 `env` / `headers` 值）打码成 `***` 加尾四位，原文不出 daemon。表单没展示的字段（hooks、手写注释等）保存时原样保留；
+- `agent.config.write` 只覆盖 `providers` / `default_model` / `max_tokens` / `mcp_servers` 四个字段。打码值原样回传 = 未修改（provider 按 id、MCP 按 server 名 + 键名找回旧真值），回传空串 = 清除该 key。`mcp_servers` 先按 mcp_servers 的字段规则校验（名字空/重名/含 `__` 或 `:`、既没 `url` 也没 `command`、`url` 不是 http(s)、头名或 env 名不合法都在落盘前拒），再把打码值还原成旧真值（找不到旧值就拒），非法输入退回表单，磁盘和运行时都没动过。写盘先校验（JSON 要能解析、`providers` 不能为空），再临时文件 + rename 原子落盘；
 - 桌面端的「设置 → MCP」编的就是 `mcp_servers` 这一节，同一个 RPC；每个 server 最近一次没连上的原因由 `agent.mcp.status` 读（键是 server 名），与 `source_get` 目录里看到的是同一份事实；
 - 保存成功后立刻走一次完整重载（不等 watcher 的防抖），有错当场显示在表单里；
 - 表单里的「从服务商拉取」调 `agent.provider.models`：拿表单当前填的地址与协议去探测 `GET {base_url}/models`（key 若是打码值，daemon 用已保存的真 key）。**拉取成功 = 地址和 key 都配对了**，兼作一次连接测试；拉到的模型要再保存一次才落盘。
@@ -138,6 +140,10 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 生效时机是**下一步**：正在跑的一轮不打断，`prepare_step` 每一步都从共享句柄重新解析，所以重载完成后，下一次模型调用就用新配置。
 
 配置界面保存走 `config_file::edit_section`：先构建并应用，成功才落盘；落盘失败就把运行时回滚回旧配置。写盘和热重载共用同一条提交路径，语义不会各写一遍而漂移。
+
+**MCP 对齐不在提交链上。** 换运行时成功后，新的 `mcp_servers` 只投给后台的一条对齐循环（`mcp_align` 的 `McpAligner`），保存与热重载立刻返回，不等连接握手和 `tools/list` 发现——配置里躺着几个挂死的端点，保存也不会卡住。同一时刻至多一路对齐在跑；跑的过程中又保存了一次，就等这一轮结束后用最新那份再对齐一次，中间的版本直接丢弃。
+
+连不上的原因过后照样看得到：对齐把每个 server 的结果写进注册表的来源失败表，`agent.mcp.status` 与 `source_get` 的目录读的是同一份事实。对齐跑完才有这一轮的结果，所以保存后立刻拉可能还是上一轮的状态，等一会儿再拉一次就刷新了。
 
 ## 装配链：配置到运行时
 

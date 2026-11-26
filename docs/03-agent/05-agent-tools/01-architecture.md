@@ -108,7 +108,7 @@ flowchart TB
 ### 结果
 
 - 单条结果太大。一条 60KB 的输出
-  - 应答：完整正文写进会话数据目录，生成 `ToolArtifactRef`。正文缩成最多 2,000 字符的预览，在窗口后半段的最后一个换行处收尾。
+  - 应答：完整正文写进会话数据目录，生成 `ToolArtifactRef`。正文缩成最多 8,000 字符的预览，在窗口后半段的最后一个换行处收尾。
 - 一批结果总量超预算
   - 应答：超出当前剩余额度的结果，完整正文落盘或缩短已有预览，artifact 引用不变。
 - 模型窗口很小
@@ -178,11 +178,17 @@ pub async fn sync(
 
 对齐结果同时交进注册表的来源级失败清单（每个来源一条最近原因）：连上的清掉原因，连不上的记下原因，配置里删掉的从清单里去掉。连不上的 server 没进已连接清单，所以每次对齐都会重试一次，原因随最新一次结果刷新。清单不参与工具面计算——不改来源归组、不递增 generation——只让目录说得出「这个源为什么不可用」：模型没有界面，看不到 daemon 日志。
 
+配置改动引起的对齐在后台跑：保存配置与配置文件热重载只把最新的期望配置投给 daemon 的对齐循环（`mcp_align` 的 `McpAligner`）就返回，不等连接握手和工具发现。同一时刻至多一路对齐在跑，跑的过程中又有新配置，就等这一轮结束后用最新那份再对齐一次，中间的版本丢弃。连不上的原因过后照样从上面那份来源级失败清单读出（`source_get` 与 `agent.mcp.status`）。
+
 装之前校验三件事：每个工具的规格完整，同一个 server 内不重名，不与别的来源重名。任何一件不过，整组拒装。同名 server 的旧集合先移除再写入，一次替换完成。
 
 `McpManager` 只管连接和安装。校验、权限、执行、hook、结果处理和任务登记都走统一执行链；它靠 `ToolRegistry` 内部的锁换掉一个 server 的整组条目，不重建整张表。
 
-每个 server 一份连接状态。运行期 server 的清单变化走 `tools/list_changed`，同样整组替换。卸掉一个 server 时它的句柄会被标记退役，旧工具快照里的迟到调用不会再把它重连起来。
+装什么由 server 在握手结果里声明的能力面决定。`tools` 一直都在；`resources` 与 `prompts` 声明了才装对应的工具——列资源、读资源、列提示、取提示各一个，命名与远端工具同一套（`mcp__{server}__list_resources` 等）。没声明的面不装空工具：模型手里的每个工具都得是能用的。
+
+四种清单方法（`tools/list`、`resources/list`、`resources/templates/list`、`prompts/list`）自己跟着 `nextCursor` 翻页，页数有上界（100 页）。上界防的是对端一直回 cursor：cursor 是它给的，它不给「到头」的信号时，客户端逐个跟下去就没有尽头，而对齐正被 daemon 启动与设置页保存等着。
+
+每个 server 一份连接状态。运行期三个面的清单变化（`tools`、`resources`、`prompts` 的 `list_changed`）走同一条路：按 server 整组重发现、整组替换——重发现一次就把三面都读全，分不出谁变的不影响结果。卸掉一个 server 时它的句柄会被标记退役，旧工具快照里的迟到调用不会再把它重连起来。
 
 ## 四、前台转后台与多任务管理
 
@@ -322,14 +328,14 @@ pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec { … } // 默认由 name、description、input_schema、prompt 拼出
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String;
     fn is_concurrency_safe(&self, args: &serde_json::Value) -> bool { false }
-    fn result_spill_limit_chars(&self) -> Option<usize> { Some(50_000) }
+    fn result_spillable(&self) -> bool { true }
     fn validate_input(&self, args: &serde_json::Value) -> Result<(), String> { Ok(()) }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult;
 }
 ```
 
-默认策略保守：默认不并发，文字结果超过五万字符就落盘，参数没有额外语义校验。`read_file` 把落盘上限设成 `None`，避免读一个落盘文件又生成新的落盘文件。
+默认策略保守：默认不并发，文字结果超过窗口的 5%（下限 2 万字符）就落盘，参数没有额外语义校验。阈值随窗口推导而不写死——同一个固定值在小窗口上一条结果就吃掉半壁，在大窗口上又太松。`read_file` 关掉落盘，避免读一个落盘文件又生成新的落盘文件。
 
 ### 一次调用
 
@@ -391,9 +397,9 @@ Shell 的模型面只解析一种形态：跑一条新命令。解释器启动�
 flowchart TB
     output["工具原始输出"] --> exempt{"工具允许落盘？"}
     exempt -- "否" --> batch
-    exempt -- "是" --> single{"超过 50,000 字符？"}
+    exempt -- "是" --> single{"超过窗口的 5%（下限 2 万字符）？"}
     single -- "是" --> artifact["完整正文落盘<br/>生成 ToolArtifactRef"]
-    artifact --> preview["正文缩为最多 2,000 字符预览"]
+    artifact --> preview["正文缩为最多 8,000 字符预览"]
     preview --> batch{"同批可落盘结果总量<br/>超过预算？"}
     single -- "否" --> batch
     batch -- "超出当前剩余额度" --> spill["完整正文落盘<br/>或缩短已有预览"]
@@ -415,8 +421,8 @@ artifact 保留到 Session 销毁，不在热路径上按数量淘汰，否则�
 | 工具并发 | 一批 8 个 | 一批打满机器 |
 | 连续全失败 | 4 步 | 模型在同一个错误上打转。整批全失败才计数 |
 | schema 预算 | 16,384 token | 可选来源的声明挤占窗口。0 表示不限 |
-| 单结果落盘 | 50,000 字符 | 一条结果吞掉窗口。工具可覆盖 |
-| 预览长度 | 2,000 字符 | 预览本身变成大输出 |
+| 单结果落盘 | 窗口的 5%，下限 20,000 字符 | 一条结果吞掉窗口。工具可关闭落盘 |
+| 预览长度 | 8,000 字符 | 预览本身变成大输出，或短到看不清要不要读全文 |
 | 批结果预算 | 200,000 字符 | 一批结果超窗口。固定值，见差距 |
 | 通知尾部 | 完成 2,000 字符，进度 1,200 字符 | 通知撑大上下文 |
 | 静默提醒 | 30 分钟 | 任务挂住没人知道。只提醒，不终止 |

@@ -579,7 +579,7 @@ agent 改过的东西可以退回去：先用 `session.snapshots` 拿到快照�
 
 ### `agent.config.read` — 读模型配置
 
-读全局的模型配置，给「配置」界面用。**API key 已经打码**（形如 `***abcd`，只留尾四位），明文永远不会离开内核。
+读全局的模型配置，给「配置」界面用。**密钥已经打码**（形如 `***abcd`，只留尾四位）：provider 的 `api_key`，以及 MCP server 的 `env` / `headers` 值。明文永远不会离开内核。
 
 **请求参数**：`{}` · **返回体**：`{ "agent": { /* providers / default_model / max_tokens 等 */ } }`
 
@@ -587,9 +587,9 @@ agent 改过的东西可以退回去：先用 `session.snapshots` 拿到快照�
 
 写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`providers`、`default_model`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
 
-`mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）。通过之后热重载自己连上，不需要重启。
+`mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名或 `env` 键名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）或含 `:`（来源标识按 `mcp:{server}` 拼，失败原因会挂到别人的键上）。通过之后热重载自己连上，不需要重启。
 
-API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内核按 provider 的 id 找回旧的真 key；传**空串** = 清掉明文，改用 `env_key`；传**其它值** = 当作新 key。判断「是不是打码值」只有 `wem-protocol/src/config.rs` 的 `is_masked_key` 一处实现，前缀格式改了只动一个地方。
+API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内核按 provider 的 id 找回旧的真 key；传**空串** = 清掉明文，改用 `env_key`；传**其它值** = 当作新 key。MCP 的 `env` / `headers` 值同一条规则，只是还原时按 server 名 + 键名找旧值：找不到（新 server、已有 server 上新写的键）就整份拒绝，`***` 绝不会落进配置。判断「是不是打码值」只有 `wem-protocol/src/config.rs` 的 `is_masked_key` 一处实现，前缀格式改了只动一个地方。
 
 **请求参数**
 

@@ -89,7 +89,7 @@ pub struct App {
     pub landing: bool,            // 独立启动页：选择、新建或删除会话
     pub landing_state: LandingState, // 启动页数据：会话列表、过滤、范围与删除确认
     pub picker: OverlayState,     // 浮层：模型 / 历史搜索 / 回退 / 帮助
-    pub config_form: ConfigFormState, // /config 那个四层表单
+    pub config_form: ConfigFormState, // /config 表单：provider 与 MCP server 的分层编辑
     pub env: EnvInfo,             // 环境信息：模型、上下文、token、工作区状态
     pub phase: AppPhase,          // 当前阶段：空闲 / 思考 / 正在回复 / …
     // …还有光标落在哪、输入框有没有焦点这些「画屏幕时才产生」的东西

@@ -7,7 +7,8 @@
  *
  * 表单按形态切换字段：stdio 是 command / args / env，HTTP 是 url / headers。
  * env 与 headers 的值可以写 ${VAR} 取环境变量：只在建连接时展开，配置里保持
- * 占位符原文，明文 token 不必落盘。
+ * 占位符原文，明文 token 不必落盘。读回来的值是打码值（*** 尾四位）：
+ * 原样存回去 = 没改动，daemon 按 server 名 + 键名还原旧真值。
  *
  * 「最近失败」来自 agent.mcp.status：daemon 每次对齐后留下每个 server 最近
  * 一次没连上的原因，这里按名字对上号显示。
@@ -218,7 +219,7 @@ function ServerCard({
             className="font-mono text-xs"
           />
           <p className="text-[11px] text-muted-foreground">
-            工具名按 mcp__{'<名字>'}__{'<工具>'} 拼，不能为空、不能重名、不能含 __
+            工具名按 mcp__{'<名字>'}__{'<工具>'} 拼，不能为空、不能重名、不能含 __ 或 :
           </p>
         </div>
         <div className="space-y-1">
@@ -285,7 +286,7 @@ function ServerCard({
               addLabel="添加环境变量"
             />
             <p className="text-[11px] text-muted-foreground">
-              值可写 ${'{VAR}'} 取环境变量，建连接时才展开
+              值可写 ${'{VAR}'} 取环境变量，建连接时才展开；*** 开头 = 已保存（未修改）
             </p>
           </div>
         </>
@@ -312,7 +313,7 @@ function ServerCard({
               addLabel="添加请求头"
             />
             <p className="text-[11px] text-muted-foreground">
-              鉴权头写在这里；值可写 ${'{VAR}'} 取环境变量，明文 token 不必落盘
+              鉴权头写在这里；值可写 ${'{VAR}'} 取环境变量，明文 token 不必落盘；*** 开头 = 已保存（未修改）
             </p>
           </div>
         </>
