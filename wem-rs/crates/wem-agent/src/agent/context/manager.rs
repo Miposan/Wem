@@ -723,26 +723,31 @@ mod tests {
     fn tool_guide_is_frozen_until_refreshed() {
         let mut cm = cm_with(ContextPolicy::default());
         let registry = crate::agent::tools::ToolRegistry::new();
+        crate::agent::tools::test_support::install_optional_source(
+            &registry,
+            "demo",
+            "mcp__demo__probe",
+        );
         let base =
             AgentToolSet::resolve(&registry, crate::agent::tools::ToolRole::Main, &[], &[], 0);
-        let with_web = AgentToolSet::resolve(
+        let with_optional = AgentToolSet::resolve(
             &registry,
             crate::agent::tools::ToolRole::Main,
             &[],
-            &["builtin:web".to_string()],
+            &["mcp:demo".to_string()],
             0,
         );
-        assert!(with_web.contains("web_fetch"));
+        assert!(with_optional.contains("mcp__demo__probe"));
         assert_eq!(cm.guide_tools(&base).defs().len(), base.defs().len());
         assert_eq!(
-            cm.guide_tools(&with_web).defs().len(),
+            cm.guide_tools(&with_optional).defs().len(),
             base.defs().len(),
             "首次冻结之后，指南不随工具面变化"
         );
-        cm.refresh_guide_tools(&with_web);
+        cm.refresh_guide_tools(&with_optional);
         assert_eq!(
-            cm.guide_tools(&with_web).defs().len(),
-            with_web.defs().len()
+            cm.guide_tools(&with_optional).defs().len(),
+            with_optional.defs().len()
         );
     }
 

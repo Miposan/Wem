@@ -61,14 +61,21 @@ mod tests {
     use super::*;
     use wem_protocol::agent::message::Role;
 
-    /// 带一个可选来源（builtin:web）的工具面：可选来源走的是另一条解析分支
+    /// 带一个可选来源（mcp:demo）的工具面：可选来源走的是另一条解析分支
     /// （先按预算取舍再并入），顺序不稳最容易在那里出现
-    fn tool_set(registry: &crate::agent::tools::ToolRegistry) -> crate::agent::tools::AgentToolSet {
+    fn tool_set_with_optional_source(
+        registry: &crate::agent::tools::ToolRegistry,
+    ) -> crate::agent::tools::AgentToolSet {
+        crate::agent::tools::test_support::install_optional_source(
+            registry,
+            "demo",
+            "mcp__demo__probe",
+        );
         crate::agent::tools::AgentToolSet::resolve(
             registry,
             crate::agent::tools::ToolRole::Main,
             &[],
-            &["builtin:web".to_string()],
+            &["mcp:demo".to_string()],
             0,
         )
     }
@@ -98,7 +105,7 @@ mod tests {
             messages: vec![Message::user("q"), Message::assistant("a"), update],
             system: "STATIC".into(),
             runtime: "<environment>base</environment>".into(),
-            tool_set: tool_set(&registry),
+            tool_set: tool_set_with_optional_source(&registry),
             context_budget: 100_000,
         })
         .unwrap();
@@ -160,9 +167,9 @@ mod tests {
         };
         let first_registry = crate::agent::tools::ToolRegistry::new();
         let second_registry = crate::agent::tools::ToolRegistry::new();
-        let first = tool_set(&first_registry);
-        let again = tool_set(&first_registry);
-        let other = tool_set(&second_registry);
+        let first = tool_set_with_optional_source(&first_registry);
+        let again = tool_set_with_optional_source(&first_registry);
+        let other = tool_set_with_optional_source(&second_registry);
 
         let bytes = encode(&first);
         assert!(!bytes.is_empty(), "工具面不能是空的（测试前提）");
@@ -191,7 +198,7 @@ mod tests {
     #[test]
     fn history_is_append_only_so_the_prefix_never_moves() {
         let registry = crate::agent::tools::ToolRegistry::new();
-        let set = tool_set(&registry);
+        let set = tool_set_with_optional_source(&registry);
         let turn = |messages: Vec<Message>| {
             compose(CompositionInput {
                 messages,

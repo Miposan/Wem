@@ -81,11 +81,7 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
 fn build_tools(cfg: &Config) -> ToolRegistry {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
     wem_agent::agent::shell::set_shell_override(cfg.agent.shell.clone());
-    let registry = ToolRegistry::new();
-    if let Some(ws) = &cfg.agent.web_search {
-        registry.set_web_search_config(ws.clone());
-    }
-    registry
+    ToolRegistry::new()
 }
 
 fn recover_interrupted_tasks(db: &wem_agent::repo::Db) {

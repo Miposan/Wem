@@ -177,20 +177,6 @@ fn is_token_name(name: &str) -> bool {
         })
 }
 
-/// web_search 工具配置（Tavily）。未配置或环境变量缺 key 时 web_search 不注册
-#[derive(Debug, Clone, Deserialize)]
-pub struct WebSearchConfig {
-    /// 存放 Tavily API key 的环境变量名
-    pub env_key: String,
-    /// 返回结果条数
-    #[serde(default = "default_web_search_max_results")]
-    pub max_results: usize,
-}
-
-fn default_web_search_max_results() -> usize {
-    5
-}
-
 fn default_idle_timeout_secs() -> u64 {
     300
 }
@@ -248,9 +234,6 @@ pub struct AgentSettings {
     /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
     #[serde(default)]
     pub context_policy: crate::agent::context::ContextPolicy,
-    /// web_search 配置（None = 不注册）
-    #[serde(default)]
-    pub web_search: Option<WebSearchConfig>,
 }
 
 impl Default for ServerConfig {
@@ -295,7 +278,6 @@ impl Default for AgentSettings {
             providers: Vec::new(),
             context_limits: crate::agent::context::ContextLimits::default(),
             context_policy: crate::agent::context::ContextPolicy::default(),
-            web_search: None,
         }
     }
 }

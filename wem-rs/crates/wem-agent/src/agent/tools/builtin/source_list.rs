@@ -91,16 +91,23 @@ mod tests {
 
     #[tokio::test]
     async fn lists_installed_sources_with_their_status() {
-        let ctx = crate::agent::tools::test_support::test_ctx(std::path::Path::new("."));
+        let sources = std::sync::Arc::new(crate::agent::tools::ToolRegistry::new());
+        crate::agent::tools::test_support::install_optional_source(
+            &sources,
+            "demo",
+            "mcp__demo__probe",
+        );
+        let ctx =
+            crate::agent::tools::test_support::test_ctx_with(std::path::Path::new("."), sources);
         let list = SourceList.execute(serde_json::json!({}), &ctx).await;
         assert!(!list.is_error(), "{}", list.content);
         assert!(
-            list.content.contains("builtin:filesystem"),
+            list.content.contains("builtin:filesystem [Ready; direct]"),
             "{}",
             list.content
         );
         assert!(
-            list.content.contains("builtin:web [NeedsConfig; opt-in]"),
+            list.content.contains("mcp:demo [Ready; opt-in]"),
             "{}",
             list.content
         );

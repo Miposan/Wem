@@ -1,31 +1,11 @@
-//! MCP (Model Context Protocol) 客户端接入
+//! 连接与装配：让已连接的 server 集合与配置对齐
 //!
-//! 文件按一条链路的一段分：
-//! - transport — 怎么跟 server 说话：握手、重连、一次请求、各类等待的上界
-//! - capabilities — server 声明了哪些能力面，据此装配这个 server 的整套工具
-//! - resources / prompts — 两个可选能力面的工具本体
-//! - pagination — 清单翻页（四种 */list 共用）
+//! daemon 启动（此时一个都没连）与配置热重载走同一个入口 sync：配置里删掉的
+//! 断开并移出注册表，配置变了的按新配置重连，新加的连接并装进注册表，没变的
+//! 连接不动。单个 server 失败只记原因，不打断其余。
 //!
-//! 本文件只做连接与装配：让已连接的 server 集合与配置对齐，把每个 server 的
-//! 整套工具原子替换进注册表。
-//!
-//! ## 工作流程
-//!
-//! 1. McpManager::sync() 让已连接的 server 集合与配置对齐：daemon 启动和
-//!    配置热重载走同一个入口，新加的连接并装进注册表，删掉的断开并移出
-//! 2. 每个 server 通过子进程（stdin/stdout）或 HTTP 通信，使用 MCP 协议握手
-//! 3. 握手结果里声明的能力面决定装哪些工具：tools 一直都在，resources 与
-//!    prompts 声明了才有（见 capabilities）
-//! 4. 工具名一律 mcp__{server}__{name}，远端工具与能力面工具同一套前缀
-//! 5. server 推来 tools / resources / prompts 的 list_changed 时，按 server
-//!    把整组工具原子替换进注册表
-//! 6. 连接、发现、调用各有耗时上界（见 transport）
-
-mod capabilities;
-mod pagination;
-mod prompts;
-mod resources;
-mod transport;
+//! 每个 server 的工具集合由 capabilities 按握手声明的能力面装配，整组原子地
+//! 替换进注册表。怎么跟一个 server 说话在 transport，不在这里。
 
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
@@ -33,12 +13,11 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::{Mutex, mpsc};
 use wem_protocol::config::McpServerConfig;
 
-use self::capabilities::Catalog;
-use self::transport::{McpChangeHandler, McpServiceHandle, McpTimeouts};
-
 use crate::agent::source_id::SourceId;
+use crate::agent::tools::registry::{ToolOrigin, ToolRegistry};
 
-use super::registry::{ToolOrigin, ToolRegistry};
+use super::capabilities::{self, Catalog};
+use super::transport::{McpChangeHandler, McpServiceHandle, McpTimeouts};
 
 // ─── McpManager — Manages MCP server connections ───────────────────
 
@@ -290,6 +269,8 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
 
+    use crate::agent::tools::ToolContext;
+
     fn config(name: &str, args: &[&str]) -> McpServerConfig {
         McpServerConfig {
             name: name.to_string(),
@@ -469,8 +450,8 @@ mod tests {
         }
     }
 
-    fn ctx() -> super::super::context::ToolContext {
-        super::super::test_support::test_ctx(std::path::Path::new("."))
+    fn ctx() -> ToolContext {
+        crate::agent::tools::test_support::test_ctx(std::path::Path::new("."))
     }
 
     /// 接受连接却不应答的 server：对齐在界内返回，它进失败表，其余 server 照常
@@ -648,6 +629,35 @@ mod tests {
         );
     }
 
+    /// 命令写的是本机确实有的可执行（node）：照原样起，不走补全；args 里的 -y
+    /// 与 @scope/name 这类串原样交给子进程——npm 生态的 server 都这么写，夹具
+    /// 把不认识的参数忽略掉，能起来并握手就说明命令行没被搞坏
+    #[tokio::test]
+    async fn a_command_that_exists_is_spawned_as_written() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = McpManager::new();
+        let failures = manager
+            .sync(
+                &[echo_server("npm-style", &["-y", "@z_ai/mcp-server"])],
+                &registry,
+            )
+            .await;
+        assert!(failures.is_empty(), "{failures:?}");
+
+        let echo = registry
+            .get("mcp__npm-style__echo")
+            .expect("工具应装进注册表")
+            .tool()
+            .execute(serde_json::json!({ "text": "还是好的" }), &ctx())
+            .await;
+        assert_eq!(echo.content, "还是好的");
+        assert!(!echo.is_error(), "{echo:?}");
+        manager.sync(&[], &registry).await;
+    }
+
     // ─── 能力面 ────────────────────────────────────────────────────
 
     /// 只声明 tools 的 server 不该多出资源与提示工具：能力面没声明，装了也是
@@ -807,7 +817,7 @@ mod tests {
     }
 
     /// 会话工具目录里唯一的落盘文件（用例把它当「这次 blob 落在哪」）
-    fn blob_path(ctx: &super::super::context::ToolContext) -> std::path::PathBuf {
+    fn blob_path(ctx: &ToolContext) -> std::path::PathBuf {
         let dir = wem_protocol::paths::session_dir(&ctx.ident.session_id).join("tools");
         let mut entries = std::fs::read_dir(&dir)
             .unwrap_or_else(|error| panic!("落盘目录 {} 读不到: {error}", dir.display()));

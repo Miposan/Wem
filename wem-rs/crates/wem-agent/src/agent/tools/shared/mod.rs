@@ -5,4 +5,3 @@
 
 pub(crate) mod paths;
 pub(crate) mod source_disclosure;
-pub(crate) mod web_http;

@@ -43,9 +43,6 @@ tracing = "0.1"
 # HTTP 客户端（OpenAI Provider 等）
 reqwest = { version = "0.12", features = ["stream", "json", "multipart"] }
 
-# URL 解析（web_fetch 的 SSRF 防护：scheme/host 校验；reqwest 同源依赖）
-url = "2"
-
 # async trait 支持
 async-trait = "0.1"
 
@@ -77,5 +74,4 @@ regex = "1.12.3"
 # 文本 diff（agent/tools/file_ops 变更预览）
 similar = "2"
 
-htmd = "0.5.5"
 sherpa-onnx = "1.13.7"

@@ -395,6 +395,11 @@ mod tests {
     #[test]
     fn optional_sources_are_discoverable_but_not_declared_by_default() {
         let registry = ToolRegistry::new();
+        crate::agent::tools::test_support::install_optional_source(
+            &registry,
+            "demo",
+            "mcp__demo__probe",
+        );
         let set = AgentToolSet::resolve(
             &registry,
             ToolRole::Main,
@@ -405,31 +410,38 @@ mod tests {
 
         assert!(set.contains("read_file"));
         assert!(set.contains("source_list"));
-        assert!(!set.contains("web_fetch"));
-        assert!(set.discoverable_source_ids().contains("builtin:web"));
+        assert!(!set.contains("mcp__demo__probe"));
+        assert!(set.discoverable_source_ids().contains("mcp:demo"));
     }
 
     #[test]
     fn enabled_sources_and_explicit_operations_are_declared() {
         let registry = ToolRegistry::new();
-        let enabled =
-            AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["builtin:web"]), 0);
-        assert!(enabled.contains("web_fetch"));
+        crate::agent::tools::test_support::install_optional_source(
+            &registry,
+            "demo",
+            "mcp__demo__probe",
+        );
+        let enabled = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["mcp:demo"]), 0);
+        assert!(enabled.contains("mcp__demo__probe"));
 
-        let explicit = AgentToolSet::resolve(&registry, ToolRole::Main, &s(&["web_fetch"]), &[], 0);
-        assert!(explicit.contains("web_fetch"));
+        let explicit =
+            AgentToolSet::resolve(&registry, ToolRole::Main, &s(&["mcp__demo__probe"]), &[], 0);
+        assert!(explicit.contains("mcp__demo__probe"));
     }
 
     #[test]
     fn optional_sources_are_deferred_when_schema_budget_is_exceeded() {
         let registry = ToolRegistry::new();
-        let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["builtin:web"]), 1);
+        crate::agent::tools::test_support::install_optional_source(
+            &registry,
+            "demo",
+            "mcp__demo__probe",
+        );
+        let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["mcp:demo"]), 1);
 
         assert!(set.contains("read_file"), "核心工具不受可选来源预算影响");
-        assert!(!set.contains("web_fetch"));
-        assert!(
-            set.deferred_source_ids()
-                .contains(&"builtin:web".to_string())
-        );
+        assert!(!set.contains("mcp__demo__probe"));
+        assert_eq!(set.deferred_source_ids(), &["mcp:demo".to_string()]);
     }
 }

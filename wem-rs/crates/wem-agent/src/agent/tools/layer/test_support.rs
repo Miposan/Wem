@@ -11,6 +11,17 @@ use crate::agent::runtime::ExecutionResources;
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
 pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
+    test_ctx_with(
+        working_dir,
+        Arc::new(crate::agent::tools::ToolRegistry::new()),
+    )
+}
+
+/// 指定工具箱的上下文：要断言目录里出现某个来源（今天可选来源只剩 MCP）时用
+pub(crate) fn test_ctx_with(
+    working_dir: &std::path::Path,
+    sources: Arc<crate::agent::tools::ToolRegistry>,
+) -> ToolContext {
     let progress = crate::agent::event_stream::AgentEventStream::new("test", "main");
     let (roster_tx, _) = tokio::sync::broadcast::channel(1);
     let execution = Arc::new(ExecutionResources::for_session(
@@ -18,7 +29,6 @@ pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
         "test".into(),
         roster_tx,
     ));
-    let sources = Arc::new(crate::agent::tools::ToolRegistry::new());
     let visible_sources: std::collections::HashSet<String> = sources
         .source_ids()
         .into_iter()
@@ -58,6 +68,47 @@ pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
         },
         progress,
     }
+}
+
+/// 装一个假的 MCP 来源（一个 operation）。可选来源的用例靠它：内核自带的
+/// 来源全是核心能力，可选来源只剩 MCP 这一种，没有内置的可选来源可借。
+pub(crate) fn install_optional_source(
+    reg: &super::registry::ToolRegistry,
+    server: &str,
+    operation: &str,
+) {
+    struct Probe(String);
+
+    #[async_trait::async_trait]
+    impl super::interface::Tool for Probe {
+        fn name(&self) -> &str {
+            &self.0
+        }
+        fn description(&self) -> &str {
+            "probe operation of a fake optional source"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({})
+        }
+        fn summary(&self, _: &serde_json::Value, _: &super::result::ToolResult) -> String {
+            "probe".into()
+        }
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            _: &ToolContext,
+        ) -> super::result::ToolResult {
+            super::result::ToolResult::ok("ok")
+        }
+    }
+
+    reg.replace_mcp_tools(
+        server,
+        vec![Arc::new(Probe(operation.to_string()))],
+        vec![None],
+    )
+    // 名字由调用方给、注册表里不会撞上别的来源的名字，注册不会失败
+    .expect("fake MCP source registers");
 }
 
 struct EmptyHistory;

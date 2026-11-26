@@ -92,18 +92,7 @@ impl Tool for SourceGet {
         }
         out.push_str("Operations:\n");
         for operation in &source.operations {
-            let state = if operation.available {
-                "available"
-            } else {
-                "unavailable"
-            };
-            out.push_str(&format!(
-                "- {} [{state}] — {}\n",
-                operation.name, operation.overview
-            ));
-            if let Some(reason) = &operation.unavailable_reason {
-                out.push_str(&format!("  Reason: {reason}\n"));
-            }
+            out.push_str(&format!("- {} — {}\n", operation.name, operation.overview));
         }
         ToolResult::ok(out.trim_end())
     }

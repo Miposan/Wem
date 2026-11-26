@@ -294,11 +294,16 @@ mod tests {
     #[tokio::test]
     async fn source_set_enabled_updates_the_next_tool_surface() {
         let mgr = SessionManager::new();
+        crate::agent::tools::test_support::install_optional_source(
+            &mgr.tool_registry(),
+            "demo",
+            "mcp__demo__probe",
+        );
         let id = mgr.create_session(AgentConfig::default()).unwrap();
         let session = mgr.get_session(&id).unwrap();
 
         session
-            .set_source_enabled("main", "builtin:web", true)
+            .set_source_enabled("main", "mcp:demo", true)
             .await
             .unwrap();
         let snapshot = session.context_snapshot("main").await.unwrap();
@@ -317,10 +322,10 @@ mod tests {
             })
             .flatten()
             .collect::<Vec<_>>();
-        assert!(tool_names.contains(&"web_fetch"));
+        assert!(tool_names.contains(&"mcp__demo__probe"), "{tool_names:?}");
 
         session
-            .set_source_enabled("main", "builtin:web", false)
+            .set_source_enabled("main", "mcp:demo", false)
             .await
             .unwrap();
         let runtime = mgr.get_session(&id).unwrap().runtime();
@@ -330,13 +335,18 @@ mod tests {
                 .await
                 .config
                 .enabled_sources
-                .contains(&"builtin:web".to_string())
+                .contains(&"mcp:demo".to_string())
         );
     }
 
     #[tokio::test]
     async fn source_set_enabled_rejects_core_and_schema_overflow() {
         let mgr = SessionManager::new();
+        crate::agent::tools::test_support::install_optional_source(
+            &mgr.tool_registry(),
+            "demo",
+            "mcp__demo__probe",
+        );
         let policy = wem_protocol::agent::context::ContextPolicy {
             tool_schema_budget: 1,
             ..Default::default()
@@ -356,7 +366,7 @@ mod tests {
         assert!(core.contains("核心能力"));
 
         let overflow = session
-            .set_source_enabled("main", "builtin:web", true)
+            .set_source_enabled("main", "mcp:demo", true)
             .await
             .unwrap_err();
         assert!(overflow.contains("schema 预算"));

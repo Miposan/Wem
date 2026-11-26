@@ -14,6 +14,4 @@ pub(crate) mod task_list;
 pub(crate) mod task_output;
 pub(crate) mod task_terminate;
 pub(crate) mod timer;
-pub(crate) mod web_fetch;
-pub(crate) mod web_search;
 pub(crate) mod write_file;

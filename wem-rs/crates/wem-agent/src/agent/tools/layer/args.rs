@@ -49,9 +49,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("findfiles", "glob"),
     ("globsearch", "glob"),
     ("list", "glob"),
-    ("webfetch", "web_fetch"),
-    ("fetch", "web_fetch"),
-    ("websearch", "web_search"),
     // 改名前的旧名：目录查询三个工具从 app_* 改成 source_* 之后，
     // 模型可能照着旧会话里的写法调用
     ("applist", "source_list"),

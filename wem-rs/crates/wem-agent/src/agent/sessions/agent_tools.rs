@@ -499,7 +499,7 @@ impl Tool for SendToMain {
 
 #[derive(Deserialize, JsonSchema)]
 struct SourceSetEnabledArgs {
-    /// Source id returned by source_list, for example builtin:web
+    /// Source id returned by source_list, for example mcp:github
     source_id: String,
     /// true exposes this optional source in the next step; false removes it
     enabled: bool,

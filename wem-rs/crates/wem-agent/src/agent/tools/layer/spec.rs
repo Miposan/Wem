@@ -25,8 +25,6 @@ impl SourceStatus {
 pub struct ToolOperationView {
     pub name: String,
     pub overview: String,
-    pub available: bool,
-    pub unavailable_reason: Option<String>,
 }
 
 /// 给 Agent / 客户端查询的来源投影。

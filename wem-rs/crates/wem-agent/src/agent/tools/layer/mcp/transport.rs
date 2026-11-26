@@ -15,6 +15,8 @@ use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::{Mutex, mpsc};
 use wem_protocol::config::McpServerConfig;
 
+use super::command;
+
 // ─── 三类等待的上界 ────────────────────────────────────────────────
 
 /// 连接 + initialize 握手的上界（stdio 起子进程与 HTTP 初始化共用）。
@@ -96,7 +98,10 @@ pub(super) async fn within<T>(
 /// 缺变量返回错误而不是空串：空串会静默变成 "Bearer " 这样的废值打到远端，
 /// 拿回来的是 401，而不是「你没配 MCP_TOKEN」——排查要绕一大圈。
 /// ${} 不算占位符，原样保留
-fn expand_env(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+pub(super) fn expand_env(
+    value: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(start) = rest.find("${") {
@@ -120,7 +125,7 @@ fn expand_env(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<St
     Ok(out)
 }
 
-fn process_env(name: &str) -> Option<String> {
+pub(super) fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
@@ -273,17 +278,7 @@ impl McpServiceHandle {
                 Err(_) => Err(timed_out()),
             };
         }
-        let mut cmd = tokio::process::Command::new(&cfg.command);
-        cmd.args(&cfg.args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit());
-        for (k, v) in &cfg.env {
-            let v = expand_env(v, process_env).map_err(|error| format!("env[{k}]: {error}"))?;
-            cmd.env(k, v);
-        }
-        let transport = rmcp::transport::child_process::TokioChildProcess::new(cmd)
-            .map_err(|e| format!("spawn '{}' failed: {}", cfg.command, e))?;
+        let transport = command::spawn(cfg)?;
         match tokio::time::timeout(timeouts.connect, handler.serve(transport)).await {
             Ok(result) => result
                 .map_err(|e| format!("initialize MCP connection to '{}' failed: {}", cfg.name, e)),

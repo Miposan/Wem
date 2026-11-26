@@ -19,9 +19,6 @@ use super::{
 use crate::agent::permission::ToolVerdict;
 use crate::agent::source_id::SourceId;
 
-/// web_search 未配置时的统一提示（占位 operation 与来源 detail 共用一处）
-const WEB_SEARCH_MISSING: &str = "web_search requires Tavily configuration";
-
 /// 工具执行形态。普通工具没有路径/命令事实；文件和命令工具在注册入口
 /// 由类型约束强制交出对应事实面。
 #[derive(Clone)]
@@ -423,21 +420,11 @@ impl ToolRegistry {
         crate::agent::tools::builtin::source_list::register(&reg);
         crate::agent::tools::builtin::source_get::register(&reg);
         crate::agent::tools::builtin::history_search::register(&reg);
-        // web_fetch 恒注册；web_search 的注册在 set_web_search_config（daemon 注入配置时）
-        crate::agent::tools::builtin::web_fetch::register(&reg);
         reg
     }
 
     pub fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<u64> {
         self.changes.subscribe()
-    }
-
-    pub fn set_web_search_config(&self, cfg: wem_protocol::config::WebSearchConfig) {
-        if let Some(tool) =
-            crate::agent::tools::builtin::web_search::WebSearch::from_search_config(&cfg)
-        {
-            self.register_in(SourceId::builtin("web"), Arc::new(tool));
-        }
     }
 
     fn register_filesystem_tools(&self) {
@@ -661,42 +648,26 @@ impl ToolRegistry {
     /// 查询单个来源的状态与 operation 目录。
     pub fn source_view(&self, source: &SourceId) -> Option<SourceView> {
         let specs = self.source_specs(source);
-        let mut operations = specs
+        let operations = specs
             .iter()
             .map(|spec| ToolOperationView {
                 name: spec.name.clone(),
                 overview: spec.overview.clone(),
-                available: true,
-                unavailable_reason: None,
             })
             .collect::<Vec<_>>();
-        // web_search 未配置时补一行占位 operation：目录里看得到、状态为待配置
-        let missing_web_search =
-            source.as_str() == "builtin:web" && self.get("web_search").is_none();
-        if missing_web_search {
-            operations.push(ToolOperationView {
-                name: "web_search".into(),
-                overview: "Search the web".into(),
-                available: false,
-                unavailable_reason: Some(WEB_SEARCH_MISSING.into()),
-            });
-        }
         // 一个 operation 都没有的来源只有一种：配置里有、没装成。原因由安装方
         // 交上来（失败清单），查不到凭据就不把它列进目录
         let unavailable = operations.is_empty();
         let detail = if unavailable {
             Some(self.source_failures().get(source).cloned()?)
         } else {
-            missing_web_search.then(|| WEB_SEARCH_MISSING.to_string())
+            None
         };
-        // 条数从 operations 这份清单算：目录列几行，overview 就报几个。
-        // 另立口径（只数已安装的）会让 NeedsConfig 的来源报 2 个、列 3 行
-        let overview = format!("{} operations", operations.len());
         Some(SourceView {
             id: source.clone(),
             title: title_from_local_name(source.local_name()),
-            overview,
-            status: if unavailable || missing_web_search {
+            overview: format!("{} operations", operations.len()),
+            status: if unavailable {
                 SourceStatus::NeedsConfig
             } else {
                 SourceStatus::Ready

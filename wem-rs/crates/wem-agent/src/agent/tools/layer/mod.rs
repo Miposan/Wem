@@ -10,7 +10,7 @@ pub(crate) mod context;
 pub(crate) mod edit_guard;
 pub(crate) mod file_tracker;
 pub(crate) mod interface;
-pub mod mcp;
+pub(crate) mod mcp;
 pub(crate) mod registry;
 pub(crate) mod result;
 pub(crate) mod spec;
