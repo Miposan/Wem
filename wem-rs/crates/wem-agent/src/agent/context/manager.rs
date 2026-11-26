@@ -16,12 +16,13 @@ use crate::agent::provider::{Provider, TokenUsage};
 use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
 use super::assembly::environment::EnvironmentSnapshot;
-use super::assembly::{composer, folder_doc, pipeline};
+use super::assembly::{folder_doc, pipeline};
 use super::compaction::compact::{self, CompactOutcome};
 use super::entry::ContextEntry;
-use super::message_view::MessageView;
+use super::message_view::{MessageFold, MessageView};
 use super::metering::usage::{UsageSnapshot, UsageState};
 use super::metering::validate;
+use super::projection;
 
 /// 组装请求：一个 Step 所需的全部输入（调用方 = AgentLoop）
 pub(crate) struct AssembleRequest {
@@ -148,7 +149,7 @@ impl ModelContext {
             .iter()
             .filter_map(|entry| match entry {
                 ContextEntry::Message(message) | ContextEntry::Hook(message) => {
-                    Some(composer::folder(message))
+                    Some(projection::project(message))
                 }
                 ContextEntry::Runtime {
                     initial: false,
@@ -324,13 +325,14 @@ impl ContextManager {
         messages
     }
 
-    /// 应用压缩：消息列表变为压缩消息 + 原视图最后 keep_tail 条 + 快照之后新增的
-    /// 条目。尾部直接取原消息（不复制内容、不改来源）——它就是没参与压缩的那部分。
-    /// 过期守卫：base_len 超过当前长度说明快照之后发生过其他折叠（如窗口
+    /// 应用折叠：消息列表变为折叠消息 + 被保留的尾部 + 快照之后新增的条目。
+    /// 边界由压缩阶段给出；尾部直接取原消息（不复制内容、不改来源）——它就是
+    /// 没参与折叠的那部分。
+    /// 过期守卫：快照长度超过当前长度说明快照之后发生过其他折叠（如窗口
     /// 上限的同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
     /// 丢弃返回 false（调用方记日志，不记应用效果）
-    pub(crate) fn apply_compact_to_messages(&mut self, outcome: &CompactOutcome) -> bool {
-        if self.message_view.apply_compact(outcome) {
+    pub(crate) fn apply_compact_to_messages(&mut self, fold: MessageFold) -> bool {
+        if self.message_view.fold(fold) {
             self.usage_state.reset_anchor();
             true
         } else {
@@ -998,7 +1000,7 @@ mod tests {
             keep_tail: 2,
             base_len: 6,
         };
-        assert!(cm.apply_compact_to_messages(&outcome));
+        assert!(cm.apply_compact_to_messages(outcome.fold()));
         let texts: Vec<String> = cm
             .messages()
             .iter()
@@ -1016,7 +1018,7 @@ mod tests {
             keep_tail: 0,
             base_len: 999,
         };
-        assert!(!cm.apply_compact_to_messages(&stale));
+        assert!(!cm.apply_compact_to_messages(stale.fold()));
         assert_eq!(cm.messages().len(), 5, "过期结果不得改动消息列表");
     }
 }

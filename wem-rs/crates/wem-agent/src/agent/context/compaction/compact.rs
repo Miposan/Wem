@@ -12,7 +12,8 @@ use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ProviderM
 
 use super::unit::select_compact_split;
 use crate::agent::context::ContextManager;
-use crate::agent::context::assembly::composer::folder;
+use crate::agent::context::message_view::MessageFold;
+use crate::agent::context::projection::project;
 use crate::agent::ledger::{HistoryWrite, PersistFn};
 use crate::agent::provider::Provider;
 
@@ -29,6 +30,25 @@ pub(crate) struct CompactOutcome {
     pub(crate) summary: Message,
     pub(crate) keep_tail: usize,
     pub(crate) base_len: usize,
+}
+
+impl CompactOutcome {
+    /// 被这次压缩取代的条数：账本记的边界，也是视图折叠的起点
+    pub(crate) fn replaced(&self) -> usize {
+        self.base_len.saturating_sub(self.keep_tail)
+    }
+
+    /// 折进消息视图的形状：摘要记为 Compact 消息（下一次压缩靠这个 kind 认出
+    /// 上一版 checkpoint），顶替快照里被取代的那段
+    pub(crate) fn fold(&self) -> MessageFold {
+        let mut summary = self.summary.clone();
+        summary.kind = MessageKind::Compact;
+        MessageFold {
+            summary,
+            replaced: self.replaced(),
+            snapshot_len: self.base_len,
+        }
+    }
 }
 
 /// 一次摘要要复用的请求前缀（system + 工具定义）。
@@ -121,7 +141,7 @@ pub(crate) async fn summarize(
         files = files,
     );
 
-    let mut prefix: Vec<ProviderMessage> = old_messages.iter().map(folder).collect();
+    let mut prefix: Vec<ProviderMessage> = old_messages.iter().map(project).collect();
     prefix.push(ProviderMessage::user(instruction));
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
@@ -171,9 +191,9 @@ pub(crate) async fn compact(
     }
     persist(HistoryWrite::Compact {
         summary: outcome.summary.clone(),
-        replaced_messages: outcome.base_len.saturating_sub(outcome.keep_tail),
+        replaced_messages: outcome.replaced(),
     })?;
-    if !cm.apply_compact_to_messages(&outcome) {
+    if !cm.apply_compact_to_messages(outcome.fold()) {
         return Err("压缩结果在写入账本后失效".to_string());
     }
     Ok(())

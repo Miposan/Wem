@@ -1,10 +1,10 @@
 //! 纯组装器 — 把本 Step 的候选消息变成冻结的 ModelContext。
 //!
 //! 这里不做 IO、不调用模型、不改 ContextManager 状态。异步环境采集、文件夹
-//! 说明书加载和压缩兜底留在 pipeline；本模块只负责出口验证、角色投影和
+//! 说明书加载和压缩兜底留在 pipeline；本模块只负责重复结果折叠、出口验证和
 //! 组装产物构造，便于用同样输入做确定性测试。
 
-use wem_protocol::agent::message::{Message, MessageKind, ProviderMessage, Role};
+use wem_protocol::agent::message::{Message, MessageKind};
 
 use crate::agent::context::metering::{usage, validate};
 use crate::agent::context::{ContextEntry, ModelContext};
@@ -56,35 +56,10 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
     Ok(context)
 }
 
-/// 消息 → Provider 投影：ToolResult 里的 artifact 引用补进正文头部。
-/// summarize 复用它拼摘要请求的前缀（与真实请求逐字节一致，缓存才命中）
-pub(crate) fn folder(message: &Message) -> ProviderMessage {
-    let role = match message.kind {
-        MessageKind::Assistant => Role::Assistant,
-        _ => Role::User,
-    };
-    let mut content = message.content.clone();
-    for block in &mut content {
-        if let wem_protocol::agent::message::ContentBlock::ToolResult {
-            content,
-            artifact: Some(artifact),
-            ..
-        } = block
-        {
-            content.insert(
-                0,
-                wem_protocol::agent::message::ContentBlock::Text {
-                    text: artifact.model_reference(),
-                },
-            );
-        }
-    }
-    ProviderMessage { role, content }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wem_protocol::agent::message::Role;
 
     /// 带一个可选来源（builtin:web）的工具面：可选来源走的是另一条解析分支
     /// （先按预算取舍再并入），顺序不稳最容易在那里出现

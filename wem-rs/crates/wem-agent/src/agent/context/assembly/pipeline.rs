@@ -130,9 +130,9 @@ pub(crate) async fn assemble(
         } else {
             persist(HistoryWrite::Compact {
                 summary: outcome.summary.clone(),
-                replaced_messages: outcome.base_len.saturating_sub(outcome.keep_tail),
+                replaced_messages: outcome.replaced(),
             })?;
-            if !cm.apply_compact_to_messages(&outcome) {
+            if !cm.apply_compact_to_messages(outcome.fold()) {
                 return Err("压缩结果在写入账本后失效".to_string());
             }
             compacted = true;
@@ -249,9 +249,9 @@ pub(crate) async fn assemble(
                 );
                 persist(HistoryWrite::Compact {
                     summary: outcome.summary.clone(),
-                    replaced_messages: plan.replaced,
+                    replaced_messages: outcome.replaced(),
                 })?;
-                if cm.apply_compact_to_messages(&outcome) {
+                if cm.apply_compact_to_messages(outcome.fold()) {
                     compacted = true;
                     continue;
                 }
