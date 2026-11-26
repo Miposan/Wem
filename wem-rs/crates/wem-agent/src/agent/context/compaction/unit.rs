@@ -7,13 +7,13 @@
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ContextUnit {
+struct ContextUnit {
     pub(crate) start: usize,
     pub(crate) end: usize,
 }
 
 /// 把消息列表切成不会被折叠拆开的连续单元。
-pub(crate) fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
+fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
     let mut units = Vec::new();
     let mut index = 0;
 

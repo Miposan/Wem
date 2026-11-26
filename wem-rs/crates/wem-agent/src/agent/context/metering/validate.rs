@@ -26,7 +26,7 @@ fn tool_result_limit(max_tokens: u32) -> usize {
 /// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标。
 /// 只截 Text 子块；Image 子块不截（大小防线在产出侧：read_file 50MB 闸门 +
 /// 投影层缩放，见 read_file/image.rs 的 MAX_IMAGE_BYTES）。
-pub(crate) fn constrain_tool_results(messages: &mut [Message], max_tokens: u32) {
+fn constrain_tool_results(messages: &mut [Message], max_tokens: u32) {
     let limit = tool_result_limit(max_tokens);
     for message in messages
         .iter_mut()
@@ -159,7 +159,7 @@ fn normalize_tool_inputs(messages: &mut [Message]) {
 ///   （不伪造结果，只删「没有结果的调用」）
 /// - 方向二：user 里的 tool_result 若在**上一条**消息里没有对应调用 → 换成一行
 ///   文本备注（直接删会让模型少看见一次工具结果，保留又会 400；备注是折中）
-pub(crate) fn ensure_tool_pairing(messages: &mut [Message]) {
+fn ensure_tool_pairing(messages: &mut [Message]) {
     use std::collections::HashSet;
 
     // 方向一：孤儿 tool_use

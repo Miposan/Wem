@@ -1,3 +1,7 @@
+//! limits — 预算上限：计量里的分母（窗口能装多少 token）。
+//!
+//! 各路预算（上下文窗口、工具声明、结果截断）都从它派生，数字集中在这里。
+
 use wem_protocol::agent::config::AgentKind;
 use wem_protocol::agent::context::{ContextLimits, DEFAULT_MAX_CONTEXT_TOKENS};
 
