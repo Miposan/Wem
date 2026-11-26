@@ -6,10 +6,8 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::tools::layer::{
-    FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for,
-};
 use crate::agent::tools::shared::paths::resolve_path;
+use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 use super::exec::execute_patch;
 use super::patch::{FileOp, parse_patch};
@@ -164,7 +162,7 @@ impl FsTool for ApplyPatch {
     }
 }
 
-pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_fs(ApplyPatch);
 }
 
@@ -181,7 +179,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("a.txt");
         std::fs::write(&target, "alpha\nbeta\n").unwrap();
-        let ctx = crate::agent::tools::layer::test_support::test_ctx(&dir);
+        let ctx = crate::agent::tools::test_support::test_ctx(&dir);
 
         // 模拟 read_file 记过指纹
         let bytes = std::fs::read(&target).unwrap();
@@ -190,7 +188,7 @@ mod tests {
             &target,
             &ctx.env.working_dir,
             bytes.len() as u64,
-            crate::agent::tools::layer::file_tracker::content_hash(&bytes),
+            crate::agent::tools::file_tracker::content_hash(&bytes),
         );
 
         // 外部重写（格式化工具的典型效果：文件变了、要改的那几行还在）
@@ -232,7 +230,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("old.txt");
         std::fs::write(&target, "bye\n").unwrap();
-        let ctx = crate::agent::tools::layer::test_support::test_ctx(&dir);
+        let ctx = crate::agent::tools::test_support::test_ctx(&dir);
         let patch = "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch";
 
         // 未读过：拒绝删除，文件原样保留
@@ -250,7 +248,7 @@ mod tests {
             &target,
             &ctx.env.working_dir,
             bytes.len() as u64,
-            crate::agent::tools::layer::file_tracker::content_hash(&bytes),
+            crate::agent::tools::file_tracker::content_hash(&bytes),
         );
         let r = ApplyPatch
             .execute(serde_json::json!({ "patch": patch }), &ctx)

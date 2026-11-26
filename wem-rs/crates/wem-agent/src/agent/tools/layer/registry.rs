@@ -12,7 +12,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use super::{FsTool, ShellTool, SourceStatus, SourceView, Tool, ToolOperationView, ToolSpec};
+use super::{
+    interface::{FsTool, ShellTool, Tool},
+    spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec},
+};
 use crate::agent::permission::ToolVerdict;
 use crate::agent::source_id::SourceId;
 

@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use wem_protocol::agent::event::AgentEvent;
 use wem_protocol::agent::message::Message;
 
-use super::{SourceView, file_tracker::FileReadTracker};
+use super::{file_tracker::FileReadTracker, spec::SourceView};
 
 /// 这次调用的身份
 pub struct ToolIdent {

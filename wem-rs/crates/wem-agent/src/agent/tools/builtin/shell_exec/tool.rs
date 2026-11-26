@@ -272,7 +272,7 @@ fn parse_seconds(text: &str) -> Option<f64> {
         .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_shell(ShellExec);
 }
 

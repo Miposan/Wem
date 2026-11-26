@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::tools::layer::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
+use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 use wem_protocol::agent::event::{QuestionOption, QuestionReply, QuestionResolution, UserQuestion};
 
 /// auto_resolution_ms 的合法区间（与 Codex 对齐：1-4 分钟）
@@ -207,7 +207,7 @@ fn encode_answers(questions: &[UserQuestion], reply: &QuestionReply) -> String {
     out
 }
 
-pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
         crate::agent::source_id::SourceId::builtin("interaction"),
         std::sync::Arc::new(AskUser),

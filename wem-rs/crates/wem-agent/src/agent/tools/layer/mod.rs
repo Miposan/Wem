@@ -1,4 +1,4 @@
-//! layer — 工具层的接口与登记。
+//! layer — 工具层的接口与登记（工具层内部，对外统一从 `crate::agent::tools` 取）。
 //!
 //! 写工具的人只读这个目录：声明面（interface）、参数解析（args）、调用环境与结果
 //! （context / result）、模型可见规格（spec）、登记表（registry）、可见性
@@ -16,9 +16,5 @@ pub(crate) mod result;
 pub(crate) mod spec;
 pub(crate) mod tool_surface;
 
-pub(crate) use context::{HistoryQuery, HistoryRecord, HistorySearchHit, ToolContext};
-pub(crate) use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
-pub(crate) use result::ToolResult;
-pub(crate) use spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec};
 #[cfg(test)]
 pub(crate) mod test_support;

@@ -11,7 +11,7 @@
 //!（agent 管理工具在会话域：sessions/agent_tools.rs）
 
 pub(crate) mod builtin;
-pub(crate) mod layer;
+mod layer;
 pub(crate) mod shared;
 
 pub use layer::mcp;

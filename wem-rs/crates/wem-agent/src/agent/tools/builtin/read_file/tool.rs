@@ -20,7 +20,7 @@ const MAX_FILES_PER_READ: usize = 10;
 
 use super::lines::read_one;
 
-pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_fs(FileRead);
 }
 

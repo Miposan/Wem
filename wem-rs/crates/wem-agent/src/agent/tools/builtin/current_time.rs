@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::tools::layer::{Tool, ToolContext, ToolResult, schema_for};
+use crate::agent::tools::{Tool, ToolContext, ToolResult, schema_for};
 
 pub(crate) struct CurrentTime;
 
@@ -45,7 +45,7 @@ impl Tool for CurrentTime {
     }
 }
 
-pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
         crate::agent::source_id::SourceId::builtin("system"),
         std::sync::Arc::new(CurrentTime),

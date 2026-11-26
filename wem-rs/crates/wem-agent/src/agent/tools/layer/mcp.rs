@@ -24,7 +24,7 @@ use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::{Mutex, mpsc};
 use wem_protocol::config::McpServerConfig;
 
-use super::{Tool, ToolContext, ToolResult};
+use super::{context::ToolContext, interface::Tool, result::ToolResult};
 
 // ─── Discovered Tool Info ──────────────────────────────────────────
 

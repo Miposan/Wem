@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::agent::tools::paths::{extract_path, resolve_path};
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-pub(crate) fn register(reg: &crate::agent::tools::layer::registry::ToolRegistry) {
+pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_fs(FileWrite);
 }
 

@@ -1,7 +1,7 @@
 //! 落盘执行与定位：编辑守卫 → 快照 → 逐 hunk 匹配 → 写盘，逐文件原子。
 
-use crate::agent::tools::layer::{ToolContext, edit_guard};
 use crate::agent::tools::shared::paths::resolve_path;
+use crate::agent::tools::{ToolContext, edit_guard};
 
 use super::patch::{FileOp, Hunk};
 
