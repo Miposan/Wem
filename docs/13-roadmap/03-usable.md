@@ -53,7 +53,7 @@
 
 - **现状**：唯一的查看入口是只读 `/diff`（git diff --stat + 未跟踪列表），无逐 hunk 审阅、无接受/拒绝。
 - **动作**：在 2.3 的快照数据上做审查：工具结果携带结构化 patch 数据（文件、hunk、前/后文），VSCode 端用原生 diff 编辑器打开（接受/拒绝逐 hunk 或整文件）；TUI 端先保持只读展示，VSCode 端承载完整审查交互。
-- **落点**：tools/apply_patch.rs（结果结构）、wem-vscode（审查 UI）、protocol（结果形状）。
+- **落点**：tools/builtin/apply_patch/（结果结构）、wem-vscode（审查 UI）、protocol（结果形状）。
 - **验收**：VSCode 里 agent 改文件后打开 diff，逐 hunk 拒绝一个：被拒的 hunk 恢复到原状，其余保留。
 
 ## 2.5 贴图输入
