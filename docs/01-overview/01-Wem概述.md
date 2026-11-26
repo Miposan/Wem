@@ -229,16 +229,15 @@ wem-rs/crates/wem-knowledge/src/
 wem-rs/crates/wem-daemon/src/
 ├── init.rs、state.rs          启动时装配，拿着各部分的句柄
 ├── server.rs                  WebSocket 的入口，加两个 HTTP 地址
-├── ws/
-│   ├── handler.rs             连接的生命周期，请求按方法名分发
-│   ├── agent_rpc.rs           会话、聊天、权限、模型、统计
-│   ├── knowledge_rpc.rs       工作空间、文档、块、资源
-│   ├── audio_rpc.rs           语音
-│   └── broadcaster.rs         内核的事件变成通知
-├── knowledge.rs               打开着的工作空间，和文件夹监听
+├── api/                       对外接口层：解参数、调应用层、翻结果与错误
+│   ├── mod.rs                 唯一的路由表：方法名 → 处理函数
+│   ├── error.rs               领域错误 → JSON-RPC 错误码（只此一处）
+│   ├── wire/                  连接、回包、订阅与续传（不属于任何一组方法）
+│   └── methods/               一个协议命名空间一个文件（session、documents、blocks…）
+├── knowledge/                 打开着的工作空间、各自的锁、文件夹监听，和用例入口
 ├── config_file.rs、config_watcher.rs、settings.rs   配置的读写、热重载
 ├── process_lifetime.rs        退出时把它拉起的子进程一起收走
-├── logging.rs、error.rs       日志，接口边界的错误
+├── logging.rs                 日志
 └── daemon_main.rs             wem daemon 这个子命令
 ```
 
@@ -358,8 +357,8 @@ flowchart TB
 | 文件                                                 | 管什么                                             |
 | ---------------------------------------------------- | -------------------------------------------------- |
 | init、state                                          | 启动时把各部分装起来，拿着它们的句柄               |
-| ws/handler，加上 agent_rpc、knowledge_rpc、audio_rpc | 请求按方法名分给对应的那一组                       |
-| ws/broadcaster                                       | 把内核的事件变成通知，推给订阅了的连接             |
+| api/mod.rs 的路由表                                  | 请求按方法名逐个分给 api/methods/ 里的处理函数     |
+| api/wire/stream                                      | 把内核的事件变成通知，推给订阅了的连接             |
 | knowledge                                            | 打开着的工作空间，每个一把锁、一个盯着文件夹的监听 |
 | config_file、config_watcher、settings                | 配置的读写、改了自动生效                           |
 | process_lifetime                                     | 内核退出时，把它拉起的子进程一起收走               |
@@ -479,14 +478,12 @@ sequenceDiagram
 | VSCode 插件断线时不攒请求、不补事件                                    | 第三节的断线规矩             | 照终端的做法接上                                                               |
 | 知识库没有历史的撤销，行内格式保存时还不规范化                         | 文档是事实，就得有版本可回   | 先做保存时规范化，再做按块的版本快照                                           |
 
-还有四条是后端四层的边界漏了。
+后端四层的边界原来漏了四条，其中两条已经收口：接入层不再直接拿领域和索引的类型（改走应用层的用例入口），也不再一手管连接、订阅和断线补发（订阅与续传归 `api/wire/stream.rs`）。还剩两条：
 
-- 接入层直接拿领域和索引的类型（`knowledge_rpc.rs`）。接入只调应用层，结果由应用层给出现成的形状。
-- 接入层太厚，`handler.rs` 把连接、订阅、断线补发都管了。订阅和补发挪到应用层，接入层只剩解参数和翻译。
-- 后台任务直接写库（`tasks/background.rs`）。由任务这一层声明它要存的形状，repo 实现，装配时交进来。
-- 工作空间自己扫目录、改文件名（`workspace.rs`）。扫描和改名挪到 wemd 存取那一层，工作空间只定规则。
+- 后台任务直接写库（`tasks/background/`）。由任务这一层声明它要存的形状，repo 实现，装配时交进来。
+- 工作空间自己扫目录、改文件名（`workspace/`）。扫描和改名挪到包存取那一层，工作空间只定规则。
 
-顺序从前往后。第一条最要紧：其余几条都要在内核的边界上长东西，边界不清，它们会继续往乱的地方堆。
+这两条都要在内核的边界上长东西，边界不清，它们会继续往乱的地方堆。
 
 ### 十三、照着代码读一遍
 
@@ -494,7 +491,7 @@ sequenceDiagram
 
 1. `crates/wem/src/main.rs`：敲 wem 之后有四个去处，各做什么。
 2. `crates/wem-daemon/src/init.rs`：内核启动时把哪些东西装在一起。
-3. `crates/wem-daemon/src/ws/handler.rs`：一个请求进来，怎么按方法名找到处理它的人。
+3. `crates/wem-daemon/src/api/mod.rs`：一张表把方法名映射到处理函数，怎么保证一条不漏。
 4. `crates/wem-agent/src/agent/sessions/session/chat.rs` 的 `inject_and_start`：一句话怎么进入一轮。
 5. `crates/wem-agent/src/agent/runtime/loop_runner.rs` 的 `run_inner`：一轮怎么一步一步走。
 6. `crates/wem-agent/src/agent/context/assembly/pipeline.rs` 的 `assemble`：每一步发给模型的到底是什么。

@@ -36,7 +36,7 @@
 
 - **现状（立项时）**：`/ws` 握手不校验身份，回环绑定是唯一边界；本机任意进程（包括浏览器网页，WebSocket 不受同源限制）可连 6809 调 `session.send` 让 agent 跑命令，而默认还是 bypass 模式。`--host` 一旦改成 0.0.0.0 则完全裸奔。
 - **动作**：保持回环绑定，并在握手校验 Origin：无 Origin 的本机 Node 请求放行（TUI / VSCode 扩展宿主等），有 Origin 的只允许结构化解析后的回环 `http(s)` host。Electron 生产 renderer 的 `file://` Origin 不让 daemon 特判，而由 Electron 主进程只对固定 `/ws` 握手规范化；VSCode webview 不直连 daemon。不做 token 文件、命名管道或其他新凭据机制。
-- **落点**：ws/handler.rs 握手路径。
+- **落点**：api/wire/connection.rs 握手路径。
 - **验收**：非回环网页、`file://`、`null`、`vscode-webview://` 和前缀伪装域名被拒；回环 `http(s)`、无 Origin 的 Node 客户端通过；Electron 生产 `loadFile` 经主进程规范化后可连接。单测覆盖 IPv4 / IPv6 / localhost / file / vscode-webview / 伪装域名。
 
 ## 3.2 敏感文件名单与凭据读保护
