@@ -18,7 +18,4 @@ debug = false
 # 测试二进制同样瘦身
 debug = 1
 
-# 链接是构建里最慢的一段，而这个仓库链了 sherpa-onnx 这类大静态库。
-# rust-lld 随工具链自带，比默认的 link.exe 快一截。
-[target.x86_64-pc-windows-msvc]
-linker = "rust-lld"
+
