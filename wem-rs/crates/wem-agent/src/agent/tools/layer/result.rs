@@ -128,24 +128,6 @@ impl ToolResult {
     }
 }
 
-impl From<wem_protocol::plugin::PluginResult> for ToolResult {
-    fn from(result: wem_protocol::plugin::PluginResult) -> Self {
-        use wem_protocol::plugin::PluginResultOutcome;
-        let outcome = match result.outcome {
-            PluginResultOutcome::Ok => Outcome::Done { bad: false },
-            PluginResultOutcome::Error => Outcome::Fault,
-            PluginResultOutcome::Denied => Outcome::Denied,
-            PluginResultOutcome::Cancelled => Outcome::Done { bad: true },
-        };
-        Self {
-            content: result.content,
-            images: Vec::new(),
-            artifact: None,
-            outcome,
-        }
-    }
-}
-
 // ─── 摘要兜底 ──────────────────────────────────────────────
 
 /// 内容截断摘要（无工具可问时的兜底：错误标头 + 截断正文）

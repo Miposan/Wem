@@ -569,11 +569,6 @@ impl AgentLoop {
     ) -> ToolResult {
         match entry {
             Some(e) => {
-                if let Some(source) = &e.source {
-                    ctx.resources
-                        .plugin_host
-                        .ensure_running(&wem_protocol::plugin::PluginId::from_key(source.as_str()));
-                }
                 match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
                     e.tool().execute(args, ctx),
                 ))
@@ -820,7 +815,6 @@ impl AgentLoop {
                 deferred_sources: std::sync::Arc::new(
                     tool_set.deferred_source_ids().iter().cloned().collect(),
                 ),
-                plugin_host: self.deps.execution.plugins.clone(),
                 background: self.deps.execution.background.clone(),
                 tasks: self.deps.execution.tasks.clone(),
                 file_tracker: self.deps.execution.file_tracker.clone(),

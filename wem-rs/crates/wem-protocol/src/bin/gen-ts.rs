@@ -9,7 +9,7 @@ use wem_protocol::agent::context::ContextSnapshot;
 use wem_protocol::agent::event::AgentStreamEvent;
 use wem_protocol::agent::session::{SessionMetadataNotification, SessionSnapshot};
 use wem_protocol::agent::snapshot::TaskOutputResult;
-use wem_protocol::plugin::PluginManifest;
+use wem_protocol::config::McpServerConfig;
 
 use wem_protocol::knowledge::{
     AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlocksLookupParams,
@@ -32,7 +32,6 @@ fn main() {
         export::<AgentStreamEvent>(&dir);
         export::<wem_protocol::agent::snapshot::EventCursor>(&dir);
         export::<SessionMetadataNotification>(&dir);
-        export::<PluginManifest>(&dir);
         export::<TaskOutputResult>(&dir);
         export::<ContextSnapshot>(&dir);
         export::<DocumentSnapshot>(&dir);
@@ -49,6 +48,7 @@ fn main() {
         export::<AssetsPutParams>(&dir);
         export::<AssetsPutResult>(&dir);
         export::<WorkspaceInfo>(&dir);
+        export::<McpServerConfig>(&dir);
         let method_entries = methods::ALL
             .iter()
             .map(|value| format!("  {}: {:?},", ts_ident(value), value))

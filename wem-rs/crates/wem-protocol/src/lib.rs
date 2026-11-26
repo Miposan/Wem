@@ -4,7 +4,7 @@
 //! 但双方互不依赖。这是「协议独立」的解耦关键：改内核不影响客户端编译。
 //!
 //! agent 和 knowledge 各是一个域，域里的类型按概念分文件，放在各自的目录下。
-//! 传输、配置文件、命令表、插件这些不属于某一个域的放在顶层。
+//! 传输、配置文件、命令表这些不属于某一个域的放在顶层。
 
 #![warn(unreachable_pub)]
 
@@ -18,7 +18,6 @@ pub mod folder;
 pub mod jsonrpc;
 pub mod knowledge;
 pub mod paths;
-pub mod plugin;
 pub mod rpc;
 
 pub use agent::audio::{
@@ -53,8 +52,3 @@ pub use agent::snapshot::{
 pub use agent::stats::{StatsSnapshot, ToolStat};
 pub use config::{AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig};
 pub use knowledge::{BlockProps, BlockType};
-pub use plugin::{
-    PluginConcurrency, PluginEvent, PluginId, PluginInvocationHandle, PluginInvokeOutcome,
-    PluginManifest, PluginOperationSpec, PluginOperationVisibility, PluginResult,
-    PluginResultOutcome, PluginState,
-};

@@ -48,7 +48,6 @@ pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
             visible_sources: Arc::new(visible_sources),
             active_sources: Arc::new(active_sources),
             deferred_sources: Arc::new(Default::default()),
-            plugin_host: Arc::new(crate::agent::plugins::PluginHost::new()),
             background: execution.background.clone(),
             tasks: execution.tasks.clone(),
             file_tracker: execution.file_tracker.clone(),

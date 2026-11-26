@@ -73,19 +73,10 @@ impl Tool for SourceGet {
         // 状态算一次：抬头里的标签与随后的下一步提示出自同一个判据
         let disclosure = disclosure_status(ctx, source.id.as_str());
         let mut out = format!(
-            "{} — {} [{}; {}; {}]\n{}\n",
+            "{} — {} [{}; {}]\n{}\n",
             source.id,
             source.title,
             source.status.label(),
-            format!(
-                "{:?}",
-                ctx.resources
-                    .plugin_host
-                    .state(&wem_protocol::plugin::PluginId::from_key(
-                        source.id.as_str()
-                    ))
-            )
-            .to_lowercase(),
             disclosure.label(),
             source.overview
         );

@@ -59,17 +59,10 @@ impl Tool for SourceList {
         }
         let mut out = String::new();
         for source in sources {
-            let runtime_state =
-                ctx.resources
-                    .plugin_host
-                    .state(&wem_protocol::plugin::PluginId::from_key(
-                        source.id.as_str(),
-                    ));
             out.push_str(&format!(
-                "{} [{}; {}; {}] — {}\n",
+                "{} [{}; {}] — {}\n",
                 source.id,
                 source.status.label(),
-                format!("{runtime_state:?}").to_lowercase(),
                 disclosure_status(ctx, source.id.as_str()).label(),
                 source.title
             ));
@@ -107,8 +100,7 @@ mod tests {
             list.content
         );
         assert!(
-            list.content
-                .contains("builtin:web [NeedsConfig; stopped; opt-in]"),
+            list.content.contains("builtin:web [NeedsConfig; opt-in]"),
             "{}",
             list.content
         );

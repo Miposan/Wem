@@ -145,7 +145,7 @@ flowchart TB
 ```
 Wem/
 ├── wem-rs/          内核、契约、终端界面：一个 Rust 工作区
-│   ├── crates/       七个 crate，见第五节
+│   ├── crates/       七个 crate
 │   └── scripts/      从契约生成两个前端的类型，并检查有没有落后
 ├── wem-web/         桌面端
 ├── wem-vscode/      VSCode 插件
@@ -168,7 +168,6 @@ wem-rs/crates/wem-protocol/src/
 ├── bin/          生成前端类型的程序
 ├── rpc.rs        方法名和通知名
 ├── jsonrpc.rs    消息的外壳和错误码
-├── plugin.rs     插件的清单和调用形状
 ├── commands.rs   斜杠命令的清单
 ├── config.rs     配置文件的形状
 ├── folder.rs     文件夹的路径约定
@@ -201,7 +200,6 @@ wem-rs/crates/wem-agent/src/
 │   ├── snapshots.rs  编辑快照的存储：回退与撤销的数据层，几层共用
 │   ├── hooks.rs      钩子的执行
 │   ├── endpoints.rs  端点装配：产品配置变成模型注册表
-│   ├── plugins.rs    会话内插件实例的存活状态
 │   └── …             文本估算、账本指令、来源标识、消息索引、统计各一个文件
 ├── repo/             会话库的表和读写
 ├── audio/            语音输入

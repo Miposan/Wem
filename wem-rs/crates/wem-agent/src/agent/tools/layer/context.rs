@@ -101,8 +101,6 @@ pub struct ToolResources {
     pub active_sources: Arc<HashSet<String>>,
     /// 已启用但因 Tool schema 预算延迟暴露的来源 id。
     pub deferred_sources: Arc<HashSet<String>>,
-    /// 本 Session 的插件实例存活状态。
-    pub plugin_host: Arc<crate::agent::plugins::PluginHost>,
     /// 后台任务管理（shell_exec 的 run_in_background / task_terminate 用）
     pub background: Arc<BackgroundTaskManager>,
     /// 统一长任务登记（task_list / task_output / task_terminate 用）

@@ -22,7 +22,6 @@ pub mod hooks;
 pub(crate) mod ledger;
 pub mod message_index;
 pub mod permission;
-pub mod plugins;
 pub mod provider;
 pub mod runtime;
 pub mod sessions;
