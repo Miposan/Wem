@@ -189,7 +189,7 @@ wem-rs/crates/wem-agent/src/
 │   │                 compact 和 masking 是两种压缩，usage 计量，validate 校验
 │   ├── tools/        工具，分三块：layer 是接口与登记（声明面、参数、调用环境与结果、
 │   │                 规格、登记表、可见性、编辑守卫、外部来源）；shared 是被多个工具
-│   │                 共用的概念（paths / source_disclosure / web_http）；builtin 是每个
+│   │                 共用的概念（paths / source_disclosure）；builtin 是每个
 │   │                 工具一个文件（有多面的工具加同名目录，入口只放声明与转出）
 │   ├── provider/     三家模型协议各一个客户端
 │   ├── permission/   权限引擎

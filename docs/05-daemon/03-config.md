@@ -44,7 +44,6 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `idle_timeout_secs` | 子 agent 空闲休眠超时（秒） | 300 | 热重载 |
 | `shell` | shell 可执行文件（支持 powershell / pwsh / cmd / bash / sh） | 无（Windows 用 powershell、Unix 用 sh） | **要重启** |
 | `mcp_servers` | MCP 服务器列表（stdio：`name` + `command`/`args`/`env`；HTTP：`name` + `url` + `headers`，逐字段见下） | 空 | 热重载，但连接在后台对齐（新加的连上，删掉的断开，配置变了的按新配置重连）；保存不等连接完成 |
-| `web_search` | 网络搜索（`env_key` 指向存 Tavily key 的环境变量；key 读不到就不注册该工具） | 无 | **要重启** |
 | `fallback_model` | 主模型失败后的备选模型 | 无 | **要重启**（启动时拍进快照，只影响之后新建的会话） |
 | `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口 | 无（不限） | 需要重启 |
 | `context_limits` | 主/子 Agent 各自可用的上下文额度；实际额度再与模型窗口取较小值 | 无（跟随模型窗口） | 热重载，下一 Turn 生效 |
@@ -109,6 +108,8 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
   }
 }
 ```
+
+内核里没有内置联网能力：联网一律由这里配的 MCP server 提供，抓网页（`web-reader`）、搜网页（`web-search-prime`）一类装上就有。可选来源要先用 `source_set_enabled` 启用，才进下一步的工具声明面。
 
 ## 怎么改：两条路
 

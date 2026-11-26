@@ -83,7 +83,7 @@ MessageView 里的 `Message` 带发送者和消息类别。Provider 角色投影
 
 压缩（本来就要重写上下文）或进程重启时，指南换成最新的，两边重新对齐。代价只有一处且不可避免：`tools` 参数变了，prompt cache 会从工具声明处作废一次。能省的只有「别每次都抖」这一点，因此冻结的是文字，不是能力。
 
-解析输入包含 Agent 角色、`allowed_tools`、`enabled_sources` 和 `tool_schema_budget`。核心来源直接进入声明面；`builtin:web` 与 `mcp:<server>` 这类可选来源先通过 `source_list / source_get` 发现，再由 `source_set_enabled` 启用。已启用的可选来源如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
+解析输入包含 Agent 角色、`allowed_tools`、`enabled_sources` 和 `tool_schema_budget`。核心来源直接进入声明面；`mcp:<server>` 这类可选来源先通过 `source_list / source_get` 发现，再由 `source_set_enabled` 启用。已启用的可选来源如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
 
 ## 一个 Step 怎么组装
 

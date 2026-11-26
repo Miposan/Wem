@@ -91,7 +91,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "system_prompt": "你是…",          // string，可选：自定义系统提示
   "working_dir": "L:/proj",         // string，可选：工作目录（agent 读写文件的根）
   "allowed_tools": ["read_file"],   // string[]，可选：限定可用工具
-  "enabled_sources": ["builtin:web"], // string[]，可选：创建时启用的可选来源
+  "enabled_sources": ["mcp:github"], // string[]，可选：创建时启用的可选来源
   "global": false,                  // bool，可选：true = 全局助手会话（不属于任何文件夹）
   "thinking": "high"                // string，可选：思考档位 off/low/medium/high
 }

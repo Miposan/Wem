@@ -132,7 +132,7 @@ flowchart TB
 | 种类 | 例子 | 状态活多久 | 谁持有 | 重启后 |
 | --- | --- | --- | --- | --- |
 | 无状态工具 | `read_file`、`grep`、前台 `shell_exec` | 一次调用 | 执行链 | 不用处理 |
-| 依赖配置或连接的工具 | `web_search`（key）、MCP 工具（连接） | 跨调用 | key 在配置里，连接在 `McpManager` | 配置还在就可用；连接按需重连 |
+| 依赖连接的工具 | MCP 工具 | 跨调用 | `McpManager` | 连接按需重连 |
 | 任务 | 转后台的 `shell_exec` | 跨调用，可跨重启 | `TaskRegistry` | 运行中的标成被中断 |
 | 外部来源 | MCP server | 随安装 | `McpManager`（配置加连接） | 按配置重装 |
 | 协议操作 | `spawn_agent`、`send_to_main` | 运行时 | 各自的域 | 注入即有 |
@@ -141,7 +141,7 @@ flowchart TB
 
 无状态工具与任务的界线在调用结束后还有没有东西活着。同一个 `shell_exec`，前台跑完是无状态，转后台就是任务。
 
-依赖配置或连接的工具不另立实体。`web_search` 的 key 是配置，没配就不注册这个工具，配上就注册。MCP 的连接是真资源，归管连接的 `McpManager`，注册表只记有哪些工具。
+依赖连接的工具不另立实体。MCP 的连接是真资源，归管连接的 `McpManager`，注册表只记有哪些工具。
 
 任务与外部来源的界线在活的东西是一次调用的产物，还是一组工具的出身。后台命令是产物，进任务表；server 是出身，进来源管理。
 
@@ -376,7 +376,7 @@ Shell 的模型面只解析一种形态：跑一条新命令。解释器启动�
 
 `allowed_tools` 只对子 agent 起裁剪作用：父级给它哪几样，它就只该有哪几样。主 agent 一律跟着注册表走，内核新增、改名或删除工具，下一步自动生效。回传通道是例外：子 agent 拿不到 `send_to_main` 就交不回结果，所以协议工具不进白名单裁剪，由角色排除表单独管。
 
-来源分核心与可选两层。文件、搜索、Shell、历史检索、任务、目录查询、用户交互和系统时间是核心来源，直接进声明面。Web、MCP 和其他非核心来源是可选来源：目录里始终可见，没被点名就不展开 schema。模型调用 `source_set_enabled` 之后，启用项写进 `agents.config`，下一个 Step 才进声明面。启用一个会超预算的来源会失败，要先禁用别的。
+来源分核心与可选两层。文件、搜索、Shell、历史检索、任务、目录查询、用户交互和系统时间是核心来源，直接进声明面。MCP 和其他非核心来源是可选来源：目录里始终可见，没被点名就不展开 schema。模型调用 `source_set_enabled` 之后，启用项写进 `agents.config`，下一个 Step 才进声明面。启用一个会超预算的来源会失败，要先禁用别的。
 
 
 ### 目录
@@ -386,8 +386,6 @@ Shell 的模型面只解析一种形态：跑一条新命令。解释器启动�
 `source_list` 每个来源回一行：`id [状态; 披露] — 标题`，下面接说明行。状态是 `Ready` 或 `NeedsConfig`，披露是 `direct`、`enabled`、`deferred`、`opt-in` 之一。
 
 `source_get` 回一个来源的状态行、说明和它的 operation 清单。查到不等于能执行：operation 仍要进入当前声明面，通过参数校验和权限引擎之后才能跑。
-
-`web_search` 没有配置时不注册。目录给它所在的来源补一行占位 operation，状态算成待配置，提示只有一处。摘要里的条数与下面列出的 operation 同源。
 
 连不上的外部来源（今天只有 MCP）也会出现在目录里：没有工具条目，所以 operation 清单为空，状态是 `NeedsConfig`，说明行就是最近一次的失败原因（如「缺环境变量 GITHUB_TOKEN」）。这类来源没有条目可依据，可见性上多认一条：安装方交代过没装成的来源也算「可发现」，否则目录查询会先把它滤掉。
 
@@ -452,8 +450,9 @@ artifact 保留到 Session 销毁，不在热路径上按数量淘汰，否则�
 | builtin:interaction | `ask_user` |
 | builtin:source-control | `source_list`、`source_get` |
 | builtin:tasks | `task_list`、`task_output`、`task_terminate` |
-| builtin:web | `web_fetch`；`web_search` 要有 Tavily 配置才注册（可选来源） |
 | `mcp:<server>` | 该 server 安装的 MCP 工具（可选来源） |
+
+内核里没有内置联网能力：抓网页、搜网页都由挂载的 MCP server 提供（如 `mcp:web-reader`、`mcp:web-search-prime`），归 `mcp:<server>` 来源。
 
 `builtin:shell` 始终是一个来源。PowerShell、pwsh、cmd、sh、bash 是它内部可替换的 backend，不拆成多个来源；`shell_exec` 通过它执行。
 
