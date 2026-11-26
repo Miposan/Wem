@@ -9,7 +9,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::agent::tasks::{Notice, TaskRegistry};
 
-use super::output::{OutputState, PROGRESS_TAIL_CHARS};
+use super::output::OutputState;
 
 /// 保底提醒间隔：任务连续这么久没有任何通知送达 agent，就唤醒它一次。
 ///
@@ -17,6 +17,11 @@ use super::output::{OutputState, PROGRESS_TAIL_CHARS};
 /// 一条挂住的后台命令可以几小时不吐一个字，没有这一档，agent 与用户
 /// 都只能干等。它只提醒，不终止：要不要停由 agent 自己决定
 const SILENCE_REMINDER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// 进度通知里携带的输出尾部长度。两档进度通知截的是同一份东西——「还在动、
+/// 正在产出什么」要给 agent 看多少字。这是通知的排版事实，住在写通知的人这里；
+/// 输出聚合只管按调用方要的长度取尾
+const PROGRESS_TAIL_CHARS: usize = 1200;
 
 /// 后台任务的两档通知节拍，共用同一个循环。
 ///
@@ -80,7 +85,10 @@ impl BackgroundTicker {
                 let now = std::time::Instant::now();
                 if next_report.is_some_and(|report| now >= report) {
                     // 有新增输出才报：没动静的任务反复报「还是没动静」只是噪音
-                    let tail = output.lock().await.progress_if_new(&mut reported_len);
+                    let tail = output
+                        .lock()
+                        .await
+                        .progress_if_new(&mut reported_len, PROGRESS_TAIL_CHARS);
                     if let Some(tail) = tail {
                         registry.notify(Notice::task_progress(
                             &owner,

@@ -14,8 +14,6 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::handoff::ForegroundHandoff;
 
-/// 进度报告里携带的输出尾部长度
-pub(super) const PROGRESS_TAIL_CHARS: usize = 1200;
 /// 单个任务在内存里保留的每个输出流上限。完整输出持续写文件，内存只保尾部。
 const OUTPUT_MEMORY_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -312,17 +310,18 @@ impl OutputState {
         self.sink.stderr_text()
     }
 
-    /// 进度视图：自上次报告后有新增输出时，返回最后 max_chars 个字符的尾部
+    /// 进度视图：自上次报告后有新增输出时，返回最后 tail_chars 个字符的尾部
     /// 并把进度推进一步；没有新增则返回 None（空报告只是噪音）。
     /// 长度取有界内存投影的累计接收量（含已淘汰的头部），所以长任务的
-    /// 「有没有在长」在两兆上限之后依然判得出
-    pub(super) fn progress_if_new(&self, seen: &mut usize) -> Option<String> {
+    /// 「有没有在长」在两兆上限之后依然判得出。尾部截多长由调用方定：
+    /// 那是通知文案的排版，不是输出聚合的事实
+    pub(super) fn progress_if_new(&self, seen: &mut usize, tail_chars: usize) -> Option<String> {
         let total = self.sink.chrono.dropped + self.sink.chrono.data.len();
         if total <= *seen {
             return None;
         }
         *seen = total;
-        Some(self.sink.tail_text(PROGRESS_TAIL_CHARS))
+        Some(self.sink.tail_text(tail_chars))
     }
 }
 
@@ -386,29 +385,36 @@ mod tests {
     }
 
     /// 进度视图的规矩：没新增输出就什么都不报（免得每拍刷一条「无输出」），
-    /// 有新增才给尾部
+    /// 有新增才给尾部；尾部多长由调用方定
     #[tokio::test]
     async fn progress_reports_only_when_output_grows() {
         let dir = std::env::temp_dir().join(format!("wem-progress-{}", uuid::Uuid::new_v4()));
         let mut output = OutputState::new(dir.join("out.txt"));
         let mut seen = 0usize;
+        let tail_chars = 10;
 
-        assert_eq!(output.progress_if_new(&mut seen), None, "还没有输出就不报");
+        assert_eq!(
+            output.progress_if_new(&mut seen, tail_chars),
+            None,
+            "还没有输出就不报"
+        );
         output.push(StreamTag::Stdout, b"step 1 ok\n", false).await;
         assert_eq!(
-            output.progress_if_new(&mut seen).as_deref(),
+            output.progress_if_new(&mut seen, tail_chars).as_deref(),
             Some("step 1 ok\n")
         );
         assert_eq!(
-            output.progress_if_new(&mut seen),
+            output.progress_if_new(&mut seen, tail_chars),
             None,
             "同一份输出不重复报"
         );
 
-        let long = "x".repeat(PROGRESS_TAIL_CHARS + 50);
+        let long = "x".repeat(tail_chars + 50);
         output.push(StreamTag::Stdout, long.as_bytes(), false).await;
-        let tail = output.progress_if_new(&mut seen).expect("有新输出就该报");
-        assert_eq!(tail.chars().count(), PROGRESS_TAIL_CHARS);
+        let tail = output
+            .progress_if_new(&mut seen, tail_chars)
+            .expect("有新输出就该报");
+        assert_eq!(tail.chars().count(), tail_chars);
         assert!(tail.chars().all(|ch| ch == 'x'), "{tail}");
 
         output.remove_file().await;

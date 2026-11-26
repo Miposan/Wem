@@ -17,7 +17,10 @@ use crate::agent::tasks::{TaskFailureReason, TaskKind, TaskRegistry, TaskSpawn, 
 use super::handoff::{ForegroundHandoff, ForegroundTask, foreground_output};
 use super::notifier::BackgroundTicker;
 use super::output::{OutputState, StreamTag, drain_pipe, output_path_for};
-use super::settle::{PersistedOutcome, TaskFinalize, TaskFinalizer, restored_status, settle_db};
+use super::settle::{
+    PersistedIdentity, PersistedOutcome, TaskFinalize, TaskFinalizer, insert_running,
+    restored_status, settle_db,
+};
 
 /// 完成通知里携带的输出尾部长度
 const NOTICE_TAIL_CHARS: usize = 2000;
@@ -210,16 +213,16 @@ impl BackgroundTaskManager {
         if task.handoff.promote() {
             return true;
         }
-        if let Some(db) = &self.db {
-            crate::repo::background_repo::insert_running(
-                db,
-                &task.task_id,
-                &self.session_id,
-                &task.agent_id,
-                task.summary.as_deref().unwrap_or(&task.command),
-                &task.started_at,
-            );
-        }
+        insert_running(
+            &self.db,
+            PersistedIdentity {
+                id: &task.task_id,
+                session_id: &self.session_id,
+                owner: &task.agent_id,
+                summary: task.summary.as_deref().unwrap_or(&task.command),
+                started_at: &task.started_at,
+            },
+        );
         false
     }
 
@@ -256,16 +259,17 @@ impl BackgroundTaskManager {
         });
         let out_path = output_path_for(&session_id, &owner, &guard.id);
         let started_at = crate::util::now_iso();
-        if foreground.is_none()
-            && let Some(db) = &self.db
-        {
-            crate::repo::background_repo::insert_running(
-                db,
-                &guard.id,
-                &session_id,
-                &owner,
-                &summary,
-                &started_at,
+        // 前台任务在等待期内不落库：转后台时才补登记（promote_to_background）
+        if foreground.is_none() {
+            insert_running(
+                &self.db,
+                PersistedIdentity {
+                    id: &guard.id,
+                    session_id: &session_id,
+                    owner: &owner,
+                    summary: &summary,
+                    started_at: &started_at,
+                },
             );
         }
         let db = self.db.clone();

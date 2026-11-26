@@ -3,7 +3,8 @@
 //! 监视任务的五个终态（spawn 失败 / wait 失败 / 正常完成 / 用户终止 /
 //! 会话销毁）在 TaskFinalizer::settle 汇合，分支里只留差异：杀进程、终态、
 //! 文案。background_tasks 的 status 标签与 outcome_summary 格式只在这个
-//! 文件定义，写（label）与读（from_row）共用同一份。
+//! 文件定义，写（label）与读（from_row）共用同一份；行本身的登记
+//!（出生 + 落定）也只走这个文件。
 
 use std::sync::Arc;
 
@@ -58,13 +59,15 @@ impl TaskFinalizer {
         if self.finish_or_hand_back(finalize) {
             return true;
         }
-        insert_db(
+        insert_running(
             &self.db,
-            &self.task_id,
-            &self.session_id,
-            &self.owner,
-            &self.summary,
-            &self.started_at,
+            PersistedIdentity {
+                id: &self.task_id,
+                session_id: &self.session_id,
+                owner: &self.owner,
+                summary: &self.summary,
+                started_at: &self.started_at,
+            },
         );
         if let Some(epilogue) = epilogue {
             let mut output = output.lock().await;
@@ -108,6 +111,37 @@ impl TaskFinalizer {
         }
         false
     }
+}
+
+// ─── 持久登记的 running 行（出生与落定写同一行）──────────────
+
+/// 一条后台任务在 background_tasks 里的身份列（running 行的五个非状态列）。
+///
+/// 出生（显式后台 / 前台转后台）与终态补写登记的是同一行：字段按名给出，
+/// 免得三个调用处各自把参数排成一行时换错了位置——「摘要」与「开始时刻」
+/// 都是自由文本，对调了编译器不会吭声。
+pub(super) struct PersistedIdentity<'a> {
+    pub(super) id: &'a str,
+    pub(super) session_id: &'a str,
+    /// 发起任务的 agent（行里的 origin_agent）
+    pub(super) owner: &'a str,
+    pub(super) summary: &'a str,
+    pub(super) started_at: &'a str,
+}
+
+/// 登记 running 行（db 为 None = 测试态，内存登记表自足，不落库）
+pub(super) fn insert_running(db: &Option<crate::repo::Db>, identity: PersistedIdentity<'_>) {
+    let Some(db) = db else {
+        return;
+    };
+    crate::repo::background_repo::insert_running(
+        db,
+        identity.id,
+        identity.session_id,
+        identity.owner,
+        identity.summary,
+        identity.started_at,
+    );
 }
 
 // ─── 持久登记的终态（写读同一张表）────────────────────────────
@@ -250,21 +284,6 @@ pub(super) fn settle_db(db: &Option<crate::repo::Db>, id: &str, outcome: &Persis
             outcome.label(),
             &outcome.summary(),
             &crate::util::now_iso(),
-        );
-    }
-}
-
-fn insert_db(
-    db: &Option<crate::repo::Db>,
-    id: &str,
-    session_id: &str,
-    agent_id: &str,
-    command: &str,
-    started_at: &str,
-) {
-    if let Some(db) = db {
-        crate::repo::background_repo::insert_running(
-            db, id, session_id, agent_id, command, started_at,
         );
     }
 }
