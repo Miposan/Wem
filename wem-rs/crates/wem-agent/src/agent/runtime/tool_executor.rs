@@ -20,7 +20,7 @@ use wem_protocol::agent::permission::{ApprovalDecision, Decision, DecisionReason
 
 use super::agent::{PendingApproval, PendingInteraction, PendingQuestion};
 use crate::agent::permission::ToolFacts;
-use crate::agent::tools::interface::DEFAULT_RESULT_SPILL_LIMIT_CHARS;
+use crate::agent::tools::result::spill_limit_chars;
 use crate::agent::tools::{
     AgentToolSet, ToolContext, ToolEntry, ToolEnv, ToolIdent, ToolResources, ToolResult,
     plain_summary,
@@ -542,7 +542,7 @@ impl AgentLoop {
         // 收尾（Post hook 回灌 + 超限落盘）与执行走同一份实现：
         // 审批后执行的那条路径此前绕过了它，hook 拦不住、大结果也不落盘
         result = self
-            .finish_tool_result(entry, &name, &args, session_id, working_dir, &hooks, result)
+            .finish_tool_result(&name, &args, &ctx, &hooks, result)
             .await;
         // 界面摘要：工具自己说这一次干了什么（无工具可用时退化为内容截断）
         let summary = match &entry {
@@ -594,19 +594,16 @@ impl AgentLoop {
 
     /// 工具结果收尾（两条路径共用）：PostToolUse hook 回灌 + 超大输出落盘。
     /// 落盘必须在 hook 之后——否则 hook 追加的检查输出不会进 artifact
-    // 执行上下文显式传递（session / 目录 / hook 引擎各是一件事），
-    // 打包成结构体只是把同一串参数挪个位置；真实入参就是这么多
-    #[allow(clippy::too_many_arguments)]
     async fn finish_tool_result(
         &self,
-        entry: Option<&ToolEntry>,
         name: &str,
         args: &serde_json::Value,
-        session_id: &str,
-        working_dir: &std::path::Path,
+        ctx: &ToolContext,
         hooks: &crate::agent::hooks::HookEngine,
         mut result: ToolResult,
     ) -> ToolResult {
+        let session_id = &ctx.ident.session_id;
+        let working_dir = &ctx.env.working_dir;
         // 输出带尾部截断（全文可能上 MB，hook 只要判断结果）
         let output_tail = {
             let cap = result
@@ -640,11 +637,11 @@ impl AgentLoop {
             result.content.push_str("\n\n[hook context]\n");
             result.content.push_str(&context);
         }
-        if let Some(limit) = entry
-            .as_ref()
-            .and_then(|entry| entry.tool().result_spill_limit_chars())
-        {
-            let limit = limit.min(DEFAULT_RESULT_SPILL_LIMIT_CHARS);
+        // 正文已经就是本会话的落盘产物时不再落盘：再落一次只会让模型在
+        // artifact 之间循环（判据在结果上，见 ToolResult::from_artifact）
+        if !result.from_artifact {
+            // 阈值随窗口走：同一个固定值在小窗口上吃掉半壁、在大窗口上又太松
+            let limit = spill_limit_chars(ctx.env.context_max);
             if result.content.chars().count() > limit {
                 result.spill(session_id).await;
             }
@@ -755,15 +752,7 @@ impl AgentLoop {
             .run_tool_body(entry, &ready.call.name, ready.args.clone(), &ctx, tool_set)
             .await;
         result = self
-            .finish_tool_result(
-                entry,
-                &ready.call.name,
-                &ready.args,
-                session_id,
-                working_dir,
-                &hooks,
-                result,
-            )
+            .finish_tool_result(&ready.call.name, &ready.args, &ctx, &hooks, result)
             .await;
         // 同一份纪律：调用被纠正过就附正确用法
         if let (Some(note), Some(entry)) = (ready.note.as_deref(), entry) {

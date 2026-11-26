@@ -9,10 +9,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::agent::tools::paths::resolve_path;
+use crate::agent::tools::result::is_session_artifact;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-/// read_file 缺省分页上限（不显式传 limit 时的最大行数；对齐 Claude Code 的 2000）
-pub(super) const DEFAULT_MAX_LINES: usize = 2000;
+/// read_file 缺省分页上限（不显式传 limit 时的最大行数）。4000 行让常见源文件
+/// 一趟读完，省一次续读往返；再大就超出「一次看清一个文件」的用途，且单次结果
+/// 的大小防线在单行截断（MAX_LINE_CHARS）与组装出口的 tool_result 字节上限
+pub(super) const DEFAULT_MAX_LINES: usize = 4000;
 /// 单行显示上限（超长行截断——压缩产物一行几 MB）
 pub(super) const MAX_LINE_CHARS: usize = 2000;
 /// 单次调用最多读几个文件：多文件一次取省掉每轮一次完整请求；再多是手滑
@@ -39,7 +42,7 @@ struct FileReadEntry {
     /// Start line (1-based, default 1)
     #[serde(default)]
     offset: Option<usize>,
-    /// Max lines to read (default 2000)
+    /// Max lines to read (default 4000)
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -105,11 +108,6 @@ impl Tool for FileRead {
         true
     }
 
-    fn result_spill_limit_chars(&self) -> Option<usize> {
-        // 读取落盘结果不能再触发一次落盘，否则模型会在 artifact 之间循环。
-        None
-    }
-
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: FileReadArgs = match parse_tool_args(args) {
             Ok(a) => a,
@@ -129,8 +127,12 @@ impl Tool for FileRead {
         let mut out = String::new();
         let mut images: Vec<String> = Vec::new();
         let mut failures = 0usize;
+        // 全部来源都是本会话的落盘产物时，这段正文已经是 artifact 的一份副本，
+        // 执行器不会再落盘（见 ToolResult::from_artifact）
+        let mut from_artifact = true;
         for entry in &args.files {
             let path = resolve_path(&entry.path, &ctx.env.working_dir);
+            from_artifact &= is_session_artifact(&ctx.ident.session_id, &path);
             // 多文件时每段打头写路径：否则读回几段正文分不清谁是谁
             if batch {
                 out.push_str(&format!("=== {} ===\n", entry.path));
@@ -151,11 +153,13 @@ impl Tool for FileRead {
         if failures == args.files.len() {
             return ToolResult::soft_error(out.trim_end().to_string());
         }
-        if images.is_empty() {
+        let mut result = if images.is_empty() {
             ToolResult::ok(out)
         } else {
             ToolResult::ok_with_images(out, images)
-        }
+        };
+        result.from_artifact = from_artifact;
+        result
     }
 }
 
@@ -177,9 +181,83 @@ impl FsTool for FileRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::tools::test_support;
 
-    #[test]
-    fn file_read_is_exempt_from_spill() {
-        assert_eq!(FileRead.result_spill_limit_chars(), None);
+    /// 落盘产物读回来要标成「已经是落盘内容」（执行器据此不再落盘），普通文件
+    /// 不标；一个调用里混着普通文件时也不算——那段正文不是某份落盘内容的副本
+    #[tokio::test]
+    async fn reading_a_session_artifact_is_marked_and_a_plain_file_is_not() {
+        let dir = std::env::temp_dir().join(format!("wem_read_artifact_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plain.txt"), "hello\n").unwrap();
+        let ctx = test_support::test_ctx(&dir);
+        // 与生产同一条路落一份 artifact：路径落在本会话的 session_dir/tools 下
+        let mut spilled = ToolResult::ok("x".repeat(100));
+        spilled.spill(&ctx.ident.session_id).await;
+        let artifact_path = spilled.artifact.expect("应落盘").path;
+
+        let read = |paths: Vec<&str>| {
+            let files: Vec<serde_json::Value> = paths
+                .into_iter()
+                .map(|path| serde_json::json!({ "path": path }))
+                .collect();
+            serde_json::json!({ "files": files })
+        };
+        let artifact_only = FileRead.execute(read(vec![&artifact_path]), &ctx).await;
+        let plain_only = FileRead.execute(read(vec!["plain.txt"]), &ctx).await;
+        let mixed = FileRead
+            .execute(read(vec![&artifact_path, "plain.txt"]), &ctx)
+            .await;
+
+        assert!(
+            !artifact_only.is_error(),
+            "artifact 应能读回：{}",
+            artifact_only.content
+        );
+        assert!(
+            artifact_only.from_artifact,
+            "读 artifact 的结果不再二次落盘"
+        );
+        assert!(!plain_only.from_artifact, "普通文件照常走在落盘阈值上");
+        assert!(
+            !mixed.from_artifact,
+            "混着普通文件时，这段正文不是某份落盘内容的副本"
+        );
+
+        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&ctx.ident.session_id))
+            .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 缺省分页：一趟读满 DEFAULT_MAX_LINES 行，并写明续读方式（超限不静默截断）
+    #[tokio::test]
+    async fn default_paging_reads_one_batch_and_tells_how_to_continue() {
+        let dir = std::env::temp_dir().join(format!("wem_read_page_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let total = DEFAULT_MAX_LINES + 10;
+        let body: String = (1..=total).map(|line| format!("line {line}\n")).collect();
+        std::fs::write(dir.join("big.txt"), body).unwrap();
+
+        let ctx = test_support::test_ctx(&dir);
+        let result = FileRead
+            .execute(serde_json::json!({"files": [{"path": "big.txt"}]}), &ctx)
+            .await;
+
+        assert!(
+            result.content.starts_with("   1\tline 1\n"),
+            "{}",
+            result.content
+        );
+        assert!(
+            result.content.contains(&format!(
+                "(showing lines 1-{DEFAULT_MAX_LINES} of {total}; use offset={} to continue)",
+                DEFAULT_MAX_LINES + 1
+            )),
+            "{}",
+            result.content
+        );
+        assert_eq!(result.content.lines().count(), DEFAULT_MAX_LINES + 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

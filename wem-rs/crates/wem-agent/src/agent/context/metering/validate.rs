@@ -8,26 +8,24 @@
 //! tool_use↔tool_result 配对，并删除修复后变空的消息。模型请求和
 //! fork 上下文转交分别复用这两个清洗阶段。
 
-use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
+use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ToolArtifactRef};
 
-/// Tool result 截断阈值（字节）：随上下文预算分档（预算大小的派生函数，
-/// 不暴露配置）。注意单位是字节——早先这里与调用侧的口径都含糊，实际
-/// 8_000 字节对 ASCII 约 2k token、对中文约 2.7k token
-fn tool_result_limit(max_tokens: u32) -> usize {
-    match max_tokens {
-        0..=50_000 => 4_000,
-        50_001..=200_000 => 8_000,
-        _ => 16_000,
-    }
-}
+use crate::agent::tools::result::spill_limit_chars;
 
-/// 截断过长的 tool result（零成本；UTF-8 字符边界安全）
+/// 截断过长的 tool result（零成本；按字符计数、UTF-8 边界安全）
 ///
-/// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标。
+/// 额度就是落盘阈值 spill_limit_chars(窗口) 本身，不另立第二个数字：超过它
+/// 的结果在产出侧已经落盘、正文只剩预览，没超过它的就必须原样发出去。两处
+/// 各拿一个数时出过矛盾——这里原先是按字节分档的 4k/8k/16k，20000–40000 字符
+/// 那一段决定「不落盘」，到出口又被切掉，模型既拿不到全文也拿不到路径，只能
+/// 再读一次同样的文件。
+///
+/// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标；
+/// 一条消息里多个结果按条公平分配（见 fair_result_limits）。
 /// 只截 Text 子块；Image 子块不截（大小防线在产出侧：read_file 50MB 闸门 +
 /// 投影层缩放，见 read_file/image.rs 的 MAX_IMAGE_BYTES）。
-fn constrain_tool_results(messages: &mut [Message], max_tokens: u32) {
-    let limit = tool_result_limit(max_tokens);
+fn constrain_tool_results(messages: &mut [Message], context_budget: u32) {
+    let limit = spill_limit_chars(context_budget);
     for message in messages
         .iter_mut()
         .filter(|message| message.kind == MessageKind::ToolResult)
@@ -39,7 +37,7 @@ fn constrain_tool_results(messages: &mut [Message], max_tokens: u32) {
                 ContentBlock::ToolResult { content, .. } => content
                     .iter()
                     .map(|sub| match sub {
-                        ContentBlock::Text { text } => text.len(),
+                        ContentBlock::Text { text } => text.chars().count(),
                         _ => 0,
                     })
                     .sum(),
@@ -48,14 +46,17 @@ fn constrain_tool_results(messages: &mut [Message], max_tokens: u32) {
             .collect();
         let limits = fair_result_limits(&lengths, limit);
         for (block, block_limit) in message.content.iter_mut().zip(limits) {
-            if let ContentBlock::ToolResult { content, .. } = block {
-                truncate_result_content(content, block_limit);
+            if let ContentBlock::ToolResult {
+                content, artifact, ..
+            } = block
+            {
+                truncate_result_content(content, block_limit, artifact.as_ref());
             }
         }
     }
 }
 
-/// 把整条 ToolResult 消息的预算公平分给每个调用结果。
+/// 把整条 ToolResult 消息的预算（字符）公平分给每个调用结果。
 ///
 /// 先给所有结果均分；短结果未用完的份额继续回流给超长结果。并行工具批次
 /// 因此不会出现“第一个结果吞掉全部预算，后续结果只剩空正文”。
@@ -100,29 +101,51 @@ fn fair_result_limits(lengths: &[usize], total: usize) -> Vec<usize> {
     limits
 }
 
-fn truncate_result_content(content: &mut [ContentBlock], limit: usize) {
+fn truncate_result_content(
+    content: &mut [ContentBlock],
+    limit: usize,
+    artifact: Option<&ToolArtifactRef>,
+) {
     let mut used = 0usize;
     for sub in content.iter_mut() {
         let ContentBlock::Text { text } = sub else {
             continue;
         };
+        let chars = text.chars().count();
         let remaining = limit.saturating_sub(used);
-        if text.len() > remaining {
-            let original_len = text.len();
-            text.truncate(text.floor_char_boundary(remaining));
-            text.push_str(&format!(
-                "\n[truncated: {original_len} bytes, kept {remaining}]"
-            ));
-            used = limit;
-        } else {
-            used += text.len();
+        if chars <= remaining {
+            used += chars;
+            continue;
         }
+        let cut = text
+            .char_indices()
+            .nth(remaining)
+            .map_or(text.len(), |(index, _)| index);
+        text.truncate(cut);
+        text.push_str(&truncation_note(chars, remaining, artifact));
+        used = limit;
+    }
+}
+
+/// 出口截断的说明：模型得知道这里少了一段、去哪儿接着读。只写「已截断」等于
+/// 把这次工具调用的产出变成一份查不下去的残页。
+fn truncation_note(original: usize, kept: usize, artifact: Option<&ToolArtifactRef>) -> String {
+    match artifact {
+        Some(artifact) => format!(
+            "\n[truncated: kept {kept} of {original} chars; full output: {} ({} bytes)]",
+            artifact.path, artifact.original_bytes
+        ),
+        // 正文本来就是落盘产物的一份副本（或落盘失败没留下 artifact）：
+        // 全文没有第二处，只能按范围重取
+        None => format!(
+            "\n[truncated: kept {kept} of {original} chars; re-request a smaller range to see the rest]"
+        ),
     }
 }
 
 /// 模型请求出口的统一清洗顺序：预算约束 → 工具配对 → 空消息清理。
-pub(crate) fn sanitize_model_messages(messages: &mut Vec<Message>, max_tokens: u32) {
-    constrain_tool_results(messages, max_tokens);
+pub(crate) fn sanitize_model_messages(messages: &mut Vec<Message>, context_budget: u32) {
+    constrain_tool_results(messages, context_budget);
     normalize_tool_inputs(messages);
     ensure_tool_pairing(messages);
     messages.retain(|message| !message.content.is_empty());
@@ -288,20 +311,33 @@ mod tests {
     }
 
     fn tool_result_msg(ids: &[&str]) -> Message {
+        tool_result_message(
+            ids.iter()
+                .map(|id| tool_result_block(id, "ok".into()))
+                .collect(),
+        )
+    }
+
+    /// 一条 ToolResult 消息：同一步的全部结果装在同一条里（并行批次）
+    fn tool_result_message(blocks: Vec<ContentBlock>) -> Message {
         Message::from_parts(
             wem_protocol::agent::message::MessageSender::new(
                 wem_protocol::agent::message::MessageSender::TOOL,
             ),
             MessageKind::ToolResult,
-            ids.iter()
-                .map(|id| ContentBlock::ToolResult {
-                    tool_use_id: id.to_string(),
-                    content: vec![ContentBlock::Text { text: "ok".into() }],
-                    is_error: false,
-                    artifact: None,
-                })
-                .collect(),
+            blocks,
         )
+    }
+
+    /// 第 index 个结果的正文（截断说明与正文在同一块里）
+    fn result_text(message: &Message, index: usize) -> &str {
+        let ContentBlock::ToolResult { content, .. } = &message.content[index] else {
+            panic!("应仍是 ToolResult");
+        };
+        let ContentBlock::Text { text } = &content[0] else {
+            panic!("首块应是 Text");
+        };
+        text
     }
 
     fn tool_use_ids(msg: &Message) -> Vec<&str> {
@@ -375,40 +411,154 @@ mod tests {
         );
     }
 
+    /// 出口额度就是落盘阈值：200k 窗口下 30000 字的结果决定「不落盘」，出口
+    /// 就必须一个字不切地发出去。20000–40000 这一段正是「决定保留、到出口又
+    /// 被切掉」的地方——模型既没有全文也没有路径，只能把同一个文件再读一遍
+    #[test]
+    fn result_under_the_spill_threshold_ships_whole() {
+        let text = "a".repeat(30_000);
+        let mut messages = vec![tool_result_message(vec![tool_result_block(
+            "t1",
+            text.clone(),
+        )])];
+
+        constrain_tool_results(&mut messages, 200_000);
+
+        assert_eq!(
+            result_text(&messages[0], 0),
+            text,
+            "没超过落盘阈值的结果必须完整发出"
+        );
+    }
+
+    /// 多个结果仍按条公平分配：两个 30000 字结果平分整条消息的 40000 字额度，
+    /// 各得一半、都不为空，合计不超上限
+    #[test]
+    fn parallel_results_split_the_message_budget_evenly() {
+        let mut messages = vec![tool_result_message(vec![
+            tool_result_block("t1", "a".repeat(30_000)),
+            tool_result_block("t2", "b".repeat(30_000)),
+        ])];
+
+        constrain_tool_results(&mut messages, 200_000);
+
+        let note = "[truncated: kept 20000 of 30000 chars; \
+                    re-request a smaller range to see the rest]";
+        let mut kept_total = 0;
+        for (index, fill) in [(0usize, 'a'), (1, 'b')] {
+            let text = result_text(&messages[0], index);
+            let body = text
+                .strip_suffix(note)
+                .unwrap_or_else(|| panic!("截断说明不对: {text}"))
+                .strip_suffix('\n')
+                .expect("说明前应是正文的换行");
+            assert_eq!(body.chars().count(), 20_000, "40000 字额度两人平分");
+            assert!(body.chars().all(|c| c == fill), "两份各是各的正文");
+            kept_total += body.chars().count();
+        }
+        assert_eq!(kept_total, 40_000, "合计正好是这条消息的额度");
+    }
+
+    /// 已落盘的结果：正文是预览、全文在 artifact 里。出口既不截、也不丢引用，
+    /// 投影后模型先看到全文路径——这正是「查了等于没查」的解药
+    #[test]
+    fn spilled_preview_ships_whole_and_keeps_its_artifact_reference() {
+        let artifact = ToolArtifactRef {
+            path: "/data/sessions/s/tools/out.txt".into(),
+            original_bytes: 300_000,
+        };
+        let preview = format!(
+            "{}\n\n[... truncated: original 300000 bytes / 100000 chars, preview 8000 bytes]",
+            "x".repeat(crate::agent::tools::result::SPILL_PREVIEW_CHARS)
+        );
+        let result = ContentBlock::ToolResult {
+            tool_use_id: "t1".into(),
+            content: vec![ContentBlock::Text {
+                text: preview.clone(),
+            }],
+            is_error: false,
+            artifact: Some(artifact.clone()),
+        };
+        let mut messages = vec![tool_result_message(vec![result])];
+
+        constrain_tool_results(&mut messages, 200_000);
+
+        assert_eq!(
+            result_text(&messages[0], 0),
+            preview,
+            "预览远小于出口额度，不该再被切"
+        );
+        let ContentBlock::ToolResult { artifact: kept, .. } = &messages[0].content[0] else {
+            panic!("应仍是 ToolResult");
+        };
+        assert_eq!(kept.as_ref(), Some(&artifact), "出口清洗不能丢全文引用");
+
+        let projected = crate::agent::context::projection::project(&messages[0]);
+        // 投影把全文路径插在该结果的子块最前面（模型先看到「全文在哪儿」）
+        let ContentBlock::ToolResult { content, .. } = &projected.content[0] else {
+            panic!("应仍是 ToolResult");
+        };
+        let ContentBlock::Text { text: head } = &content[0] else {
+            panic!("投影首个子块应是全文引用");
+        };
+        assert_eq!(head, &artifact.model_reference());
+    }
+
+    /// 走到出口上限时，截断说明必须指向可续读的位置：有 artifact 给文件路径，
+    /// 没有（正文本就来自落盘产物）就说按范围重取
+    #[test]
+    fn exit_truncation_points_at_a_resumable_location() {
+        let artifact = ToolArtifactRef {
+            path: "/data/sessions/s/tools/full.txt".into(),
+            original_bytes: 900_000,
+        };
+        let with_artifact = ContentBlock::ToolResult {
+            tool_use_id: "t1".into(),
+            content: vec![ContentBlock::Text {
+                text: "x".repeat(30_000),
+            }],
+            is_error: false,
+            artifact: Some(artifact.clone()),
+        };
+        let mut messages = vec![
+            tool_result_message(vec![with_artifact]),
+            tool_result_message(vec![tool_result_block("t2", "y".repeat(30_000))]),
+        ];
+
+        constrain_tool_results(&mut messages, 32_000); // 出口额度落在下限 20000 字
+
+        let with_path = result_text(&messages[0], 0);
+        assert!(with_path.contains(&artifact.path), "{with_path}");
+        let without_path = result_text(&messages[1], 0);
+        assert!(without_path.contains("smaller range"), "{without_path}");
+    }
+
     #[test]
     fn constrain_caps_long_text_and_marks() {
         // 超阈值截断并标注，Image 子块不动；只动 ToolResult 来源（按身份截断）
-        let long_result = Message::from_parts(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::TOOL,
-            ),
-            MessageKind::ToolResult,
-            vec![ContentBlock::ToolResult {
-                tool_use_id: "t1".into(),
-                content: vec![
-                    ContentBlock::Text {
-                        text: "a".repeat(10_000),
-                    },
-                    ContentBlock::Image {
-                        path: "x.png".into(),
-                    },
-                ],
-                is_error: false,
-                artifact: None,
-            }],
-        );
-        // 用户消息带同体量的 ToolResult 块（历史遗留形态）→ 来源不是 ToolResult，不截
-        let user_msg_with_result = Message::user("a".repeat(10_000));
+        let long_result = tool_result_message(vec![ContentBlock::ToolResult {
+            tool_use_id: "t1".into(),
+            content: vec![
+                ContentBlock::Text {
+                    text: "a".repeat(30_000),
+                },
+                ContentBlock::Image {
+                    path: "x.png".into(),
+                },
+            ],
+            is_error: false,
+            artifact: None,
+        }]);
+        // 用户消息带同体量的正文（历史遗留形态）→ 来源不是 ToolResult，不截
+        let user_msg_with_result = Message::user("a".repeat(30_000));
         let mut msgs = vec![long_result, user_msg_with_result];
-        constrain_tool_results(&mut msgs, 100_000); // limit = 8_000
+        constrain_tool_results(&mut msgs, 32_000); // 出口额度 = 下限 20000 字
+        let text = result_text(&msgs[0], 0);
+        assert!(text.chars().count() < 30_000, "超长 Text 应被截断");
+        assert!(text.contains("[truncated:"), "应标注截断");
         let ContentBlock::ToolResult { content, .. } = &msgs[0].content[0] else {
             panic!("应仍是 ToolResult");
         };
-        let ContentBlock::Text { text } = &content[0] else {
-            panic!("首块应是 Text")
-        };
-        assert!(text.len() < 10_000, "超长 Text 应被截断");
-        assert!(text.contains("[truncated:"), "应标注截断");
         assert!(
             matches!(content[1], ContentBlock::Image { .. }),
             "Image 块不截"
@@ -416,36 +566,7 @@ mod tests {
         let ContentBlock::Text { text } = &msgs[1].content[0] else {
             panic!()
         };
-        assert_eq!(text.len(), 10_000, "User 来源的消息不截");
-    }
-
-    #[test]
-    fn constrain_fairly_shares_budget_across_parallel_results() {
-        let result = Message::from_parts(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::TOOL,
-            ),
-            MessageKind::ToolResult,
-            vec![
-                tool_result_block("t1", "a".repeat(10_000)),
-                tool_result_block("t2", "b".repeat(10_000)),
-                tool_result_block("t3", "c".repeat(10_000)),
-            ],
-        );
-        let mut messages = vec![result];
-
-        constrain_tool_results(&mut messages, 100_000);
-
-        for block in &messages[0].content {
-            let ContentBlock::ToolResult { content, .. } = block else {
-                panic!("expected tool result");
-            };
-            let ContentBlock::Text { text } = &content[0] else {
-                panic!("expected text");
-            };
-            assert!(text.len() > 2_000, "each result should keep a fair share");
-            assert!(text.contains("[truncated:"), "oversized result is marked");
-        }
+        assert_eq!(text.chars().count(), 30_000, "User 来源的消息不截");
     }
 
     #[test]

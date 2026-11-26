@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use wem_protocol::agent::message::ToolArtifactRef;
 
+use crate::agent::estimate::tokens_to_chars;
+
 /// 工具结果的两种落点（02 阶段五）。
 ///
 /// 区分它们的原因：连续失败保护只数 Fault——「模型在重复犯同一个操作错误」；
@@ -39,7 +41,7 @@ impl Outcome {
 ///
 /// content 是给模型看的文字；images 是产出的图片文件路径（read_file 读图片、
 /// 截图类工具）。executor 组装成协议层 ContentBlock::ToolResult 时，文字成
-/// Text 子块、图片成 Image 子块。图片不走 40k 字符截断——大小防线在产出侧
+/// Text 子块、图片成 Image 子块。图片不走字符额度截断——大小防线在产出侧
 /// （read_file 限 50MB）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
@@ -50,6 +52,13 @@ pub struct ToolResult {
     /// 完整结果落盘后的引用；context 投影时转为模型可见文本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact: Option<ToolArtifactRef>,
+    /// 正文已经就是本会话的落盘产物（read_file 把 artifact 读回来）。这类结果
+    /// 不能再落盘：再落一次只会得到「artifact 的 artifact」，模型在预览之间循环。
+    ///
+    /// 这是结果的属性而不是工具的属性——同一个 read_file 读普通大文件时照样该
+    /// 落盘，所以判据随每次调用算，不能挂在工具声明上。
+    #[serde(default)]
+    pub from_artifact: bool,
     pub outcome: Outcome,
 }
 
@@ -60,6 +69,7 @@ impl ToolResult {
             content: content.into(),
             images: Vec::new(),
             artifact: None,
+            from_artifact: false,
             outcome: Outcome::Done { bad: false },
         }
     }
@@ -69,6 +79,7 @@ impl ToolResult {
             content: content.into(),
             images: Vec::new(),
             artifact: None,
+            from_artifact: false,
             outcome: Outcome::Fault,
         }
     }
@@ -78,6 +89,7 @@ impl ToolResult {
             content: content.into(),
             images: Vec::new(),
             artifact: None,
+            from_artifact: false,
             outcome: Outcome::Denied,
         }
     }
@@ -88,6 +100,7 @@ impl ToolResult {
             content: content.into(),
             images: Vec::new(),
             artifact: None,
+            from_artifact: false,
             outcome: Outcome::Done { bad: true },
         }
     }
@@ -97,6 +110,7 @@ impl ToolResult {
             content: content.into(),
             images,
             artifact: None,
+            from_artifact: false,
             outcome: Outcome::Done { bad: false },
         }
     }
@@ -141,14 +155,68 @@ pub fn plain_summary(result: &ToolResult) -> String {
 
 // ─── 超大输出落盘（02 阶段五：会话数据目录）────────────────
 
-/// 本会话的落盘目录：data_root/sessions/<session_id>/tools/
+/// 本会话工具产出的落盘目录：data_root/sessions/<session_id>/tools/。
+/// 落盘与「这条路径是不是落盘内容」共用这一处布局
+fn session_tools_dir(session_id: &str) -> std::path::PathBuf {
+    wem_protocol::paths::session_dir(session_id).join("tools")
+}
+
+/// 这个路径是不是本会话的落盘产物。
+///
+/// 字面比较，不做 canonicalize：模型拿到的就是我们写下的绝对路径，原样回传
+/// 即命中；判错的一侧代价很小（多存一份副本），不值得为每次 read_file 加一次
+/// 规范化的系统调用。
+pub(crate) fn is_session_artifact(session_id: &str, path: &std::path::Path) -> bool {
+    path.starts_with(session_tools_dir(session_id))
+}
+
 async fn spill_dir(session_id: &str) -> std::path::PathBuf {
-    let dir = wem_protocol::paths::session_dir(session_id).join("tools");
+    let dir = session_tools_dir(session_id);
     let _ = tokio::fs::create_dir_all(&dir).await;
     dir
 }
 
-pub(crate) const SPILL_PREVIEW_CHARS: usize = 2_000;
+/// 二进制产出落盘：内容本身就是一坨字节的结果（MCP 资源的 blob 段、
+/// prompt 里的图片）走同一条路——文件进会话工具目录，结果里只留路径。
+/// 落盘失败如实返回，由调用方决定怎么留痕
+pub(crate) async fn save_binary(
+    session_id: &str,
+    bytes: &[u8],
+    extension: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let dir = spill_dir(session_id).await;
+    let path = dir.join(format!("{}.{extension}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&path, bytes).await?;
+    Ok(path)
+}
+
+/// 落盘预览的字符上限。预览的唯一用途是让模型判断「要不要去读全文」：2000 字
+/// 连一个函数体或一条报错的上下文都不够，模型只能再读一次全文，白多一次往返。
+/// 8000 字约 2k token（200k 窗口的 1%），而且只在结果真的落盘时才出现
+pub(crate) const SPILL_PREVIEW_CHARS: usize = 8_000;
+
+/// 多大的结果值得落盘：占掉窗口的这个比例就折叠（%）。
+/// 5% 是「一条结果就能吃掉窗口二十分之一」的量级——几条并排就会把窗口吃穿
+const SPILL_LIMIT_PERCENT_OF_WINDOW: usize = 5;
+
+/// 落盘阈值下限（字符）。小窗口按比例折算会掉到几千字符（32k 窗口 → 6.4k），
+/// 一条普通的编译错误或 grep 结果就落盘，模型看过预览照样要再读一次全文——
+/// 落盘这时只多了一次往返。2 万字的依据：本仓开发库 22563 条真实工具结果，
+/// p90 = 7.4k、p99 = 28k 字符，2 万字以上只占 2.2%——普通结果（读一段代码、
+/// 跑一条命令、打一个补丁）都在这个量以内
+const SPILL_LIMIT_FLOOR_CHARS: usize = 20_000;
+
+/// 结果落盘阈值：多大的结果才值得落盘，随上下文窗口走。
+/// 固定值两头都不对：5 万字符在 32k 窗口上占四成（一条结果就顶掉半壁），
+/// 在 200k 窗口上又只占 6%（它把大批结果留在主历史里，批级占用压不住）
+///
+/// 这是「一条结果能有多大」的唯一一把尺子：出口截断（metering/validate）也取
+/// 它。超过它才落盘，没超过它的结果就必须完整发出去——两处各拿一个数的话，
+/// 中间那一段会既落不了盘、又在出口被切掉。
+pub(crate) fn spill_limit_chars(context_budget: u32) -> usize {
+    (tokens_to_chars(context_budget) * SPILL_LIMIT_PERCENT_OF_WINDOW / 100)
+        .max(SPILL_LIMIT_FLOOR_CHARS)
+}
 
 /// 超大输出落盘到会话数据目录，返回正文（预览 + 原始大小 + 文件路径）。
 /// 落盘失败时保留完整正文并放弃 artifact，不把成功的工具调用变成错误。
@@ -202,13 +270,14 @@ fn truncate_preview(content: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ToolResult;
+    use super::{SPILL_LIMIT_FLOOR_CHARS, SPILL_PREVIEW_CHARS, ToolResult};
     use wem_protocol::agent::message::ToolArtifactRef;
 
     #[tokio::test]
     async fn spill_returns_a_structured_artifact_reference() {
         let session_id = format!("spill-test-{}", uuid::Uuid::new_v4().simple());
-        let content = "0123456789".repeat(500);
+        // 正文要长过预览上限，落盘后才会真的出现截断
+        let content = "0123456789".repeat(1_000);
         let mut result = ToolResult::ok(content.clone());
 
         result.spill(&session_id).await;
@@ -251,12 +320,43 @@ mod tests {
         assert_eq!(result.content, content);
     }
 
+    /// 预览放开：落盘后留在主历史里的头部正好是新的上限（2 万字的正文不被一刀切）
+    #[tokio::test]
+    async fn spill_preview_keeps_the_configured_cap() {
+        let session_id = format!("spill-preview-{}", uuid::Uuid::new_v4().simple());
+        let content = "0123456789".repeat(2_000);
+        let mut result = ToolResult::ok(content.clone());
+
+        result.spill(&session_id).await;
+
+        let head = result.content.split("\n\n[...").next().unwrap_or_default();
+        assert_eq!(head.chars().count(), SPILL_PREVIEW_CHARS);
+        assert!(content.starts_with(head));
+
+        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&session_id)).await;
+    }
+
+    /// 小窗口：比例折算掉到下限以下，取下限（普通结果留在主历史里）
+    #[test]
+    fn spill_limit_floors_on_a_small_window() {
+        // 32k 窗口按 5% 只有 6.4k 字符，比下限低一个量级
+        assert!(super::tokens_to_chars(32_000) * 5 / 100 < SPILL_LIMIT_FLOOR_CHARS);
+        assert_eq!(super::spill_limit_chars(32_000), SPILL_LIMIT_FLOOR_CHARS);
+    }
+
+    /// 大窗口：按窗口的 5% 走（200k 窗口 = 80 万字符，5% = 4 万字）
+    #[test]
+    fn spill_limit_follows_a_large_window() {
+        assert_eq!(super::spill_limit_chars(200_000), 40_000);
+    }
+
     #[test]
     fn preview_prefers_a_nearby_line_boundary() {
-        let content = format!("{}\n{}", "a".repeat(1_500), "b".repeat(1_500));
-        let preview = super::truncate_preview(&content, 2_000);
+        let head = "a".repeat(SPILL_PREVIEW_CHARS - 500);
+        let content = format!("{}\n{}", head, "b".repeat(1_500));
+        let preview = super::truncate_preview(&content, SPILL_PREVIEW_CHARS);
 
-        assert!(preview.starts_with(&"a".repeat(1_500)));
+        assert!(preview.starts_with(&head));
         assert!(!preview.contains(&"b".repeat(10)));
         assert!(preview.contains("[... truncated:"));
     }

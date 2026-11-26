@@ -280,28 +280,15 @@ impl LoopState {
     }
 }
 
-/// 一个结果对应哪个调用：统计用工具名，整批预算看它能不能落盘
-struct CallInfo<'a> {
-    name: &'a str,
-    spillable: bool,
-}
-
-fn call_infos<'a>(
-    results: &[ToolCallOutcome],
-    calls: &'a [PendingToolCall],
-    tool_set: &'a crate::agent::tools::AgentToolSet,
-) -> Vec<CallInfo<'a>> {
+/// 每个结果对应的调用名，按结果顺序对齐（统计用）。找不到调用的记 unknown
+fn call_names<'a>(results: &[ToolCallOutcome], calls: &'a [PendingToolCall]) -> Vec<&'a str> {
     results
         .iter()
         .map(|outcome| {
-            let call = calls.iter().find(|call| call.id == outcome.id);
-            CallInfo {
-                name: call.map(|call| call.name.as_str()).unwrap_or("unknown"),
-                spillable: call
-                    .and_then(|call| tool_set.get(&call.name))
-                    .and_then(|entry| entry.tool().result_spill_limit_chars())
-                    .is_some(),
-            }
+            calls
+                .iter()
+                .find(|call| call.id == outcome.id)
+                .map_or("unknown", |call| call.name.as_str())
         })
         .collect()
 }
@@ -858,14 +845,15 @@ impl AgentLoop {
             .await;
         // 并发执行的结果按完成先后返回；协议要求结果按调用的原始顺序排列
         let results = Self::reorder_tool_results(results, &output.tool_calls);
-        let calls = call_infos(&results, &output.tool_calls, tool_set);
-        // 明确豁免的工具保持原样，其余结果加起来超出预算时落盘
-        let spillable: Vec<bool> = calls.iter().map(|call| call.spillable).collect();
+        // 正文已经是本会话落盘产物的结果不能再落盘（见 ToolResult::from_artifact），
+        // 其余结果加起来超出预算时落盘
+        let spillable: Vec<bool> = results.iter().map(|o| !o.result.from_artifact).collect();
+        let names = call_names(&results, &output.tool_calls);
         let results = Self::enforce_batch_budget(results, &self.session_id, &spillable).await;
         let stats: Vec<(&str, bool)> = results
             .iter()
-            .zip(&calls)
-            .map(|(outcome, call)| (call.name, outcome.result.is_error()))
+            .zip(&names)
+            .map(|(outcome, name)| (*name, outcome.result.is_error()))
             .collect();
         self.deps.stats.record_tools(&stats);
 
@@ -1348,7 +1336,7 @@ impl AgentLoop {
     }
 
     /// 单条消息的聚合预算：所有可落盘结果加总不超过 20 万字符。
-    /// 超出项改为短预览 + 全文路径；豁免工具和短结果保留正文。
+    /// 超出项改为短预览 + 全文路径；已是落盘产物的结果和短结果保留正文。
     const BATCH_RESULT_BUDGET: usize = 200_000;
 
     async fn enforce_batch_budget(
@@ -1509,7 +1497,7 @@ mod tests {
     fn batch_spill_plan_accounts_for_shrunk_previews() {
         assert_eq!(
             batch_spill_plan(&[150_000, 100_000, 1_000], &[true, true, true], 200_000),
-            vec![None, Some(2_000), None]
+            vec![None, Some(SPILL_PREVIEW_CHARS), None]
         );
         assert_eq!(
             batch_spill_plan(&[199_000, 5_000], &[true, true], 200_000),

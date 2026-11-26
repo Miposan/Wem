@@ -15,6 +15,9 @@ pub(crate) fn estimate_tools(tools: &[ToolDef]) -> u32 {
     tools.iter().map(estimate_tool).sum()
 }
 
+/// ASCII 正文的字符/token（约 4 字节/token）
+const ASCII_CHARS_PER_TOKEN: f32 = 4.0;
+
 /// 粗估文本 token：ASCII 约 4 字节/token，非 ASCII（CJK 等）约 1 字/token。
 ///
 /// 单遍同时统计两类字符——这函数每个 step 对整份上下文的所有文本调用一次。
@@ -37,5 +40,12 @@ pub(crate) fn estimate_text_tokens(text: &str) -> u32 {
             wide_chars += 1;
         }
     }
-    (ascii_bytes as f32 / 4.0 + wide_chars as f32) as u32
+    (ascii_bytes as f32 / ASCII_CHARS_PER_TOKEN + wide_chars as f32) as u32
+}
+
+/// estimate_text_tokens 的反向换算：这么多 token 按 ASCII 正文折成多少字符。
+/// 按窗口比例定的字符阈值都走这一侧——工具结果以代码、日志为主；同一阈值遇到
+/// 纯中文正文时 token 占用到 4 倍（窗口的 5% 在中文里是 20%），仍在单轮之内
+pub(crate) fn tokens_to_chars(tokens: u32) -> usize {
+    (tokens as f32 * ASCII_CHARS_PER_TOKEN) as usize
 }
