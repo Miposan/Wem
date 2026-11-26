@@ -100,15 +100,6 @@ impl PluginHost {
             .get(plugin_id.as_str())
             .cloned()
     }
-
-    pub fn manifests(&self) -> Vec<PluginManifest> {
-        self.instances
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .map(|plugin| plugin.manifest())
-            .collect()
-    }
 }
 
 #[cfg(test)]

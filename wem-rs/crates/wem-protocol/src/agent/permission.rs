@@ -118,18 +118,6 @@ impl Decision {
             Self::Deny { .. } => Behavior::Deny,
         }
     }
-
-    pub fn is_allow(&self) -> bool {
-        matches!(self, Self::Allow { .. })
-    }
-
-    pub fn default_ask(tool_name: &str) -> Self {
-        Self::Ask {
-            message: format!("Wem 请求使用 {}，尚未授权", tool_name),
-            reason: DecisionReason::Default,
-            suggestions: Vec::new(),
-        }
-    }
 }
 
 /// 用户在弹窗选"始终允许/始终拒绝"时产生

@@ -339,11 +339,6 @@ impl Message {
         )
     }
 
-    pub fn with_sender(mut self, sender: impl Into<MessageSender>) -> Self {
-        self.sender = sender.into();
-        self
-    }
-
     pub fn text_content(&self) -> Option<&str> {
         self.content.iter().find_map(|b| match b {
             ContentBlock::Text { text } => Some(text.as_str()),
