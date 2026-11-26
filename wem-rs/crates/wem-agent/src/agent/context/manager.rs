@@ -1,8 +1,8 @@
 //! ContextManager — 每个 Agent 的上下文门面
 //!
 //! 它持有 MessageView、用量状态和压缩状态，并在每个 Step 前产出
-//! ModelContext。异步准备工作在 pipeline，纯组装在 composer，
-//! 摘要生成在 compact，估算和对账在 usage。
+//! ModelContext。异步准备工作在 assembly::pipeline，纯组装在 assembly::composer，
+//! 摘要生成在 compaction::compact，估算和对账在 metering::usage。
 
 use std::sync::Arc;
 
@@ -15,11 +15,13 @@ use crate::agent::ledger::PersistFn;
 use crate::agent::provider::{Provider, TokenUsage};
 use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
-use super::compact::{self, CompactOutcome};
+use super::assembly::environment::EnvironmentSnapshot;
+use super::assembly::{composer, folder_doc, pipeline};
+use super::compaction::compact::{self, CompactOutcome};
 use super::entry::ContextEntry;
 use super::message_view::MessageView;
-use super::usage::{UsageSnapshot, UsageState};
-use super::{EnvironmentSnapshot, pipeline};
+use super::metering::usage::{UsageSnapshot, UsageState};
+use super::metering::validate;
 
 /// 组装请求：一个 Step 所需的全部输入（调用方 = AgentLoop）
 pub(crate) struct AssembleRequest {
@@ -146,7 +148,7 @@ impl ModelContext {
             .iter()
             .filter_map(|entry| match entry {
                 ContextEntry::Message(message) | ContextEntry::Hook(message) => {
-                    Some(super::composer::folder(message))
+                    Some(composer::folder(message))
                 }
                 ContextEntry::Runtime {
                     initial: false,
@@ -180,7 +182,7 @@ pub(crate) struct CompactState {
     stalled: bool,
     /// 机械压缩压不住时的后台摘要请求（连同当次请求的前缀，assemble 置位，
     /// loop 取走去 spawn）
-    summary_request: Option<super::compact::SummaryRequest>,
+    summary_request: Option<compact::SummaryRequest>,
 }
 
 /// 已生成、待 step 边界应用的压缩结果。任务 ID 与结果绑定，
@@ -271,7 +273,7 @@ impl ContextManager {
     /// pipeline 组装时调用，注入 system 静态段尾部
     pub(crate) async fn folder_doc(&mut self, working_dir: &std::path::Path) -> &str {
         if self.folder_doc.is_none() {
-            self.folder_doc = Some(super::folder_doc::load(working_dir).await);
+            self.folder_doc = Some(folder_doc::load(working_dir).await);
         }
         self.folder_doc.as_deref().unwrap_or("")
     }
@@ -318,7 +320,7 @@ impl ContextManager {
     /// ContextManager 自己应用。
     pub(crate) fn checkpoint_messages(&self) -> Vec<Message> {
         let mut messages = self.message_view.to_vec();
-        super::validate::sanitize_transferred_messages(&mut messages);
+        validate::sanitize_transferred_messages(&mut messages);
         messages
     }
 
@@ -381,12 +383,12 @@ impl ContextManager {
 
     /// 机械压缩压不住：请 loop 起一次后台摘要（本步照发，结果下一步边界接上）。
     /// 连当前请求的前缀一起交出去——摘要请求复用它，缓存才命中
-    pub(crate) fn request_summary(&mut self, request: super::compact::SummaryRequest) {
+    pub(crate) fn request_summary(&mut self, request: compact::SummaryRequest) {
         self.compact_state.summary_request = Some(request);
     }
 
     /// 取走「需要后台摘要」请求：进行中 / 待应用 / 压不动达上限时一律拒绝
-    pub(crate) fn take_summary_request(&mut self) -> Option<super::compact::SummaryRequest> {
+    pub(crate) fn take_summary_request(&mut self) -> Option<compact::SummaryRequest> {
         let request = self.compact_state.summary_request.take()?;
         let allowed = self.compact_state.in_flight.is_none()
             && self.compact_state.pending.is_none()
@@ -601,7 +603,7 @@ impl ContextManager {
         &mut self,
         provider: &dyn Provider,
         persist: &PersistFn,
-        prefix: Option<&super::compact::SummaryRequest>,
+        prefix: Option<&compact::SummaryRequest>,
     ) -> Result<(), String> {
         compact::compact(self, provider, persist, prefix).await
     }
@@ -732,8 +734,8 @@ mod tests {
     }
 
     /// 一份空的摘要请求（测试只关心「有没有请求」，不关心前缀内容）
-    fn request() -> super::compact::SummaryRequest {
-        super::compact::SummaryRequest {
+    fn request() -> compact::SummaryRequest {
+        compact::SummaryRequest {
             system: String::new(),
             tools: Vec::new(),
             keep_tail: 0,
@@ -797,7 +799,7 @@ mod tests {
         cm.request_summary(request());
         assert!(cm.mark_compact_done(
             job_id,
-            super::compact::CompactOutcome {
+            CompactOutcome {
                 summary: wem_protocol::agent::message::Message::user("s"),
                 keep_tail: 0,
                 base_len: 10,
@@ -823,7 +825,7 @@ mod tests {
 
         assert!(!cm.mark_compact_done(
             old_job,
-            super::compact::CompactOutcome {
+            CompactOutcome {
                 summary: wem_protocol::agent::message::Message::user("old"),
                 keep_tail: 0,
                 base_len: 0,
@@ -843,7 +845,7 @@ mod tests {
         cm.observe_run_identity("model-b", Some(&policy));
         assert!(!cm.mark_compact_done(
             old_job,
-            super::compact::CompactOutcome {
+            CompactOutcome {
                 summary: wem_protocol::agent::message::Message::user("old"),
                 keep_tail: 0,
                 base_len: 0,
@@ -855,7 +857,7 @@ mod tests {
         cm.observe_run_identity("model-b", Some(&policy));
         assert!(!cm.mark_compact_done(
             switched_job,
-            super::compact::CompactOutcome {
+            CompactOutcome {
                 summary: wem_protocol::agent::message::Message::user("old"),
                 keep_tail: 0,
                 base_len: 0,

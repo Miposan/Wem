@@ -8,9 +8,8 @@ use std::collections::VecDeque;
 use wem_protocol::agent::context::{CompactStatus, ContextUsageSample};
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
+use crate::agent::context::ContextEntry;
 use crate::agent::estimate::{estimate_text_tokens, estimate_tools};
-
-use super::entry::ContextEntry;
 
 /// 单张图片的 token 粗估值（预算预判用；Anthropic (宽×高)/750、OpenAI 512px
 /// tile 制，典型截图 1000+ token）

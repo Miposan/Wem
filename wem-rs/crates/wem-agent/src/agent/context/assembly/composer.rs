@@ -6,7 +6,8 @@
 
 use wem_protocol::agent::message::{Message, MessageKind, ProviderMessage, Role};
 
-use super::{ContextEntry, ModelContext};
+use crate::agent::context::metering::{usage, validate};
+use crate::agent::context::{ContextEntry, ModelContext};
 use crate::agent::tools::AgentToolSet;
 
 pub(crate) struct CompositionInput {
@@ -25,7 +26,7 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
     // 相同不代表内容相同），且折掉长结果后剩下的那条能拿满本消息的预算
     super::repeat_results::collapse_repeat_results(&mut messages);
 
-    super::validate::sanitize_model_messages(&mut messages, input.context_budget);
+    validate::sanitize_model_messages(&mut messages, input.context_budget);
 
     let mut entries = vec![
         ContextEntry::System(input.system),
@@ -45,7 +46,7 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
         MessageKind::Hook => ContextEntry::Hook(message),
         _ => ContextEntry::Message(message),
     }));
-    let estimated_tokens = super::usage::estimate_entries(&entries);
+    let estimated_tokens = usage::estimate_entries(&entries);
 
     let context = ModelContext {
         entries,
@@ -55,7 +56,9 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
     Ok(context)
 }
 
-pub(super) fn folder(message: &Message) -> ProviderMessage {
+/// 消息 → Provider 投影：ToolResult 里的 artifact 引用补进正文头部。
+/// summarize 复用它拼摘要请求的前缀（与真实请求逐字节一致，缓存才命中）
+pub(crate) fn folder(message: &Message) -> ProviderMessage {
     let role = match message.kind {
         MessageKind::Assistant => Role::Assistant,
         _ => Role::User,
@@ -281,7 +284,7 @@ mod tests {
         assert!(context.estimated_tokens > 0);
         assert_eq!(
             context.estimated_tokens,
-            super::super::usage::estimate_entries(&context.entries)
+            usage::estimate_entries(&context.entries)
         );
     }
 

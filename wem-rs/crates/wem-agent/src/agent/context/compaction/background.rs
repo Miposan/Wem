@@ -15,8 +15,8 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::ContextManager;
 use super::compact::summarize;
+use crate::agent::context::ContextManager;
 use crate::agent::provider::Provider;
 
 /// 后台压缩任务的全部依赖（触发点打包，spawn 带走）。

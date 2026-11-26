@@ -12,13 +12,19 @@
 
 use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
 
-use super::compact::CompactOutcome;
 use super::composer::{self, CompositionInput};
-use super::manager::ContextPreview;
-use super::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
+use super::environment::collect_environment;
+use crate::agent::context::compaction::compact::{CompactOutcome, SummaryRequest};
+use crate::agent::context::compaction::masking;
+use crate::agent::context::compaction::unit::{compact_line_tokens, hot_window_tokens};
+use crate::agent::context::manager::ContextPreview;
+use crate::agent::context::metering::usage::estimate_tokens;
+use crate::agent::context::{
+    AssembleRequest, ContextManager, EnvironmentDelta, ModelContext, PreviewRequest,
+};
 use crate::agent::ledger::HistoryWrite;
 
-pub(super) async fn preview(
+pub(crate) async fn preview(
     cm: &ContextManager,
     req: PreviewRequest,
 ) -> Result<ContextPreview, String> {
@@ -35,20 +41,19 @@ pub(super) async fn preview(
     let preview_policy = cm.policy_for(&agent_config);
     if preview_policy.include_environment {
         let env =
-            super::collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster())
-                .await;
+            collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster()).await;
         match cm.environment_delta_for_preview(&env) {
-            super::EnvironmentDelta::First => {
+            EnvironmentDelta::First => {
                 environment_section = format!("\n\n{}", env.initial_section());
             }
-            super::EnvironmentDelta::Changed(update) => {
+            EnvironmentDelta::Changed(update) => {
                 inject.push(Message::from_parts(
                     MessageSender::new(MessageSender::ENVIRONMENT),
                     MessageKind::Environment,
                     vec![wem_protocol::agent::message::ContentBlock::Text { text: update }],
                 ));
             }
-            super::EnvironmentDelta::Unchanged => {}
+            EnvironmentDelta::Unchanged => {}
         }
     }
 
@@ -142,20 +147,19 @@ pub(crate) async fn assemble(
     let mut inject: Vec<Message> = Vec::new();
     if cm.policy().include_environment {
         let env =
-            super::collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster())
-                .await;
+            collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster()).await;
         match cm.observe_environment(&env) {
-            super::EnvironmentDelta::First => {
+            EnvironmentDelta::First => {
                 environment_section = format!("\n\n{}", env.initial_section());
             }
-            super::EnvironmentDelta::Changed(update) => {
+            EnvironmentDelta::Changed(update) => {
                 inject.push(Message::from_parts(
                     MessageSender::new(MessageSender::ENVIRONMENT),
                     MessageKind::Environment,
                     vec![wem_protocol::agent::message::ContentBlock::Text { text: update }],
                 ));
             }
-            super::EnvironmentDelta::Unchanged => {}
+            EnvironmentDelta::Unchanged => {}
         }
     }
 
@@ -185,7 +189,7 @@ pub(crate) async fn assemble(
     // 摘要请求现算现用：复用「当前」system + 工具定义的前缀（缓存按前缀
     // 比对）——同步压缩成功会重建前缀，冻结在循环前的请求命不中新前缀，
     // 同一段历史就要全价重算
-    let summary_request = |system: &str, keep_tail: usize| super::compact::SummaryRequest {
+    let summary_request = |system: &str, keep_tail: usize| SummaryRequest {
         system: system.to_string(),
         tools: latest_tools.defs().to_vec(),
         keep_tail,
@@ -195,10 +199,8 @@ pub(crate) async fn assemble(
     // 手段按"这段内容能不能机械归并"选：能（清单够小）就写一条机械压缩消息，
     // 不花模型调用；不能就把同一段交给 LLM 摘要。机械压缩只在过线时做——
     // 它改前缀，平时动它等于每轮都付一次缓存重建
-    let hot_tokens =
-        super::unit::hot_window_tokens(cm.context_budget(), cm.policy().compact_threshold);
-    let compact_line =
-        super::unit::compact_line_tokens(cm.context_budget(), cm.policy().compact_threshold);
+    let hot_tokens = hot_window_tokens(cm.context_budget(), cm.policy().compact_threshold);
+    let compact_line = compact_line_tokens(cm.context_budget(), cm.policy().compact_threshold);
     let mut mechanical_tried = false;
     let mut previous_estimate = None;
     // 摘要范围（保留尾部条数）：由热区定，机械清单与 LLM 摘要共用（触线且
@@ -217,7 +219,7 @@ pub(crate) async fn assemble(
             break composition;
         }
         // 范围 = 热区之前。热区盖满整段历史时没有范围可压
-        let Some(plan) = super::masking::plan(cm.messages(), hot_tokens) else {
+        let Some(plan) = masking::plan(cm.messages(), hot_tokens) else {
             tracing::warn!(
                 estimated,
                 budget = cm.context_budget(),
@@ -229,10 +231,8 @@ pub(crate) async fn assemble(
         // 机械摘要够小就固化它：写一条压缩消息 + 边界，视图随之折叠
         if !mechanical_tried {
             mechanical_tried = true;
-            let tail = super::usage::estimate_tokens(&cm.messages()[plan.replaced..]);
-            let digest = super::usage::estimate_tokens(std::slice::from_ref(&Message::user(
-                plan.digest.clone(),
-            )));
+            let tail = estimate_tokens(&cm.messages()[plan.replaced..]);
+            let digest = estimate_tokens(std::slice::from_ref(&Message::user(plan.digest.clone())));
             // 够不够小的判据：压完离压缩线还得差一个热区的余量——下一步再长
             // 一屏也不会立刻又触线。此前是「≤ 原来的 3/4」，那个比例与压缩线
             // 无关，压完可能仍贴着线，于是每一步都压一次、缓存每步失效
@@ -346,7 +346,6 @@ mod tests {
     use wem_protocol::agent::message::{ContentBlock, ProviderMessage};
 
     use super::*;
-    use crate::agent::context::unit::{compact_line_tokens, hot_window_tokens};
     use crate::agent::ledger::PersistFn;
     use crate::agent::provider::{GenerationEventStream, Provider, ProviderError, ToolDef};
     use crate::agent::tools::{ToolRegistry, ToolRole};

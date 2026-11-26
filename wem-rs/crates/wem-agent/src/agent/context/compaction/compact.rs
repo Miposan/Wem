@@ -10,8 +10,9 @@ use tokio::time::{Duration, timeout};
 
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ProviderMessage};
 
-use super::ContextManager;
 use super::unit::select_compact_split;
+use crate::agent::context::ContextManager;
+use crate::agent::context::assembly::composer::folder;
 use crate::agent::ledger::{HistoryWrite, PersistFn};
 use crate::agent::provider::Provider;
 
@@ -120,8 +121,7 @@ pub(crate) async fn summarize(
         files = files,
     );
 
-    let mut prefix: Vec<ProviderMessage> =
-        old_messages.iter().map(super::composer::folder).collect();
+    let mut prefix: Vec<ProviderMessage> = old_messages.iter().map(folder).collect();
     prefix.push(ProviderMessage::user(instruction));
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,

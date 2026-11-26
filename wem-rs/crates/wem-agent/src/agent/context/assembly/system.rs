@@ -90,7 +90,7 @@ mod tests {
             "override 顶掉身份段，且去掉首尾空白: {out:?}"
         );
         assert!(
-            out.contains(crate::agent::context::prompt::safety_section().as_str()),
+            out.contains(crate::agent::context::assembly::prompt::safety_section().as_str()),
             "override 路径必须保留安全段: {out:?}"
         );
         assert!(

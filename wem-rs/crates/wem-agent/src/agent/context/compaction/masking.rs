@@ -14,6 +14,8 @@
 
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
+use crate::agent::context::metering::usage::estimate_tokens;
+
 /// 一次机械压缩的产物
 pub(crate) struct FoldPlan {
     /// 压缩消息的正文：保留的对话正文（带来源标签）+ 丢弃统计
@@ -29,7 +31,7 @@ pub(crate) struct FoldPlan {
 fn hot_window_start(messages: &[Message], hot_tokens: u32) -> Option<usize> {
     let mut used = 0u32;
     for index in (0..messages.len()).rev() {
-        used += super::usage::estimate_tokens(&messages[index..index + 1]);
+        used += estimate_tokens(&messages[index..index + 1]);
         if used > hot_tokens {
             return Some(index);
         }

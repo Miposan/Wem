@@ -1,7 +1,7 @@
 //! Prompt 模板 — system prompt 的静态文案段
 //!
 //! 只放文案模板（identity / tools / rules / safety），不放编排——
-//! 组合规则（模板 + 工具指南 + 环境段 + override）在 context::system
+//! 组合规则（模板 + 工具指南 + 环境段 + override）在 assembly::system
 //! （上下文管理域）。
 
 /// Agent 身份段：角色定义 + 工作目录。

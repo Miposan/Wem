@@ -1,45 +1,26 @@
 //! Context — 每个 Agent 的上下文域
 //!
-//! ContextManager 是门面；MessageView 保存有效消息；pipeline 负责有状态与
-//! 异步准备；composer 负责纯组装；compact 与 usage 分别处理压缩和计量。
+//! 一条单向数据流，三个落点：
+//! - assembly — 装配：决定这一步发给模型什么（管线、纯组装、system 与文案、
+//!   环境与说明书注入、重复结果折叠）
+//! - compaction — 压缩：超线之后怎么缩（工作单元与热区、机械折叠、LLM 摘要、
+//!   后台任务）
+//! - metering — 计量：用了多少、要不要截断（预算、估算与校准、出口质检）
 //!
-//! 模块组织：
-//! - manager — ContextManager 实体、组装请求/产物类型、环境快照比对
-//! - message_view — 从持久历史派生的有效消息列表
-//! - pipeline — Step 前准备（压缩边界、预算兜底、环境、说明书、工具解析）
-//! - composer — 纯组装（出口验证、估算、生成有序环境项和消息）
-//! - repeat_results — 重复只读工具结果的折叠（同一工具同一参数结果一致就折成一行）
-//! - masking — 机械折叠（压缩手段之一，不调模型）：热区外的旧工具结果折叠成一行指路
-//! - system — system prompt 组装（模板编排归上下文管理域；文案在 prompt）
-//! - compact — 压缩（LLM 摘要 + boundary 追加）
-//! - background — 后台压缩任务（压缩线触发、与执行重叠、Step 边界应用）
-//! - validate — 验证（组装出口产物质检：tool 配对 / 截断修正）
-//! - usage — 计量（字符估算 + provider 真实 usage 校准）
-//! - environment — 环境采集（git/文档/IDE）+ 初始快照 + 变化 update 注入
-//! - folder_doc — 文件夹说明书加载（AGENTS.md 系列）
+//! 顶层只放状态与产物形状：manager 是状态所有者（策略、用量状态、压缩状态、
+//! 有效消息视图），message_view 是它持有的有效消息，entry 是组装产物
+//! ModelContext 的条目形状。
 
-mod background;
-mod compact;
-mod composer;
+mod assembly;
+mod compaction;
 mod entry;
-mod environment;
-mod folder_doc;
-mod limits;
 mod manager;
-mod masking;
 mod message_view;
-mod pipeline;
-mod prompt;
-mod repeat_results;
-mod system;
-mod unit;
-mod usage;
-mod validate;
+mod metering;
 
-pub(crate) use background::{BackgroundCompactJob, schedule_compact};
+pub(crate) use assembly::{sub_agent_copy_identity_section, sub_agent_identity_section};
+pub(crate) use compaction::background::{BackgroundCompactJob, schedule_compact};
 pub(crate) use entry::ContextEntry;
-pub(crate) use environment::{EnvironmentSnapshot, collect_environment};
-pub(crate) use limits::effective_context_budget;
 pub(crate) use manager::EnvironmentDelta;
 pub(crate) use manager::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
-pub(crate) use prompt::{sub_agent_copy_identity_section, sub_agent_identity_section};
+pub(crate) use metering::limits::effective_context_budget;

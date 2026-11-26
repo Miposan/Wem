@@ -140,6 +140,8 @@ mod tests {
     use super::*;
     use wem_protocol::agent::message::{MessageKind, MessageSender};
 
+    use crate::agent::context::assembly::composer::{CompositionInput, compose};
+
     /// 一次模型调用的集合：calls = (tool_use_id, 工具名, 参数)
     fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> Message {
         Message::assistant_tool_calls(
@@ -289,7 +291,7 @@ mod tests {
             &[],
             0,
         );
-        let context = super::super::composer::compose(super::super::composer::CompositionInput {
+        let context = compose(CompositionInput {
             messages,
             system: String::new(),
             runtime: String::new(),
@@ -347,10 +349,10 @@ mod tests {
             messages.extend(read_round(id, args.clone(), &body));
         }
 
-        let before = crate::agent::context::usage::estimate_tokens(&messages);
+        let before = crate::agent::context::metering::usage::estimate_tokens(&messages);
         let mut folded = messages.clone();
         collapse_repeat_results(&mut folded);
-        let after = crate::agent::context::usage::estimate_tokens(&folded);
+        let after = crate::agent::context::metering::usage::estimate_tokens(&folded);
 
         // 三份相同正文折掉两份，剩下的一份正文 + 两条 stub：省下的必须远超
         // 两条 stub 的成本，估算至少腰斩。只断言比例不断言绝对值——估算口径

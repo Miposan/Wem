@@ -5,7 +5,7 @@
 
 use wem_protocol::agent::message::{Message, MessageKind};
 
-use super::compact::CompactOutcome;
+use super::compaction::compact::CompactOutcome;
 
 #[derive(Default)]
 pub(crate) struct MessageView {

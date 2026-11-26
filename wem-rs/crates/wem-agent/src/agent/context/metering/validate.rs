@@ -2,7 +2,7 @@
 //!
 //! 发给 LLM 前的最后一道关：无论历史如何（中断产生的孤儿 tool_use、历史
 //! 遗留、未来 hook/记忆注入的副作用），输出给 provider 的 messages 必须
-//! 合法。与「组装（pipeline）/ 压缩（compact）/ 计量（usage）」并列的一等职责。
+//! 合法。与「组装（assembly）/ 压缩（compaction）/ 计量（usage）」并列的一等职责。
 //!
 //! 作用于组装候选消息：预算约束只动 ToolResult 来源；随后修复
 //! tool_use↔tool_result 配对，并删除修复后变空的消息。模型请求和
