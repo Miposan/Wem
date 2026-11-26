@@ -357,7 +357,7 @@ impl LineSink<'_> {
             ),
         ];
         // 表外工具：动词是通用值（Running/Ran），题头补工具名——
-        // 否则整行看不出是哪个工具（web_search / task_* / document_* 曾如此）
+        // 否则整行看不出是哪个工具（task_* / document_* 曾如此）
         if !is_known(name) {
             title_spans.push(Span::styled(
                 format!(" {name}"),

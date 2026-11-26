@@ -4,7 +4,7 @@
 //! 此前散在四处硬编码：动词表、shell 特判、编辑类判定、参数键优先级，加上
 //! 两份重叠的参数键列表。新增一个工具要人肉对齐四处，漏一处的表现是卡片
 //! 样子不一致；而没进动词表的工具连名字都丢了——屏幕上是「Ran (x)」，
-//! 看不出是哪个工具（web_search / task_* 都在此列）。
+//! 看不出是哪个工具。
 //!
 //! 现在收成一张表：新工具加一行，类别、动词、关键参数随之派生。**表外工具
 //! 走回退：显示工具名本身 + 通用动词**——宁可朴素，不可丢信息。
@@ -61,12 +61,6 @@ const WEB_FETCH: ToolDisplay = ToolDisplay {
     shell: false,
     verb: ("Fetching", "Fetched"),
     key_args: &["url"],
-};
-const WEB_SEARCH: ToolDisplay = ToolDisplay {
-    edit: false,
-    shell: false,
-    verb: ("Searching the web", "Searched the web"),
-    key_args: &["query"],
 };
 const SHELL_EXEC: ToolDisplay = ToolDisplay {
     edit: false,
@@ -147,7 +141,6 @@ pub fn display_of(name: &str) -> Option<&'static ToolDisplay> {
         "grep" => Some(&GREP),
         "glob" => Some(&GLOB),
         "web_fetch" => Some(&WEB_FETCH),
-        "web_search" => Some(&WEB_SEARCH),
         "shell_exec" => Some(&SHELL_EXEC),
         "current_time" => Some(&CURRENT_TIME),
         "timer" => Some(&TIMER),
@@ -259,7 +252,7 @@ mod tests {
         assert!(!is_known("some_new_tool"));
         assert_eq!(tool_verb("some_new_tool", true), "Running");
         assert_eq!(tool_verb("some_new_tool", false), "Ran");
-        assert!(is_known("web_search"), "真实存在的工具在表里");
+        assert!(is_known("web_fetch"), "真实存在的工具在表里");
     }
 
     /// 关键参数按表序取第一个命中；两份列表合一后审批卡与摘要口径一致

@@ -42,7 +42,7 @@ const CONFIG_LIST: &[Hint] = &[
     ("↑↓", "选择"),
     ("Enter", "进入"),
     ("a", "新增"),
-    ("d", "删除"),
+    ("d", "删除（按两下）"),
     ("r", "刷 MCP"),
     ("s", "保存"),
     ("Esc", "退出"),
@@ -60,10 +60,14 @@ const CONFIG_MCP_EDIT: &[Hint] = &[
     ("↑↓", "字段"),
     ("Enter", "编辑"),
     ("←→", "形态"),
+    ("a", "加一行"),
     ("s", "保存"),
     ("d", "删行"),
     ("Esc", "返回"),
 ];
+/// 密文行的说明（键位行末尾追加）：值已被 daemon 打码，这一行的 Enter 有非
+/// 默认语义——不输入就是保持旧值。不说清楚，用户只能靠试
+const MASKED_ROW_NOTE: &str = "值已打码：输入新值回车替换，直接回车保持不变";
 const CONFIG_PICK: &[Hint] = &[
     ("↑↓", "选择"),
     ("Enter", "确定"),
@@ -138,9 +142,8 @@ pub(crate) fn line(hints: &[Hint]) -> Line<'static> {
     Line::from(spans)
 }
 
-/// 编辑页的键位行：有未保存改动时把「保存 / 拉取」这类主操作加粗强调——
-/// 表单里改过东西却没保存，是最容易白干的一类操作。条目仍取自同一张表
-pub(crate) fn edit_line(hints: &[Hint], dirty: bool) -> Line<'static> {
+/// 键位条目 → span 序列（间距比底行宽一档，表单页字段多、条目挤在一起难认）
+fn hint_spans(hints: &[Hint], dirty: bool) -> Vec<Span<'static>> {
     let mut spans: Vec<Span> = vec![Span::raw(" ")];
     for (i, (key, desc)) in hints.iter().enumerate() {
         if i > 0 {
@@ -157,6 +160,25 @@ pub(crate) fn edit_line(hints: &[Hint], dirty: bool) -> Line<'static> {
         spans.push(Span::styled(
             format!(" {desc}"),
             Style::default().fg(theme::subtle()),
+        ));
+    }
+    spans
+}
+
+/// 编辑页的键位行：有未保存改动时把「保存 / 拉取」这类主操作加粗强调——
+/// 表单里改过东西却没保存，是最容易白干的一类操作。条目仍取自同一张表
+pub(crate) fn edit_line(hints: &[Hint], dirty: bool) -> Line<'static> {
+    Line::from(hint_spans(hints, dirty))
+}
+
+/// MCP 编辑页的键位行：光标停在被 daemon 打码的密文行上时，末尾追加一句
+/// 这一行 Enter 的含义（见 MASKED_ROW_NOTE）
+pub(crate) fn mcp_edit_line(hints: &[Hint], dirty: bool, masked: bool) -> Line<'static> {
+    let mut spans = hint_spans(hints, dirty);
+    if masked {
+        spans.push(Span::styled(
+            format!("   {MASKED_ROW_NOTE}"),
+            Style::default().fg(theme::warning()),
         ));
     }
     Line::from(spans)

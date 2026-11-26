@@ -9,19 +9,25 @@
 //! - 列表页：默认模型行 + provider 列表 + MCP server 列表 + 「＋ 新增 MCP
 //!   server」一路 ↑↓ 导航；Enter 按行类型分发（默认模型行 → 选模型层，
 //!   provider 行 / MCP 行 → 各自的编辑页，新增行 → 选形态层）；a 新增（按
-//!   光标所在节）、d 删除、s 保存
+//!   光标所在节）、d 删整段（不可撤销，按两下才真删）、s 或 Ctrl+S 保存
 //! - 编辑页：↑↓ 选字段；文本字段 Enter 进编辑态（字符输入 / Backspace /
 //!   Enter 确认 / Esc 取消）；协议用 ←→ 切换；模型行 Enter 改名、空格切
 //!   视觉开关、d 删除；r 从服务商拉取模型（进拉取结果层）；Esc 回列表
 //! - MCP 编辑页（McpEdit）：字段顺序由 mcp_fields 按形态展开，文本字段同
-//!   编辑页；形态用 ←→ 切换、d 删当前列表行、s 保存
+//!   编辑页；形态用 ←→ 切换、a 在当前列表尾部加一行（与「＋ 添加」行同一
+//!   个动作）、d 删当前列表行、s 或 Ctrl+S 保存
 //! - 拉取结果层（PickModel）：远端模型列表，Enter 添加进表单（可连续加），
 //!   Esc 回编辑页
 //! - 形态层（PickMcpShape）：新增 MCP server 先选 stdio / HTTP，Enter 定下
 //!   形态并直接进编辑页
 //! - 默认模型层（PickDefault）：全部已配模型中选一个，Enter 选定回列表
+//!
+//! 有未保存改动时（dirty），三张配置页底行常驻一行「未保存 · 按 s 保存」：
+//! 保存回执会被下一次操作清掉，而「还没存」这件事一直成立（填完直接 Esc
+//! 走人的用户，只有这一行还在提醒他）
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -457,6 +463,11 @@ pub enum ConfigStage {
     PickDefault,
 }
 
+/// 列表页整段删除的确认窗口：第一次 d 只把这一行变成「再按 d 确认删除」，
+/// 窗口内第二击才真删。3 秒同退出武装窗口（QUIT_ARM_WINDOW）的量级——够跟
+/// 上手速，又不至于让几秒前的一次误触仍然生效
+const DELETE_ARM_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub struct ConfigFormState {
     pub stage: ConfigStage,
     pub providers: Vec<ProviderForm>,
@@ -484,6 +495,9 @@ pub struct ConfigFormState {
     pub dirty: bool,
     /// 退出确认已解锁（有未保存改动时第二次 Esc 才真退出）
     exit_armed: bool,
+    /// 列表页整段删除的武装时刻（第一次 d 记下，窗口内第二击才真删）。
+    /// 只存时刻不存布尔：过期与否在判断时现算，不需要定时器去清
+    delete_armed_at: Option<Instant>,
 }
 
 impl ConfigFormState {
@@ -504,6 +518,7 @@ impl ConfigFormState {
             message: None,
             dirty: false,
             exit_armed: false,
+            delete_armed_at: None,
         }
     }
 
@@ -513,6 +528,13 @@ impl ConfigFormState {
             .iter()
             .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
             .collect()
+    }
+
+    /// 列表页的「再按 d 确认删除」是否仍然有效。判据只看时刻：窗口过了即使
+    /// 没按键也为假，行上的那句提示随之消失
+    pub fn delete_confirm_live(&self) -> bool {
+        self.delete_armed_at
+            .is_some_and(|at| at.elapsed() < DELETE_ARM_WINDOW)
     }
 
     /// 选择层过滤后的候选（子串匹配，大小写不敏感；filter 空 = 全部）
@@ -604,6 +626,21 @@ impl ConfigFormState {
             Some(key) => format!("{key}="),
             None => value,
         }
+    }
+
+    /// 光标停在的被 daemon 打码的密文行上（值以 *** 开头）。这一行的 Enter
+    /// 有非默认语义——什么都不输就是保持旧值，键位行要把它说出来
+    pub fn mcp_field_masked(&self) -> bool {
+        let McpField::Row(which, i) = self.mcp_field else {
+            return false;
+        };
+        let Some(server) = self.mcp_form() else {
+            return false;
+        };
+        server
+            .list(which)
+            .get(i)
+            .is_some_and(|line| masked_row_key(line).is_some())
     }
 
     /// 确认编辑（Enter）。api_key 例外：空缓冲 = 取消——没输入就是没改动，
@@ -711,6 +748,31 @@ impl ConfigFormState {
             pos.saturating_sub(1)
         };
         self.mcp_field = fields[next];
+    }
+
+    /// a 作用的列表节：光标停在哪一节的行 / 添加行上就是那一节；停在单值字段
+    /// （名字 / 形态 / 命令 / 地址）时按形态落：命令行之后是参数，地址之后是
+    /// 请求头——加一行不必先把光标搬到「＋ 添加」行
+    fn mcp_active_list(&self) -> McpList {
+        match self.mcp_field {
+            McpField::Row(which, _) | McpField::Add(which) => which,
+            McpField::Name | McpField::Shape | McpField::Command => McpList::Args,
+            McpField::Url => McpList::Headers,
+        }
+    }
+
+    /// 在某节末尾插入一条空行并直接进编辑态（「＋ 添加」行的 Enter 与 a 共用
+    /// 这一个动作，两条入口不该各写一遍建行逻辑）
+    fn add_mcp_row(&mut self, which: McpList) {
+        let Some(server) = self.mcp_form_mut() else {
+            return;
+        };
+        let list = server.list_mut(which);
+        list.push(String::new());
+        let index = list.len() - 1;
+        self.mcp_field = McpField::Row(which, index);
+        self.editing = Some(String::new());
+        self.dirty = true;
     }
 
     fn current_mut(&mut self) -> Option<&mut ProviderForm> {
@@ -912,6 +974,13 @@ impl App {
                         self.config_form.commit_edit();
                     }
                 }
+                // Ctrl+S：先把眼前这格确认，再存——存的是屏幕上看到的内容。
+                // 裸 s 在编辑态是普通字符（用户正在打字），所以这条只在带
+                // 修饰键时成立
+                KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.config_form.commit_or_cancel_edit();
+                    self.request_config_save();
+                }
                 _ => {
                     let Some(buf) = self.config_form.editing.as_mut() else {
                         return;
@@ -942,12 +1011,16 @@ impl App {
     }
 
     /// 列表页：↑↓ 导航（默认模型行 → providers → MCP server 一路走）、Enter
-    /// 按行分发、a 新增（按所在节）、d 删除、s 保存
+    /// 按行分发、a 新增（按所在节）、d 删整段（两段式确认）、s / Ctrl+S 保存
     fn handle_config_list_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
         // 除 Esc 外的任何操作都重置退出确认（解锁后又改了东西，重新确认）
         let armed = self.config_form.exit_armed;
         self.config_form.exit_armed = false;
+        // 删除确认同理：任何按键（尤其是移动光标）都让上一次 d 作废，下面的
+        // d 分支自己重新武装
+        let delete_armed = self.config_form.delete_confirm_live();
+        self.config_form.delete_armed_at = None;
         let n = self.config_form.providers.len();
         let m = self.config_form.mcp_servers.len();
         match key.code {
@@ -1017,33 +1090,21 @@ impl App {
                     self.config_form.dirty = true;
                 }
             },
-            KeyCode::Char('d') => match self.config_form.list_row {
-                // provider 至少要留一个（保存校验也要求非空）
-                ListRow::Provider(i) => {
-                    if self.config_form.providers.len() > 1 {
-                        self.config_form.providers.remove(i);
-                        let n = self.config_form.providers.len();
-                        self.config_form.list_row = ListRow::Provider(i.min(n - 1));
-                        self.config_form.dirty = true;
-                        self.config_form.message = Some("已删除（s 保存生效，退出则放弃）".into());
+            // d：删整段（provider / MCP server）。整段删除不可撤销——带 key、
+            // 带模型、带命令行，误触一下全没了，所以按两下才真删：第一下把这
+            // 一行变成「再按 d 确认删除」，移动光标或超过窗口就作废
+            KeyCode::Char('d') => {
+                if matches!(
+                    self.config_form.list_row,
+                    ListRow::Provider(_) | ListRow::Mcp(_)
+                ) {
+                    if delete_armed {
+                        self.delete_list_row();
                     } else {
-                        self.config_form.message = Some("至少保留一个 provider".into());
+                        self.config_form.delete_armed_at = Some(Instant::now());
                     }
                 }
-                // MCP 节删空是合法的：没有 MCP server 就是没有这一能力
-                ListRow::Mcp(i) => {
-                    self.config_form.mcp_servers.remove(i);
-                    let m = self.config_form.mcp_servers.len();
-                    self.config_form.list_row = if m == 0 {
-                        ListRow::AddMcp
-                    } else {
-                        ListRow::Mcp(i.min(m - 1))
-                    };
-                    self.config_form.dirty = true;
-                    self.config_form.message = Some("已删除（s 保存生效，退出则放弃）".into());
-                }
-                ListRow::DefaultModel | ListRow::AddMcp => {}
-            },
+            }
             // r 重新拉 MCP 失败原因：连上还是连不上是 daemon 那边的事，本地猜不
             // 出来。编辑到一半也按得动——不必关掉表单（那会丢掉没保存的改动）
             KeyCode::Char('r') => {
@@ -1068,6 +1129,38 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// 列表页删掉光标所在的整段（provider / MCP server）。调用方已过两段式
+    /// 确认，这里只管删和光标落点
+    fn delete_list_row(&mut self) {
+        match self.config_form.list_row {
+            ListRow::Provider(i) => {
+                // provider 至少要留一个（保存校验也要求非空）
+                if self.config_form.providers.len() > 1 {
+                    self.config_form.providers.remove(i);
+                    let n = self.config_form.providers.len();
+                    self.config_form.list_row = ListRow::Provider(i.min(n - 1));
+                    self.config_form.dirty = true;
+                    self.config_form.message = Some("已删除（s 保存生效，退出则放弃）".into());
+                } else {
+                    self.config_form.message = Some("至少保留一个 provider".into());
+                }
+            }
+            // MCP 节删空是合法的：没有 MCP server 就是没有这一能力
+            ListRow::Mcp(i) => {
+                self.config_form.mcp_servers.remove(i);
+                let m = self.config_form.mcp_servers.len();
+                self.config_form.list_row = if m == 0 {
+                    ListRow::AddMcp
+                } else {
+                    ListRow::Mcp(i.min(m - 1))
+                };
+                self.config_form.dirty = true;
+                self.config_form.message = Some("已删除（s 保存生效，退出则放弃）".into());
+            }
+            ListRow::DefaultModel | ListRow::AddMcp => {}
         }
     }
 
@@ -1209,7 +1302,8 @@ impl App {
     }
 
     /// MCP server 编辑页：↑↓ 字段导航、Enter 编辑 / 新增一行、←→ 切形态、
-    /// d 删当前行、s 保存。字段顺序读 mcp_fields（按形态展开）
+    /// a 在当前列表尾部加一行、d 删当前行、s / Ctrl+S 保存。字段顺序读
+    /// mcp_fields（按形态展开）
     fn handle_config_mcp_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
         // 编辑页必然停在某个 server 行上；对不上就退回列表（不留死态）
@@ -1237,29 +1331,31 @@ impl App {
                     self.config_form.editing = Some(self.config_form.mcp_edit_seed());
                 }
                 // ＋ 添加：新增一行并直接进编辑（参数 / 环境变量 / 请求头同一个动作）
-                McpField::Add(which) => {
-                    let server = &mut self.config_form.mcp_servers[mi];
-                    let list = server.list_mut(which);
-                    list.push(String::new());
-                    self.config_form.mcp_field = McpField::Row(which, list.len() - 1);
-                    self.config_form.editing = Some(String::new());
-                    self.config_form.dirty = true;
-                }
+                McpField::Add(which) => self.config_form.add_mcp_row(which),
                 // 形态不用文本编辑（←→ 切）
                 McpField::Shape => {}
             },
+            // a：在当前列表尾部直接加一行并进编辑态，等价于把光标搬到「＋
+            // 添加」行再回车——加一条参数本来就不该先走几行
+            KeyCode::Char('a') => {
+                let which = self.config_form.mcp_active_list();
+                self.config_form.add_mcp_row(which);
+            }
             // d：删当前列表行（名字 / 形态 / 命令 / 地址不是列表行，不删）。
-            // 光标落在同节的「＋ 添加」行：删到空时它是这一节唯一的落点
+            // 删完光标落到同节的「＋ 添加」行（删到空时它是这一节唯一的落点）
             KeyCode::Char('d') => {
-                if let McpField::Row(which, i) = field {
+                // 只对真的存在的那一行生效：切过形态留下的旧光标可能指向已经
+                // 不存在的行，按 d 什么都不该发生（更不能因此标成有改动）
+                if let McpField::Row(which, i) = field
+                    && i < self.config_form.mcp_servers[mi].list(which).len()
+                {
                     let list = self.config_form.mcp_servers[mi].list_mut(which);
-                    if i < list.len() {
-                        list.remove(i);
-                    }
+                    list.remove(i);
                     self.config_form.mcp_field = McpField::Add(which);
                     self.config_form.dirty = true;
                 }
             }
+            // s / Ctrl+S 同一动作（终端里 Ctrl+S 常被流控吃掉，s 是主路径）
             KeyCode::Char('s') => {
                 self.request_config_save();
             }
@@ -1466,7 +1562,7 @@ impl App {
         if !edited_after_request {
             self.config_form.dirty = false;
             self.config_form.exit_armed = false;
-            self.config_form.message = Some("✓ 已保存，热重载会自己连上（模型下一轮生效）".into());
+            self.config_form.message = Some("✓ 已保存 · 热重载正在连（模型下一轮生效）".into());
         }
         if let Some(agent) = refreshed
             && !edited_after_request
@@ -1717,6 +1813,15 @@ mod tests {
         }
     }
 
+    /// 一台 stdio server（只有名字与命令，够过保存校验）
+    fn stdio_server(name: &str) -> McpServerForm {
+        McpServerForm {
+            name: name.into(),
+            command: "npx".into(),
+            ..McpServerForm::new(McpShape::Stdio)
+        }
+    }
+
     /// 已经停在 /config 表单上的 App（provider 用 sample 的那套）
     async fn mcp_app() -> App {
         let mut app = test_app().await;
@@ -1840,6 +1945,8 @@ mod tests {
             },
         ];
         app.config_form.list_row = ListRow::Mcp(1);
+        // 列表页的整段删除是两段式：第一下只武装，第二下才真删
+        app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Char('d')));
         assert_eq!(app.config_form.mcp_servers.len(), 1, "d 删掉选中的 server");
         assert_eq!(app.config_form.list_row, ListRow::Mcp(0), "光标落回剩下的");
@@ -2047,7 +2154,7 @@ mod tests {
 
         assert_eq!(
             app.config_form.message.as_deref(),
-            Some("✓ 已保存，热重载会自己连上（模型下一轮生效）")
+            Some("✓ 已保存 · 热重载正在连（模型下一轮生效）")
         );
         let commands = app.drain_backend_commands();
         assert!(
@@ -2093,6 +2200,155 @@ mod tests {
         assert!(
             matches!(commands[0].command, BackendCommand::ReadMcpFailures),
             "r 要重新拉 agent.mcp.status"
+        );
+    }
+
+    /// 列表页删整段要按两下：第一下只把这一行变成「再按 d 确认删除」，移动
+    /// 光标或超过窗口就作废——整段（带 key、带模型、带命令行）删错了没有
+    /// 撤销途径，一次误触不该丢掉它
+    #[tokio::test]
+    async fn list_delete_needs_a_second_press_within_the_window() {
+        let mut app = mcp_app().await;
+        app.config_form.mcp_servers = vec![stdio_server("a"), stdio_server("b")];
+        app.config_form.list_row = ListRow::Mcp(1);
+
+        // 第一击：只武装，server 还在
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.config_form.mcp_servers.len(), 2, "第一击不删");
+        assert!(app.config_form.delete_confirm_live(), "进入删除确认");
+
+        // 第二击：真删，删完不再武装
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.config_form.mcp_servers.len(), 1);
+        assert_eq!(app.config_form.mcp_servers[0].name, "a");
+        assert!(!app.config_form.delete_confirm_live());
+
+        // 移动光标让上一次 d 作废：再按 d 只是重新武装
+        app.config_form.mcp_servers.push(stdio_server("c"));
+        app.config_form.list_row = ListRow::Mcp(0);
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.config_form.mcp_servers.len(), 2, "移动光标后要重新确认");
+
+        // 窗口过期同理（用过期时刻代替真等 3 秒）
+        app.config_form.delete_armed_at = Some(
+            std::time::Instant::now() - DELETE_ARM_WINDOW - std::time::Duration::from_millis(1),
+        );
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.config_form.mcp_servers.len(), 2, "窗口过了要重新确认");
+
+        // 上一次 d 刚把确认重新装上；随便一个键（这里是一次光标移动）让它作废
+        app.handle_key(key(KeyCode::Up));
+
+        // provider 也是整段（带 key 与模型）：同一套两段式
+        let extra = app.config_form.providers[0].clone();
+        app.config_form.providers.push(extra);
+        app.config_form.list_row = ListRow::Provider(1);
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.config_form.providers.len(), 2, "第一击不删 provider");
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.config_form.providers.len(), 1);
+    }
+
+    /// 编辑页的 d 只对「已存在的行」生效：切过形态留下的旧光标可能指向不存在
+    /// 的行，按 d 什么都不该发生（更不能因此把表单标成有改动）
+    #[tokio::test]
+    async fn mcp_row_delete_only_touches_existing_rows() {
+        let mut app = mcp_app().await;
+        app.config_form.mcp_servers = vec![stdio_server("s")];
+        app.config_form.stage = ConfigStage::McpEdit;
+        app.config_form.list_row = ListRow::Mcp(0);
+        app.config_form.mcp_field = McpField::Row(McpList::Env, 3);
+        app.config_form.dirty = false;
+
+        app.handle_key(key(KeyCode::Char('d')));
+        assert!(app.config_form.mcp_servers[0].env.is_empty());
+        assert!(!app.config_form.dirty, "没有行可删就不算改动");
+        assert_eq!(
+            app.config_form.mcp_field,
+            McpField::Row(McpList::Env, 3),
+            "光标也不该被挪走"
+        );
+    }
+
+    /// a 在当前列表尾部直接加一行并进编辑态（不必先把光标搬到「＋ 添加」行）；
+    /// 「＋ 添加」行仍照旧可用，两条入口落到同一个建行动作
+    #[tokio::test]
+    async fn a_appends_a_row_to_the_list_under_the_cursor() {
+        let mut app = mcp_app().await;
+        app.config_form.mcp_servers = vec![McpServerForm {
+            name: "s".into(),
+            command: "npx".into(),
+            env: vec!["A=1".into()],
+            ..McpServerForm::new(McpShape::Stdio)
+        }];
+        app.config_form.stage = ConfigStage::McpEdit;
+        app.config_form.list_row = ListRow::Mcp(0);
+
+        // 光标在命令行：a 加的是参数（stdio 的第一节）
+        app.config_form.mcp_field = McpField::Command;
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(app.config_form.mcp_field, McpField::Row(McpList::Args, 0));
+        assert_eq!(app.config_form.editing.as_deref(), Some(""));
+        type_text(&mut app, "-y");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.config_form.mcp_servers[0].args, vec!["-y"]);
+
+        // 光标在环境变量行：a 追加到同一节的末尾
+        app.config_form.mcp_field = McpField::Row(McpList::Env, 0);
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(app.config_form.mcp_field, McpField::Row(McpList::Env, 1));
+        type_text(&mut app, "B=2");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.config_form.mcp_servers[0].env, vec!["A=1", "B=2"]);
+
+        // 「＋ 添加」行仍是同一条路
+        app.config_form.mcp_field = McpField::Add(McpList::Env);
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.config_form.mcp_field, McpField::Row(McpList::Env, 2));
+        assert_eq!(app.config_form.mcp_servers[0].env.len(), 3);
+    }
+
+    /// Ctrl+S 与 s 等效：编辑态里也存得掉（先把眼前这格确认，再存）——
+    /// 终端里 Ctrl+S 常被流控吃掉，所以 s 是主路径，两条都得通
+    #[tokio::test]
+    async fn ctrl_s_saves_from_the_edit_page_and_commits_the_buffer() {
+        use crate::app::async_ops::BackendCommand;
+        use crate::test_support::ctrl;
+
+        let mut app = mcp_app().await;
+        app.config_form.mcp_servers = vec![stdio_server("s")];
+        app.config_form.stage = ConfigStage::McpEdit;
+        app.config_form.list_row = ListRow::Mcp(0);
+        app.config_form.mcp_field = McpField::Name;
+        app.drain_backend_commands();
+
+        // 正在改名时按 Ctrl+S：眼前的输入先落进表单，再发保存请求
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(ctrl('u'));
+        type_text(&mut app, "gh");
+        app.handle_key(ctrl('s'));
+        assert_eq!(app.config_form.mcp_servers[0].name, "gh");
+        assert_eq!(app.config_form.message.as_deref(), Some("正在保存…"));
+        let commands = app.drain_backend_commands();
+        assert!(
+            commands.iter().any(|envelope| matches!(
+                envelope.command,
+                BackendCommand::WriteAgentConfig { .. }
+            )),
+            "Ctrl+S 要真的发保存请求"
+        );
+
+        // 导航态的裸 s 是同一个动作
+        app.handle_key(key(KeyCode::Char('s')));
+        let commands = app.drain_backend_commands();
+        assert!(
+            commands.iter().any(|envelope| matches!(
+                envelope.command,
+                BackendCommand::WriteAgentConfig { .. }
+            )),
+            "s 也要发保存请求"
         );
     }
 }

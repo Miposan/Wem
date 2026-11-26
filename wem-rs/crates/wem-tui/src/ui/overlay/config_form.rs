@@ -72,17 +72,6 @@ fn row_line(
 fn render_list(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Clear, area);
-    // 标题带 dirty 标记：有未保存改动时显式提示（比右下角消息更醒目）
-    let dirty_mark = if app.config_form.dirty {
-        Span::styled(
-            "  ●未保存",
-            Style::default()
-                .fg(theme::warning())
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled("", Style::default())
-    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
@@ -96,7 +85,6 @@ fn render_list(f: &mut Frame, app: &App) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled("  /config", Style::default().fg(theme::subtle())),
-            dirty_mark,
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -143,6 +131,7 @@ fn render_list(f: &mut Frame, app: &App) {
     }
     for (i, p) in app.config_form.providers.iter().enumerate() {
         let selected = app.config_form.list_row == ListRow::Provider(i);
+        let deleting = selected && app.config_form.delete_confirm_live();
         let mut parts = vec![Span::raw(" ")];
         // id 粗体 + name 弱色；无 name 只显示 id
         parts.push(Span::styled(
@@ -157,11 +146,16 @@ fn render_list(f: &mut Frame, app: &App) {
                 Style::default().fg(theme::subtle()),
             ));
         }
-        // 右侧信息列（模型数 + 协议），弱色右对齐靠间距撑开
-        parts.push(Span::styled(
-            format!("  {} 模型 · {}", p.models.len(), p.wire),
-            Style::default().fg(theme::subtle()),
-        ));
+        // 右侧信息列（模型数 + 协议）。删除确认时这句让位给确认句——两个都
+        // 塞在行尾会顶出边框，确认句被裁掉就等于没有确认
+        if deleting {
+            parts.push(Span::raw("  再按 d 确认删除"));
+        } else {
+            parts.push(Span::styled(
+                format!("  {} 模型 · {}", p.models.len(), p.wire),
+                Style::default().fg(theme::subtle()),
+            ));
+        }
         lines.push(row_line(parts, selected, false, inner.width as usize));
     }
 
@@ -172,25 +166,27 @@ fn render_list(f: &mut Frame, app: &App) {
     let mcp_value_w = (inner.width as usize).saturating_sub(4);
     for (i, server) in app.config_form.mcp_servers.iter().enumerate() {
         let selected = app.config_form.list_row == ListRow::Mcp(i);
-        lines.push(row_line(
-            vec![
-                Span::raw(" "),
-                Span::styled(
-                    server.name.clone(),
-                    Style::default()
-                        .fg(theme::text())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("  {}", server.shape.label()), subtle),
-                Span::styled(
-                    format!("  {}", truncate_width(&server.endpoint(), mcp_value_w)),
-                    Style::default().fg(theme::subtle()),
-                ),
-            ],
-            selected,
-            false,
-            inner.width as usize,
-        ));
+        let deleting = selected && app.config_form.delete_confirm_live();
+        let mut parts = vec![
+            Span::raw(" "),
+            Span::styled(
+                server.name.clone(),
+                Style::default()
+                    .fg(theme::text())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {}", server.shape.label()), subtle),
+        ];
+        // 连什么（长串）让位给删除确认句，理由同上
+        if deleting {
+            parts.push(Span::raw("  再按 d 确认删除"));
+        } else {
+            parts.push(Span::styled(
+                format!("  {}", truncate_width(&server.endpoint(), mcp_value_w)),
+                Style::default().fg(theme::subtle()),
+            ));
+        }
+        lines.push(row_line(parts, selected, false, inner.width as usize));
         // 失败原因只对没连上的 server 占位（agent.mcp.status 只列它们）
         if let Some(reason) = app.config_form.mcp_failures.get(&server.name) {
             lines.push(Line::from(vec![
@@ -210,25 +206,10 @@ fn render_list(f: &mut Frame, app: &App) {
         inner.width as usize,
     ));
 
-    lines.push(separator(inner.width));
-    if let Some(msg) = &app.config_form.message {
-        // 配色约定：✓ 成功 / ✗ 错误 / 其余是操作信息（常色）——此前除 ✓
-        // 外一律标红，把「正在拉取…」「协议 → chat」这类正常提示当失败
-        let color = if msg.starts_with('✓') {
-            theme::success()
-        } else if msg.starts_with('✗') {
-            theme::error()
-        } else {
-            theme::text()
-        };
-        lines.push(Line::from(Span::styled(
-            format!(" {msg}"),
-            Style::default().fg(color),
-        )));
-        lines.push(Line::raw(""));
-    }
-    lines.push(crate::ui::shell::hints::line(
+    lines.extend(footer(app, inner.width));
+    lines.push(crate::ui::shell::hints::edit_line(
         crate::ui::shell::hints::overlay(app),
+        app.config_form.dirty,
     ));
     f.render_widget(Paragraph::new(lines), inner);
 }
@@ -256,16 +237,6 @@ fn render_edit(f: &mut Frame, app: &App) {
     } else {
         p.id.clone()
     };
-    let dirty_mark = if app.config_form.dirty {
-        Span::styled(
-            "  ●未保存",
-            Style::default()
-                .fg(theme::warning())
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled("", Style::default())
-    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
@@ -279,7 +250,6 @@ fn render_edit(f: &mut Frame, app: &App) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled("  Esc 返回列表", Style::default().fg(theme::subtle())),
-            dirty_mark,
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -431,22 +401,7 @@ fn render_edit(f: &mut Frame, app: &App) {
         inner.width as usize,
     ));
 
-    lines.push(separator(inner.width));
-    lines.push(Line::raw(""));
-    if let Some(msg) = &app.config_form.message {
-        let color = if msg.starts_with('✓') {
-            theme::success()
-        } else if msg.starts_with('✗') {
-            theme::error()
-        } else {
-            theme::text()
-        };
-        lines.push(Line::from(Span::styled(
-            format!(" {msg}"),
-            Style::default().fg(color),
-        )));
-        lines.push(Line::raw(""));
-    }
+    lines.extend(footer(app, inner.width));
     // 键位条目与提示表同源（hints::overlay）：编辑页的键要带「已改动需要保存」
     // 的高亮，排版交给 hints::edit_line
     lines.push(crate::ui::shell::hints::edit_line(
@@ -478,16 +433,6 @@ fn render_mcp_edit(f: &mut Frame, app: &App) {
     } else {
         server.name.clone()
     };
-    let dirty_mark = if app.config_form.dirty {
-        Span::styled(
-            "  ●未保存",
-            Style::default()
-                .fg(theme::warning())
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled("", Style::default())
-    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
@@ -501,7 +446,6 @@ fn render_mcp_edit(f: &mut Frame, app: &App) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled("  Esc 返回列表", Style::default().fg(theme::subtle())),
-            dirty_mark,
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -565,25 +509,13 @@ fn render_mcp_edit(f: &mut Frame, app: &App) {
         lines.push(row_line(parts, selected, editing, inner.width as usize));
     }
 
-    lines.push(separator(inner.width));
-    lines.push(Line::raw(""));
-    if let Some(msg) = &app.config_form.message {
-        let color = if msg.starts_with('✓') {
-            theme::success()
-        } else if msg.starts_with('✗') {
-            theme::error()
-        } else {
-            theme::text()
-        };
-        lines.push(Line::from(Span::styled(
-            format!(" {msg}"),
-            Style::default().fg(color),
-        )));
-        lines.push(Line::raw(""));
-    }
-    lines.push(crate::ui::shell::hints::edit_line(
+    lines.extend(footer(app, inner.width));
+    // 密文行（值已被 daemon 打码）上，Enter 的语义是不改就保持——键位行
+    // 补一句说明，用户不必拿真 key 去试
+    lines.push(crate::ui::shell::hints::mcp_edit_line(
         crate::ui::shell::hints::overlay(app),
         app.config_form.dirty,
+        app.config_form.mcp_field_masked(),
     ));
     f.render_widget(Paragraph::new(lines), inner);
 }
@@ -709,6 +641,40 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
 
 // ─── 共享 ─────────────────────────────────────────────────────
 
+/// 三张配置页（列表 / provider 编辑 / MCP 编辑）共用的尾部上半：分隔线、这次
+/// 操作的回报、未保存常驻提示。
+///
+/// 未保存单独占一行，不是靠回报句：回报被下一次操作清掉，而「还没保存」一直
+/// 成立——填完直接 Esc 回列表走人的用户，只有这一行还在提醒他
+fn footer(app: &App, width: u16) -> Vec<Line<'static>> {
+    let mut lines = vec![separator(width)];
+    if let Some(msg) = &app.config_form.message {
+        // 配色约定：✓ 成功 / ✗ 错误 / 其余是操作信息（常色）——此前除 ✓
+        // 外一律标红，把「正在拉取…」「协议 → chat」这类正常提示当失败
+        let color = if msg.starts_with('✓') {
+            theme::success()
+        } else if msg.starts_with('✗') {
+            theme::error()
+        } else {
+            theme::text()
+        };
+        lines.push(Line::from(Span::styled(
+            format!(" {msg}"),
+            Style::default().fg(color),
+        )));
+    }
+    if app.config_form.dirty {
+        lines.push(Line::from(Span::styled(
+            " 未保存 · 按 s 保存",
+            Style::default()
+                .fg(theme::warning())
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
+    lines.push(Line::raw(""));
+    lines
+}
+
 /// 分隔线（占满内宽）
 fn separator(width: u16) -> Line<'static> {
     Line::from(Span::styled(
@@ -719,10 +685,14 @@ fn separator(width: u16) -> Line<'static> {
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::KeyCode;
+
     use super::*;
     use crate::app::OverlayKind;
-    use crate::app::overlay::config_form::{ListRow, McpServerForm, McpShape, from_json};
-    use crate::test_support::test_app;
+    use crate::app::overlay::config_form::{
+        ListRow, McpField, McpList, McpServerForm, McpShape, from_json,
+    };
+    use crate::test_support::{key, test_app};
 
     /// 画一帧整屏，把内容按行拼起来（与其它浮层的渲染断言同一套办法）
     fn draw(app: &mut App, width: u16, height: u16) -> String {
@@ -817,5 +787,89 @@ mod tests {
             assert!(http.contains(label), "HTTP 编辑页缺「{label}」: {http}");
         }
         assert!(!http.contains("环境变量"), "HTTP 形态没有环境变量: {http}");
+    }
+
+    /// 有未保存改动时常驻一行「未保存 · 按 s 保存」，从编辑页 Esc 回列表也
+    /// 不消失——回执式的消息会被下一次操作清掉，填完直接走人的用户会以为
+    /// 已经存过了
+    #[tokio::test]
+    async fn unsaved_hint_stays_after_leaving_the_edit_page() {
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({ "providers": [] }));
+        app.config_form.mcp_servers = vec![McpServerForm::new(McpShape::Stdio)];
+        app.config_form.stage = ConfigStage::McpEdit;
+        app.config_form.list_row = ListRow::Mcp(0);
+        app.config_form.dirty = true;
+
+        let edit = flat(&draw(&mut app, 100, 30));
+        assert!(
+            edit.contains("未保存·按s保存"),
+            "编辑页要常驻未保存提示: {edit}"
+        );
+
+        // Esc 回列表：提示还在
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.config_form.stage, ConfigStage::List);
+        let list = flat(&draw(&mut app, 100, 30));
+        assert!(
+            list.contains("未保存·按s保存"),
+            "Esc 回列表不清未保存提示: {list}"
+        );
+    }
+
+    /// 列表页 d 的第一下把这一行变成「再按 d 确认删除」。确认句占掉右侧信息
+    /// 位——两个都塞在行尾会顶出边框，被裁掉的确认等于没有确认
+    #[tokio::test]
+    async fn list_row_asks_for_a_second_d_before_deleting() {
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({ "providers": [] }));
+        app.config_form.mcp_servers = vec![McpServerForm {
+            name: "github".into(),
+            command: "npx".into(),
+            ..McpServerForm::new(McpShape::Stdio)
+        }];
+        app.config_form.list_row = ListRow::Mcp(0);
+
+        assert!(
+            !flat(&draw(&mut app, 100, 30)).contains("再按d确认删除"),
+            "没按 d 之前不占位"
+        );
+        app.handle_key(key(KeyCode::Char('d')));
+        let text = flat(&draw(&mut app, 100, 30));
+        assert!(
+            text.contains("再按d确认删除"),
+            "第一下要明说再按一次: {text}"
+        );
+        assert!(!text.contains("npx"), "确认句占掉「连什么」的位置: {text}");
+    }
+
+    /// 光标停在密文行上：键位行要说清这一行的 Enter 是什么意思（不输入就是
+    /// 保持旧值），普通行不占这位
+    #[tokio::test]
+    async fn masked_secret_row_explains_what_enter_does() {
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({ "providers": [] }));
+        app.config_form.mcp_servers = vec![McpServerForm {
+            name: "hosted".into(),
+            url: "https://mcp.example.com/mcp".into(),
+            headers: vec!["Authorization=***-key".into(), "X-Plain=1".into()],
+            ..McpServerForm::new(McpShape::Http)
+        }];
+        app.config_form.stage = ConfigStage::McpEdit;
+        app.config_form.list_row = ListRow::Mcp(0);
+        app.config_form.mcp_field = McpField::Row(McpList::Headers, 0);
+
+        let masked = flat(&draw(&mut app, 200, 30));
+        assert!(
+            masked.contains("值已打码：输入新值回车替换，直接回车保持不变"),
+            "密文行要说清 Enter 的含义: {masked}"
+        );
+
+        app.config_form.mcp_field = McpField::Row(McpList::Headers, 1);
+        let plain = flat(&draw(&mut app, 200, 30));
+        assert!(!plain.contains("值已打码"), "非密文行不画这句: {plain}");
     }
 }
