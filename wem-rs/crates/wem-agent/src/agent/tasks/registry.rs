@@ -460,12 +460,15 @@ impl TaskRegistry {
             text = %notice.text,
             "任务通知入总线"
         );
-        if self.notify_tx.send(notice).is_err() {
-            // 接收端没了 = 这个会话此后收不到任何任务完成通知。
-            // 静默丢弃会让模型只能靠轮询发现结果，必须留痕
-            tracing::error!(
+        if let Err(error) = self.notify_tx.send(notice) {
+            // 接收端没了 = 这个会话此后收不到任何任务完成通知。静默丢弃会让
+            // 模型只能靠轮询发现结果，必须留痕——而且要能看出是哪条任务的
+            // 通知（来源标签里带 task id）、为什么丢
+            tracing::warn!(
                 session = %self.owner_session_id,
-                "任务通知无接收端，通知被丢弃（会话通知循环已退出）"
+                source = %error.0.source.label(),
+                reason = "通知接收端已关闭（会话通知循环已退出）",
+                "任务通知未送达，已被丢弃"
             );
         }
     }

@@ -16,7 +16,7 @@ use crate::agent::tasks::{TaskFailureReason, TaskKind, TaskRegistry, TaskSpawn, 
 
 use super::handoff::{ForegroundHandoff, ForegroundTask, foreground_output};
 use super::notifier::BackgroundTicker;
-use super::output::{OutputState, StreamTag, drain_pipe, output_path_for};
+use super::output::{OutputState, StreamTag, drain_pipe, drain_to_end, output_path_for};
 use super::settle::{
     PersistedIdentity, PersistedOutcome, TaskFinalize, TaskFinalizer, insert_running,
     restored_status, settle_db,
@@ -24,8 +24,12 @@ use super::settle::{
 
 /// 完成通知里携带的输出尾部长度
 const NOTICE_TAIL_CHARS: usize = 2000;
-/// 终止/失败后排干管道的等待上限（孙进程继承管道写端不肯退时，别挂住收尾）
+/// 落定后排空管道的等待上限。进程退了不等于管道到头——它派生的孙进程可能
+/// 还攥着 stdout/stderr 写端（npx → node、cmd /c 的常见形态），EOF 永不到来。
+/// 到点就带着已收到的部分收尾，别为一条再也读不到输出的管道把收尾挂住
 const PIPE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// 排空超时补进输出文件的说明：时间序里要留下「这里以后还可能有字节」的事实
+const DRAIN_TRUNCATED_NOTE: &str = "（进程已退出，剩余输出未取完，已截断）";
 
 /// Session 私有的后台任务管理器。
 /// 执行体 + 持久层（background_tasks 表）；状态与令牌在本会话登记表
@@ -350,11 +354,14 @@ impl BackgroundTaskManager {
                 output.clone(),
                 foreground.clone(),
             ));
+            // 两个读取任务留在手里：前台交接要等它们读到上限，落定之后还要
+            // 用它们排空剩下的输出
+            let mut readers = [stdout_task, stderr_task];
 
             // 周期进度独立成任务：与读管道同理——它没有「完成」语义，进程
             // 活着就该按拍报，不参与 select 的终态竞争。句柄随本任务结束
             // drop（RAII 停拍），否则任务收尾后它还会继续往上下文里发进度
-            let _ticker = BackgroundTicker::start(
+            let ticker = BackgroundTicker::start(
                 report_every,
                 output.clone(),
                 registry.clone(),
@@ -365,54 +372,48 @@ impl BackgroundTaskManager {
             tokio::select! {
                 o = async { child.wait().await.map_err(|e| format!("wait failed: {e}")) } => match o {
                     Ok(status) => {
-                        // 进程已退：管道随即 EOF（限时排干——孙进程占住
-                        // 管道写端不肯退时，带着已收到的部分收尾，不挂死）
-                        let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
-                        let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
                         let exit_code = status.code();
-                        // 全文只在等待者还可能收时才物化（回传按流分段）；
-                        // 纯后台/已转后台只出尾部，不整段拷贝。
-                        let waiter_alive = foreground
-                            .as_ref()
-                            .is_some_and(|h| !h.is_background());
-                        let (stdout_text, stderr_text) = {
-                            let output = output.lock().await;
-                            if waiter_alive {
+                        // 前台等待者还在等结果：工具结果就是这次命令的输出，得先
+                        // 把管道读到上限（读不到 EOF 就带上已收到的部分）。后台
+                        // 路径相反——进程退出即落定，管道交给落定之后去排空
+                        if foreground.as_ref().is_some_and(|h| !h.is_background()) {
+                            drain_to_end(&mut readers, PIPE_DRAIN_TIMEOUT).await;
+                            // 全文只在等待者还可能收时才物化（回传按流分段）
+                            let (stdout_text, stderr_text) = {
+                                let output = output.lock().await;
                                 (output.stdout_text(), output.stderr_text())
-                            } else {
-                                (String::new(), String::new())
-                            }
-                        };
-
-                        // 先原子尝试交回前台。等待期内尚未开输出文件，快速命令
-                        // 直接返回时也不物化附属文件。交接失败（已转后台 /
-                        // 接收端消失）才进入后台持久化与失败判定。
-                        let direct_status = TaskStatus::Done { exit: exit_code };
-                        if waiter_alive
-                            && foreground.as_ref().is_some_and(|handoff| {
+                            };
+                            // 先原子尝试交回前台。等待期内尚未开输出文件，快速
+                            // 命令直接返回时也不物化附属文件。交接失败（已转后台
+                            // / 接收端消失）才进入后台持久化与失败判定
+                            let direct_status = TaskStatus::Done { exit: exit_code };
+                            if foreground.as_ref().is_some_and(|handoff| {
                                 handoff.complete(
                                     direct_status.clone(),
                                     foreground_output(exit_code, &stdout_text, &stderr_text),
                                 )
-                            })
-                        {
-                            guard.settle(direct_status);
-                            registry.remove_task(&task_id);
-                            return;
+                            }) {
+                                guard.settle(direct_status);
+                                registry.remove_task(&task_id);
+                                return;
+                            }
                         }
 
+                        // 进程已退出 = 落定时刻。先把已收到的输出写进文件：落定
+                        // 之后通知就发出去了，读侧可能立刻来读，文件里得是落定
+                        // 前的全部内容。writer 不在这里封闭——落定之后仍在到达
+                        // 的字节还要落盘（见本分支末尾的排空）
                         let (tail, write_error) = {
                             let mut output = output.lock().await;
                             // 后台任务必须留下可读文件；转后台前的历史字节由
-                            // 有界内存快照补齐，随后封闭 writer。
+                            // 有界内存快照补齐
                             output.ensure_streaming().await;
-                            output.close().await;
                             (output.tail_text(NOTICE_TAIL_CHARS), output.write_error.clone())
                         };
                         let exit_text = exit_code
                             .map(|c| c.to_string())
                             .unwrap_or_else(|| "unknown".into());
-                        let (task_status, notice) = if let Some(error) = write_error {
+                        let (task_status, notice) = if let Some(error) = write_error.clone() {
                             (
                                 TaskStatus::Failed(
                                     TaskFailureReason::output_persistence(error.clone()),
@@ -444,17 +445,40 @@ impl BackgroundTaskManager {
                                     notice,
                                     notify_after_waiter_drops: true,
                                 },
-                                // 输出已在终态判定前 flush + close
+                                // epilogue = None：没有要追加的输出说明；
+                                // writer 留到排空之后再封闭
                                 None,
                                 persisted,
                                 true,
                             )
                             .await;
+                        // 落定之后：停拍进度（任务已经结束，别再报「还在动」），
+                        // 再排空剩下的输出。孙进程攥着写端时最多等到上限，到点
+                        // 就在输出里补一条截断说明，然后封闭 writer
+                        drop(ticker);
+                        let truncated = drain_to_end(&mut readers, PIPE_DRAIN_TIMEOUT).await;
+                        let late_error = {
+                            let mut output = output.lock().await;
+                            if truncated {
+                                output.push_notice(DRAIN_TRUNCATED_NOTE).await;
+                            }
+                            output.close().await;
+                            output.write_error.clone()
+                        };
+                        // 落定之后才失败的写入改不了终态（登记行已经终态），至少留痕
+                        if let Some(error) = late_error
+                            && write_error.is_none()
+                        {
+                            tracing::warn!(
+                                task_id = %task_id,
+                                %error,
+                                "后台任务落定后输出落盘失败，输出文件不完整"
+                            );
+                        }
                     }
                     Err(reason) => {
-                        // wait 失败：同样限时排干
-                        let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
-                        let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
+                        // wait 失败：进程状态拿不到，同样限时排干再落定
+                        let _ = drain_to_end(&mut readers, PIPE_DRAIN_TIMEOUT).await;
                         let failure = TaskFailureReason::command(reason.clone());
                         let notice = format!("Background task failed: {command}\n\nReason:\n{reason}");
                         if finalizer
@@ -483,8 +507,7 @@ impl BackgroundTaskManager {
                 _ = task_token.cancelled() => {
                     // 用户终止这一个：杀进程 → 限时排干管道 → 落 Cancelled，不通知
                     let _ = child.start_kill();
-                    let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
-                    let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
+                    let _ = drain_to_end(&mut readers, PIPE_DRAIN_TIMEOUT).await;
                     // 这是 select 分支的末尾，落定之后本就无事可做：settle 的
                     // 布尔返回值没有第二个用处，不写成 if ... { return; }
                     finalizer
@@ -508,8 +531,7 @@ impl BackgroundTaskManager {
                     // 会话销毁：任务随会话终止（杀进程），不通知（无处可送）；
                     // 也不做终态淘汰——登记行随会话一起走
                     let _ = child.start_kill();
-                    let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
-                    let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
+                    let _ = drain_to_end(&mut readers, PIPE_DRAIN_TIMEOUT).await;
                     // 同上：分支末尾，落定即收工
                     finalizer
                         .settle(
@@ -756,6 +778,80 @@ mod tests {
         let record = registry.find(&task_id).expect("登记行还在");
         let stop = record.stop.clone().expect("后台任务应有停止入口");
         stop.stop().await;
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+
+    /// 落定以进程退出为准：命令自己退了，它派生的孙进程还攥着 stdout 写端
+    /// （EOF 要等孙进程退才到），任务也不该挂在 Running 上等管道。
+    ///
+    /// 判定靠顺序而不是计时：完成通知到达时输出里还没有截断说明（说明排空
+    /// 尚未发生），随后那条说明才出现（排空在落定之后进行、到点收工），
+    /// 而落定前已写盘的输出始终读得到
+    #[tokio::test]
+    async fn settle_follows_process_exit_even_when_grandchild_holds_the_pipe() {
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
+        let mgr = BackgroundTaskManager::new("session-pipe".into(), registry.clone());
+        let mut rx = registry.take_receiver().await.unwrap();
+        // 孙进程继承 stdout 并活过排空上限：EOF 要等它自己退
+        let cmd = if cfg!(target_os = "windows") {
+            "Start-Process -FilePath powershell -NoNewWindow \
+             -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 10'; \
+             Write-Output early"
+        } else {
+            "sleep 10 & echo early"
+        };
+        let task_id = mgr.spawn_with_report(
+            cmd.to_string(),
+            None,
+            "main".into(),
+            &std::env::temp_dir(),
+            tokio_util::sync::CancellationToken::new(),
+            None,
+        );
+
+        // 上限只用来防挂（Windows 上解释器启动本身要一两秒），不排时序
+        let done = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
+            .await
+            .expect("进程已退出就该落定，不该等管道 EOF")
+            .expect("通道不该关闭");
+        assert!(
+            done.text.contains("Background task completed"),
+            "notice: {}",
+            done.text
+        );
+        assert!(
+            matches!(
+                registry.find(&task_id).map(|task| task.status.clone()),
+                Some(TaskStatus::Done { .. })
+            ),
+            "进程退出即落终态"
+        );
+
+        let path = output_path_for("session-pipe", "main", &task_id);
+        let at_settle = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+        assert!(
+            !at_settle.contains(DRAIN_TRUNCATED_NOTE),
+            "落定时管道还没排空：{}",
+            at_settle
+        );
+
+        // 排空在上限内读不到 EOF（孙进程攥着写端）→ 补截断说明并封闭文件
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+            if text.contains(DRAIN_TRUNCATED_NOTE) {
+                assert!(
+                    text.contains("early"),
+                    "落定前已写盘的部分仍要读得到: {text}"
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "排空超时应补一条截断说明，实际输出: {text}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         let _ = tokio::fs::remove_file(&path).await;
     }
 

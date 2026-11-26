@@ -353,6 +353,28 @@ pub(super) async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 
+/// 等两条管道的读取任务读到 EOF，最多等 limit。返回 true = 超时：还有写端
+/// 被别的进程攥着（命令派生的孙进程继承了 stdout/stderr），EOF 不会到来了。
+///
+/// 两个读取任务共用一个截止时刻而不是各等一轮——它们本来就是并发跑的，
+/// 按条数乘上限会让收尾时间随管道数翻倍。超时的那一对直接中止：丢弃句柄
+/// 只是脱管，读取任务会一直挂在管道上，把字节写进已封闭的聚合态
+pub(super) async fn drain_to_end(
+    readers: &mut [tokio::task::JoinHandle<()>; 2],
+    limit: std::time::Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    for reader in readers.iter_mut() {
+        if tokio::time::timeout_at(deadline, reader).await.is_err() {
+            for reader in readers.iter_mut() {
+                reader.abort();
+            }
+            return true;
+        }
+    }
+    false
+}
+
 /// 后台任务输出落会话数据目录（与工具超大输出落盘同一处，重启后路径仍有效）
 pub(super) fn output_path_for(session_id: &str, agent_id: &str, id: &str) -> PathBuf {
     wem_protocol::paths::session_dir(session_id)
@@ -449,5 +471,34 @@ mod tests {
         assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), file);
         output.remove_file().await;
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    /// 排空的上限：还没到 EOF 的读取任务在到点时被中止，调用方拿到「超时」
+    /// 这个事实；已经读完的那条不影响判定
+    #[tokio::test]
+    async fn drain_to_end_reports_timeout_and_aborts_readers() {
+        let finished = tokio::spawn(async {});
+        let stuck = tokio::spawn(std::future::pending::<()>());
+        let mut readers = [finished, stuck];
+
+        assert!(
+            drain_to_end(&mut readers, std::time::Duration::from_millis(20)).await,
+            "还有写端被攥着就是超时"
+        );
+        // 中止是异步生效的：句柄还能 await 到 Cancelled，说明任务真的收掉了，
+        // 不是被脱管丢在后台（脱管的那条会一直挂着，这里的上限就会撞上）
+        let cancelled = tokio::time::timeout(std::time::Duration::from_secs(5), &mut readers[1])
+            .await
+            .expect("中止的读取任务应尽快结束，而不是脱管挂着");
+        assert!(
+            cancelled
+                .expect_err("被中止的读取任务不会正常完成")
+                .is_cancelled(),
+            "超时的读取任务要被中止"
+        );
+
+        // 对照组：两条都读完时不报超时
+        let mut done = [tokio::spawn(async {}), tokio::spawn(async {})];
+        assert!(!drain_to_end(&mut done, std::time::Duration::from_millis(20)).await);
     }
 }

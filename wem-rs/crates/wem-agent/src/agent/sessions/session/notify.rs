@@ -67,6 +67,8 @@ impl Session {
     /// 一处炸掉都转成带原因的 ERROR 后返回，泵继续消费下一条——
     /// 这也让下一次 panic 第一次变得可诊断
     async fn deliver_one_notice(self: &Arc<Self>, notice: Notice) {
+        // 投递失败要能看出是哪条通知没送到（来源标签带 task id）
+        let source = notice.source.label();
         match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
             self.inject_notice(notice),
         ))
@@ -74,12 +76,18 @@ impl Session {
         {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                tracing::warn!(session = %self.id, %error, "任务通知投递失败");
+                tracing::warn!(
+                    session = %self.id,
+                    %source,
+                    %error,
+                    "任务通知未送达"
+                );
             }
             Err(payload) => {
                 let reason = crate::agent::runtime::loop_runner::panic_message(&payload);
                 tracing::error!(
                     session = %self.id,
+                    %source,
                     %reason,
                     "任务通知注入 panic：已隔离，泵继续运行"
                 );
