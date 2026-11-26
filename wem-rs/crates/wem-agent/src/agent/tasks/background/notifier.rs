@@ -1,0 +1,166 @@
+//! 通知节拍 — 任务跑完之前让 agent 知道它还在动
+//!
+//! 两档通知（间隔推送 / 静默保底提醒）共用同一个定时器；定时器只在任务
+//! 活着时存在，句柄 drop 即停拍。它不发终态通知，终态在 settle。
+
+use std::sync::Arc;
+
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::agent::tasks::{Notice, TaskRegistry};
+
+use super::output::{OutputState, PROGRESS_TAIL_CHARS};
+
+/// 保底提醒间隔：任务连续这么久没有任何通知送达 agent，就唤醒它一次。
+///
+/// 防的不是任务失败（那有终态通知），而是「任务还活着、双方却失联」——
+/// 一条挂住的后台命令可以几小时不吐一个字，没有这一档，agent 与用户
+/// 都只能干等。它只提醒，不终止：要不要停由 agent 自己决定
+const SILENCE_REMINDER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// 后台任务的两档通知节拍，共用同一个循环。
+///
+/// 两档是同一件事的两面——在任务跑完之前让 agent 知道它在干什么：间隔推送
+/// （调用方指定才开）说明「还在动，进展到哪」，保底提醒（恒定开启）说明
+/// 「它还活着，但很久没有动静了」。任一档送达都重置两档计时：刚说过话就
+/// 不该立刻再被催一次。没有终态语义，所以不进监视用的 select，而是自己
+/// 一个任务；句柄 drop 即停拍（RAII），否则任务收尾后还会继续往上下文里发
+pub(super) struct BackgroundTicker(tokio::task::JoinHandle<()>);
+
+impl Drop for BackgroundTicker {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl BackgroundTicker {
+    /// 起节拍。report_every 为 None（未开启间隔推送）时仍然起——保底提醒
+    /// 是恒定那一档，与调用方是否设置间隔无关
+    pub(super) fn start(
+        report_every: Option<std::time::Duration>,
+        output: Arc<AsyncMutex<OutputState>>,
+        registry: Arc<TaskRegistry>,
+        owner: String,
+        task_id: String,
+    ) -> Self {
+        Self::start_with(
+            SILENCE_REMINDER,
+            report_every,
+            output,
+            registry,
+            owner,
+            task_id,
+        )
+    }
+
+    /// 节拍本体。静默阈值作为参数，测试才能用毫秒级窗口验证同一套逻辑
+    fn start_with(
+        silence: std::time::Duration,
+        report_every: Option<std::time::Duration>,
+        output: Arc<AsyncMutex<OutputState>>,
+        registry: Arc<TaskRegistry>,
+        owner: String,
+        task_id: String,
+    ) -> Self {
+        Self(tokio::spawn(async move {
+            let clock = std::time::Instant::now();
+            // 已报告过的累计输出量：与新读数相等即「这一拍没动静」
+            let mut reported_len = 0usize;
+            // 两个绝对截止时刻。用截止时刻而不是「循环里重新 sleep」，是因为
+            // 空拍（到点了但没有新输出）不该重置静默计时——否则设了间隔推送
+            // 的任务一旦挂住，保底提醒永远等不到
+            let mut next_report = report_every.map(|every| clock + every);
+            let mut next_reminder = clock + silence;
+            loop {
+                let wake_at = match next_report {
+                    Some(report) => report.min(next_reminder),
+                    None => next_reminder,
+                };
+                tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)).await;
+                let now = std::time::Instant::now();
+                if next_report.is_some_and(|report| now >= report) {
+                    // 有新增输出才报：没动静的任务反复报「还是没动静」只是噪音
+                    let tail = output.lock().await.progress_if_new(&mut reported_len);
+                    if let Some(tail) = tail {
+                        registry.notify(Notice::task_progress(
+                            &owner,
+                            &task_id,
+                            format!("已运行 {}：{tail}", human_elapsed(clock.elapsed())),
+                        ));
+                        // 送达才重置静默计时（空拍不算说过话）
+                        next_reminder = now + silence;
+                    }
+                    next_report = report_every.map(|every| now + every);
+                }
+                if now >= next_reminder {
+                    let tail = output.lock().await.tail_text(PROGRESS_TAIL_CHARS);
+                    registry.notify(Notice::task_progress(
+                        &owner,
+                        &task_id,
+                        format!(
+                            "已运行 {}，仍无通知送达。最后几行输出：{tail}\n\
+                             （任务还在跑，看一眼要不要停）",
+                            human_elapsed(clock.elapsed())
+                        ),
+                    ));
+                    next_reminder = now + silence;
+                }
+            }
+        }))
+    }
+}
+
+/// 已运行时长的可读写法（进度报告里的一句话）：不足一分钟报秒，超过带分钟
+fn human_elapsed(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m{}s", secs / 60, secs % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 保底提醒：静默满阈值提醒一次，继续静默在下一个阈值再提醒。
+    /// 提醒自己也会重置计时，所以不会连发
+    #[tokio::test]
+    async fn silence_reminder_fires_on_threshold_and_repeats() {
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
+        let mut notices = registry
+            .take_receiver()
+            .await
+            .expect("测试注册表应有接收端");
+        let dir = std::env::temp_dir().join(format!("wem-silence-{}", uuid::Uuid::new_v4()));
+        let output = Arc::new(AsyncMutex::new(OutputState::new(dir.join("out.txt"))));
+        let silence = std::time::Duration::from_millis(60);
+        let _ticker = BackgroundTicker::start_with(
+            silence,
+            None,
+            output,
+            registry.clone(),
+            "main".to_string(),
+            "task-1".to_string(),
+        );
+
+        let started = std::time::Instant::now();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv())
+            .await
+            .expect("保底提醒应到达")
+            .expect("通道不应关闭");
+        assert!(first.text.contains("仍无通知送达"), "{}", first.text);
+        assert!(
+            started.elapsed() >= silence,
+            "不该在静默阈值之前提醒：{:?}",
+            started.elapsed()
+        );
+
+        let second = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv())
+            .await
+            .expect("继续静默应在下一个阈值再提醒")
+            .expect("通道不应关闭");
+        assert!(second.text.contains("仍无通知送达"), "{}", second.text);
+    }
+}
