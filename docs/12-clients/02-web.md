@@ -40,7 +40,7 @@ renderer 的代码分三层，依赖是单向的：**组件 → store → api**�
 
 第一条是纪律：**renderer 全走 WS JSON-RPC，零 axios**。设置也走 WS（不走 HTTP），axios 就没有存在理由。HTTP 在整个桌面端只剩一处：main 探活用的 health 请求。
 
-第二条是类型来源：协议形状不在 TS 里手写，由 `wem-rs/scripts/gen-ts.ps1` 从 Rust 类型生成到 `api/generated/`（`check-ts.ps1` 卡生成物漂移）；`api/types.ts` 只留界面自己的类型，线上协议形状从生成文件里 import。
+第二条是类型来源：协议形状不在 TS 里手写，由 `wem-rs/scripts/gen-ts.ps1` 从 Rust 类型生成到 `api/generated/`（加 `-Check` 卡生成物漂移）；`api/types.ts` 只留界面自己的类型，线上协议形状从生成文件里 import。
 
 ### stores/：状态住在哪里
 

@@ -22,17 +22,17 @@ cd L:\CCSpace\Wem\wem-rs
 .\scripts\gen-ts.ps1
 ```
 
-检查生成物是否漂移：
+检查生成物是否漂移（生成后要求 Git diff 为空）：
 
 ```powershell
-.\scripts\check-ts.ps1
+.\scripts\gen-ts.ps1 -Check
 ```
 
 ## 防漂移
 
 - 类型定义新增、删除或改字段后必须重新生成；
 - Web / VSCode 的 TypeScript 检查必须通过；
-- `check-ts.ps1` 重新生成后要求 Git diff 为空；
+- `gen-ts.ps1 -Check` 要求重新生成后 Git diff 为空；
 - 手写 UI 专属类型可以存在，但线上协议形状必须从生成类型导入或 re-export。
 
 判据只有一条：生成目录里只放线上协议形状，界面自己的状态类型留在手写代码里。
