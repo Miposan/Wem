@@ -6,6 +6,8 @@
 //!
 //! 方法集 = App 需要的能力（agent），与后端 ws.rs 的 method 一一对应。
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
@@ -209,6 +211,12 @@ pub trait DaemonApi: Send + Sync {
         _provider: &serde_json::Value,
     ) -> Result<Vec<String>, String> {
         Err("list_provider_models 不支持".to_string())
+    }
+
+    /// MCP 来源最近一次没连上的原因（agent.mcp.status；键是 server 名）。
+    /// 连上的 server 不出现——「没有」不等于「原因是一句空话」
+    async fn mcp_failures(&self) -> Result<HashMap<String, String>, String> {
+        Err("mcp_failures 不支持".to_string())
     }
 
     /// 会话权限快照（/permissions 展示）：规则 + bypass 开关，一次取全

@@ -74,7 +74,7 @@ impl App {
                     buf.push_str(&flat); // 字段值单行语义：换行压成空格
                 } else if matches!(
                     self.config_form.stage,
-                    ConfigStage::PickModel | ConfigStage::PickDefault
+                    ConfigStage::PickModel | ConfigStage::PickMcpShape | ConfigStage::PickDefault
                 ) {
                     self.config_form.pick_filter.push_str(&flat);
                 } else {

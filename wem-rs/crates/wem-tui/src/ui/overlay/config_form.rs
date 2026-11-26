@@ -1,4 +1,4 @@
-//! ConfigForm 渲染 — /config 模型配置表单（列表 / 编辑 / 选择 三类层）
+//! ConfigForm 渲染 — /config 配置表单（列表 / provider 编辑 / MCP 编辑 / 选择）
 //!
 //! 状态机在 app/overlay/config_form.rs（按键与数据），本文件只画。
 //! 选中行整行反色铺满（与命令补全浮层同一视觉语言）；编辑态行尾光标块。
@@ -11,7 +11,9 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::app::overlay::config_form::{ConfigStage, FieldRow, ListRow};
+use crate::app::overlay::config_form::{
+    ConfigStage, FieldRow, ListRow, McpField, McpList, mcp_fields, mcp_list_label,
+};
 use crate::ui::base::text::{fill_bg, pad_to_width, truncate_width};
 use crate::ui::base::theme;
 
@@ -22,7 +24,9 @@ pub fn render(f: &mut Frame, app: &App) {
     match app.config_form.stage {
         ConfigStage::List => render_list(f, app),
         ConfigStage::Edit => render_edit(f, app),
+        ConfigStage::McpEdit => render_mcp_edit(f, app),
         ConfigStage::PickModel => render_pick(f, app, "拉取到的模型"),
+        ConfigStage::PickMcpShape => render_pick(f, app, "MCP server 形态"),
         ConfigStage::PickDefault => render_pick(f, app, "选择默认模型"),
     }
 }
@@ -162,6 +166,51 @@ fn render_list(f: &mut Frame, app: &App) {
     }
 
     lines.push(separator(inner.width));
+
+    // ── MCP server 一节：名字 + 形态 + 连什么；连不上的把原因画在下一行 ──
+    // 一行放不下那么长，留 4 列给行首缩进与两处间隔
+    let mcp_value_w = (inner.width as usize).saturating_sub(4);
+    for (i, server) in app.config_form.mcp_servers.iter().enumerate() {
+        let selected = app.config_form.list_row == ListRow::Mcp(i);
+        lines.push(row_line(
+            vec![
+                Span::raw(" "),
+                Span::styled(
+                    server.name.clone(),
+                    Style::default()
+                        .fg(theme::text())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  {}", server.shape.label()), subtle),
+                Span::styled(
+                    format!("  {}", truncate_width(&server.endpoint(), mcp_value_w)),
+                    Style::default().fg(theme::subtle()),
+                ),
+            ],
+            selected,
+            false,
+            inner.width as usize,
+        ));
+        // 失败原因只对没连上的 server 占位（agent.mcp.status 只列它们）
+        if let Some(reason) = app.config_form.mcp_failures.get(&server.name) {
+            lines.push(Line::from(vec![
+                Span::raw("   "),
+                Span::styled("✗ 未连上：", Style::default().fg(theme::error())),
+                Span::styled(
+                    truncate_width(reason, mcp_value_w),
+                    Style::default().fg(theme::error()),
+                ),
+            ]));
+        }
+    }
+    lines.push(row_line(
+        vec![Span::raw("  "), Span::styled("＋ 新增 MCP server", subtle)],
+        app.config_form.list_row == ListRow::AddMcp,
+        false,
+        inner.width as usize,
+    ));
+
+    lines.push(separator(inner.width));
     if let Some(msg) = &app.config_form.message {
         // 配色约定：✓ 成功 / ✗ 错误 / 其余是操作信息（常色）——此前除 ✓
         // 外一律标红，把「正在拉取…」「协议 → chat」这类正常提示当失败
@@ -197,7 +246,7 @@ fn render_edit(f: &mut Frame, app: &App) {
     f.render_widget(Clear, area);
     let pi = match app.config_form.list_row {
         ListRow::Provider(i) => i,
-        ListRow::DefaultModel => return,
+        ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => return,
     };
     let Some(p) = app.config_form.providers.get(pi) else {
         return;
@@ -398,42 +447,155 @@ fn render_edit(f: &mut Frame, app: &App) {
         )));
         lines.push(Line::raw(""));
     }
-    // 操作提示分层：主操作（保存/拉取）粗体强调，次操作弱化
-    let mut hint_spans: Vec<Span> = vec![Span::raw(" ")];
-    let mut push_hint = |key: &'static str, desc: &'static str, primary: bool| {
-        if !hint_spans.is_empty() && hint_spans.len() > 1 {
-            hint_spans.push(Span::raw("  "));
-        }
-        let style = if primary {
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::subtle())
-        };
-        hint_spans.push(Span::styled(key, style));
-        hint_spans.push(Span::styled(
-            format!(" {desc}"),
-            Style::default().fg(theme::subtle()),
-        ));
-    };
-    // 键位条目与提示表同源（hints::CONFIG_EDIT）：编辑页的键带「已改动
-    // 需要保存」的高亮，所以这里仍自己排版
-    let dirty = app.config_form.dirty;
-    for (key, desc) in crate::ui::shell::hints::CONFIG_EDIT.iter() {
-        let emphasize = dirty && (*key == "s" || *key == "r");
-        push_hint(key, desc, emphasize);
-    }
-    lines.push(Line::from(hint_spans));
+    // 键位条目与提示表同源（hints::overlay）：编辑页的键要带「已改动需要保存」
+    // 的高亮，排版交给 hints::edit_line
+    lines.push(crate::ui::shell::hints::edit_line(
+        crate::ui::shell::hints::overlay(app),
+        app.config_form.dirty,
+    ));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-// ─── 选择层（拉取结果 / 默认模型）─────────────────────────────
+// ─── MCP server 编辑页 ────────────────────────────────────────
+
+fn render_mcp_edit(f: &mut Frame, app: &App) {
+    let mut area = f.area();
+    if area.width > 120 {
+        let excess = area.width - 120;
+        area.x += excess / 2;
+        area.width = 120;
+    }
+    f.render_widget(Clear, area);
+    let mi = match app.config_form.list_row {
+        ListRow::Mcp(i) => i,
+        ListRow::DefaultModel | ListRow::Provider(_) | ListRow::AddMcp => return,
+    };
+    let Some(server) = app.config_form.mcp_servers.get(mi) else {
+        return;
+    };
+    let title = if server.name.is_empty() {
+        "新 MCP server".to_string()
+    } else {
+        server.name.clone()
+    };
+    let dirty_mark = if app.config_form.dirty {
+        Span::styled(
+            "  ●未保存",
+            Style::default()
+                .fg(theme::warning())
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled("", Style::default())
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                format!("配置 MCP {title}"),
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  Esc 返回列表", Style::default().fg(theme::subtle())),
+            dirty_mark,
+            Span::raw(" "),
+        ]));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let subtle = Style::default().fg(theme::subtle());
+    let label_w = 10;
+    let value_w = (inner.width as usize).saturating_sub(label_w + 4);
+    let mut lines: Vec<Line> = Vec::new();
+
+    // 字段顺序与按键导航同源（mcp_fields）：同一个列表在两处各排一遍必漂移
+    for field in mcp_fields(server) {
+        let selected = app.config_form.mcp_field == field;
+        let editing = selected && app.config_form.editing.is_some();
+        let (label, note) = match field {
+            // 「＋ 添加」行不是文本位：一个 ＋ 加「添加什么」就够
+            McpField::Add(which) => {
+                lines.push(row_line(
+                    vec![
+                        Span::raw("  "),
+                        Span::styled(format!("＋ 添加{}", mcp_list_label(which)), subtle),
+                    ],
+                    selected,
+                    false,
+                    inner.width as usize,
+                ));
+                continue;
+            }
+            McpField::Name => ("名字", Some("必填")),
+            McpField::Shape => ("形态", Some("←→ 切换")),
+            McpField::Command => ("命令", Some("必填")),
+            McpField::Url => ("地址", Some("必填，http:// 或 https://")),
+            // 一行一条：参数原样一行一个，环境变量与请求头写 KEY=VALUE
+            McpField::Row(which, i) => (
+                if i == 0 { mcp_list_label(which) } else { "" },
+                match (i, which) {
+                    (0, McpList::Args) => Some("一行一个"),
+                    (0, McpList::Env | McpList::Headers) => Some("KEY=VALUE"),
+                    _ => None,
+                },
+            ),
+        };
+        let mut display = app.config_form.mcp_value();
+        if editing {
+            display.push('▏');
+        }
+        let mut parts = vec![
+            Span::raw(" "),
+            Span::styled(
+                pad_to_width(label, label_w),
+                Style::default().fg(theme::subtle()),
+            ),
+            Span::styled(
+                truncate_width(&display, value_w),
+                Style::default().fg(theme::text()),
+            ),
+        ];
+        if let Some(note) = note {
+            parts.push(Span::styled(format!("  {note}"), subtle));
+        }
+        lines.push(row_line(parts, selected, editing, inner.width as usize));
+    }
+
+    lines.push(separator(inner.width));
+    lines.push(Line::raw(""));
+    if let Some(msg) = &app.config_form.message {
+        let color = if msg.starts_with('✓') {
+            theme::success()
+        } else if msg.starts_with('✗') {
+            theme::error()
+        } else {
+            theme::text()
+        };
+        lines.push(Line::from(Span::styled(
+            format!(" {msg}"),
+            Style::default().fg(color),
+        )));
+        lines.push(Line::raw(""));
+    }
+    lines.push(crate::ui::shell::hints::edit_line(
+        crate::ui::shell::hints::overlay(app),
+        app.config_form.dirty,
+    ));
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+// ─── 选择层（拉取结果 / 形态 / 默认模型）──────────────────────
 
 fn render_pick(f: &mut Frame, app: &App, title: &str) {
     let area = crate::ui::base::layout::centered_rect(58, 58, f.area());
     f.render_widget(Clear, area);
     let is_pick_model = app.config_form.stage == ConfigStage::PickModel;
+    // 只有默认模型层有「当前值」的概念；其余选择层（拉取结果 / 形态）没有
+    let marks_default = app.config_form.stage == ConfigStage::PickDefault;
     // 拉取结果层带上 provider 名（知道往哪个 provider 里加）
     let subtitle = if is_pick_model {
         match app.config_form.list_row {
@@ -521,7 +683,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
         let mut parts = vec![
             Span::raw(" "),
             // 默认模型层：当前默认项加 ● 标记
-            if !is_pick_model && *id == app.config_form.default_model {
+            if marks_default && *id == app.config_form.default_model {
                 Span::styled("● ", Style::default().fg(theme::accent()))
             } else {
                 Span::raw("  ")
@@ -553,4 +715,107 @@ fn separator(width: u16) -> Line<'static> {
         "─".repeat(width.saturating_sub(2) as usize),
         Style::default().fg(theme::inactive()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::OverlayKind;
+    use crate::app::overlay::config_form::{ListRow, McpServerForm, McpShape, from_json};
+    use crate::test_support::test_app;
+
+    /// 画一帧整屏，把内容按行拼起来（与其它浮层的渲染断言同一套办法）
+    fn draw(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::render(frame, app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// 断行与空格无关：中文宽度、行首缩进、右对齐都可能在中间插空格
+    fn flat(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// MCP 一节要能读出「名字 + 形态 + 连什么」，连不上的那句原因画在下一行；
+    /// 连上的不占位
+    #[tokio::test]
+    async fn mcp_section_shows_name_shape_and_failure_reason() {
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({
+            "providers": [],
+            "mcp_servers": [
+                { "name": "github", "command": "npx", "args": ["-y", "mcp-github"] },
+                { "name": "hosted", "url": "https://mcp.example.com/mcp" }
+            ]
+        }));
+        app.config_form
+            .mcp_failures
+            .insert("hosted".into(), "连接超时".into());
+
+        let text = flat(&draw(&mut app, 100, 30));
+        assert!(text.contains("github"), "stdio server 要列出来: {text}");
+        assert!(text.contains("stdio"), "形态要画出来: {text}");
+        assert!(
+            text.contains("npx-ymcp-github"),
+            "stdio 显示命令与参数: {text}"
+        );
+        assert!(text.contains("hosted"), "HTTP server 要列出来: {text}");
+        assert!(text.contains("http"), "形态要画出来: {text}");
+        assert!(
+            text.contains("https://mcp.example.com/mcp"),
+            "HTTP 显示地址: {text}"
+        );
+        assert!(
+            text.contains("未连上：连接超时"),
+            "失败原因要点名画出来: {text}"
+        );
+        assert_eq!(
+            text.matches("未连上").count(),
+            1,
+            "连上的 server 不占失败原因的位置: {text}"
+        );
+        assert!(text.contains("＋新增MCPserver"), "新增入口要画出来: {text}");
+    }
+
+    /// 编辑页的标签跟着形态走：stdio 有命令 / 参数 / 环境变量，HTTP 有地址 /
+    /// 请求头
+    #[tokio::test]
+    async fn mcp_edit_page_labels_follow_shape() {
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&serde_json::json!({ "providers": [] }));
+        app.config_form.mcp_servers = vec![McpServerForm {
+            name: "github".into(),
+            command: "npx".into(),
+            env: vec!["TOKEN=${T}".into()],
+            ..McpServerForm::new(McpShape::Stdio)
+        }];
+        app.config_form.list_row = ListRow::Mcp(0);
+        app.config_form.stage = ConfigStage::McpEdit;
+
+        let stdio = flat(&draw(&mut app, 100, 30));
+        for label in ["配置MCPgithub", "名字", "形态", "命令", "参数", "环境变量"] {
+            assert!(stdio.contains(label), "stdio 编辑页缺「{label}」: {stdio}");
+        }
+        assert!(stdio.contains("KEY=VALUE"), "环境变量行怎么写: {stdio}");
+
+        app.config_form.mcp_servers[0].shape = McpShape::Http;
+        let http = flat(&draw(&mut app, 100, 30));
+        for label in ["地址", "请求头"] {
+            assert!(http.contains(label), "HTTP 编辑页缺「{label}」: {http}");
+        }
+        assert!(!http.contains("环境变量"), "HTTP 形态没有环境变量: {http}");
+    }
 }

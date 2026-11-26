@@ -43,16 +43,25 @@ const CONFIG_LIST: &[Hint] = &[
     ("Enter", "进入"),
     ("a", "新增"),
     ("d", "删除"),
+    ("r", "刷 MCP"),
     ("s", "保存"),
     ("Esc", "退出"),
 ];
-pub(crate) const CONFIG_EDIT: &[Hint] = &[
+const CONFIG_EDIT: &[Hint] = &[
     ("↑↓", "字段"),
     ("Enter", "编辑"),
     ("←→", "协议"),
     ("r", "拉取"),
     ("s", "保存"),
     ("d", "删模型"),
+    ("Esc", "返回"),
+];
+const CONFIG_MCP_EDIT: &[Hint] = &[
+    ("↑↓", "字段"),
+    ("Enter", "编辑"),
+    ("←→", "形态"),
+    ("s", "保存"),
+    ("d", "删行"),
     ("Esc", "返回"),
 ];
 const CONFIG_PICK: &[Hint] = &[
@@ -96,7 +105,10 @@ pub(crate) fn overlay(app: &App) -> &'static [Hint] {
         OverlayKind::Config => match app.config_form.stage {
             ConfigStage::List => CONFIG_LIST,
             ConfigStage::Edit => CONFIG_EDIT,
-            ConfigStage::PickModel | ConfigStage::PickDefault => CONFIG_PICK,
+            ConfigStage::McpEdit => CONFIG_MCP_EDIT,
+            ConfigStage::PickModel | ConfigStage::PickMcpShape | ConfigStage::PickDefault => {
+                CONFIG_PICK
+            }
         },
     }
 }
@@ -126,6 +138,30 @@ pub(crate) fn line(hints: &[Hint]) -> Line<'static> {
     Line::from(spans)
 }
 
+/// 编辑页的键位行：有未保存改动时把「保存 / 拉取」这类主操作加粗强调——
+/// 表单里改过东西却没保存，是最容易白干的一类操作。条目仍取自同一张表
+pub(crate) fn edit_line(hints: &[Hint], dirty: bool) -> Line<'static> {
+    let mut spans: Vec<Span> = vec![Span::raw(" ")];
+    for (i, (key, desc)) in hints.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        let style = if dirty && matches!(*key, "s" | "r") {
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::subtle())
+        };
+        spans.push(Span::styled(*key, style));
+        spans.push(Span::styled(
+            format!(" {desc}"),
+            Style::default().fg(theme::subtle()),
+        ));
+    }
+    Line::from(spans)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +177,7 @@ mod tests {
             ("context", CONTEXT),
             ("config-list", CONFIG_LIST),
             ("config-edit", CONFIG_EDIT),
+            ("config-mcp-edit", CONFIG_MCP_EDIT),
             ("config-pick", CONFIG_PICK),
         ] {
             assert!(

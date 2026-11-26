@@ -42,6 +42,7 @@ pub(crate) enum RequestKey {
     Compact(String),
     Diff,
     ReadAgentConfig,
+    ReadMcpFailures,
     ProviderModels,
     WriteAgentConfig,
     AgentArchive(String, String),
@@ -136,6 +137,7 @@ pub(crate) enum BackendCommand {
         working_dir: PathBuf,
     },
     ReadAgentConfig,
+    ReadMcpFailures,
     WriteAgentConfig {
         session_id: String,
         agent: serde_json::Value,
@@ -204,6 +206,7 @@ impl BackendCommand {
             | Self::Permissions { .. }
             | Self::Diff { .. }
             | Self::ReadAgentConfig
+            | Self::ReadMcpFailures
             | Self::AgentArchive { .. }
             | Self::OlderHistory { .. }
             | Self::ContextSnapshot { .. }
@@ -238,6 +241,7 @@ impl BackendCommand {
             Self::Compact { session_id } => Some(RequestKey::Compact(session_id.clone())),
             Self::Diff { .. } => Some(RequestKey::Diff),
             Self::ReadAgentConfig => Some(RequestKey::ReadAgentConfig),
+            Self::ReadMcpFailures => Some(RequestKey::ReadMcpFailures),
             Self::WriteAgentConfig { .. } => Some(RequestKey::WriteAgentConfig),
             Self::ProviderModels { .. } => Some(RequestKey::ProviderModels),
             Self::AgentArchive {
@@ -302,6 +306,7 @@ impl BackendCommand {
                 | Self::Diff { .. }
                 | Self::SetDefaultModel { .. }
                 | Self::ReadAgentConfig
+                | Self::ReadMcpFailures
                 | Self::ProviderModels { .. }
         )
     }
@@ -330,6 +335,7 @@ impl BackendCommand {
             | Self::Compact { .. }
             | Self::Diff { .. }
             | Self::ReadAgentConfig
+            | Self::ReadMcpFailures
             | Self::ProviderModels { .. }
             | Self::AgentArchive { .. }
             | Self::OlderHistory { .. }
@@ -414,6 +420,8 @@ pub(crate) enum CommandOutcome {
     CompactionFinished(Result<(), String>),
     DiffFinished(Option<String>),
     AgentConfigLoaded(Result<serde_json::Value, String>),
+    /// agent.mcp.status：没连上的 MCP server → 原因
+    McpFailuresLoaded(Result<std::collections::HashMap<String, String>, String>),
     ConfigSaved {
         write: Result<(), String>,
         refreshed: Option<serde_json::Value>,

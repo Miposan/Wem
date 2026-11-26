@@ -213,6 +213,9 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
         BackendCommand::ReadAgentConfig => {
             CommandOutcome::AgentConfigLoaded(client.read_agent_settings().await)
         }
+        BackendCommand::ReadMcpFailures => {
+            CommandOutcome::McpFailuresLoaded(client.mcp_failures().await)
+        }
         BackendCommand::WriteAgentConfig {
             session_id,
             agent,

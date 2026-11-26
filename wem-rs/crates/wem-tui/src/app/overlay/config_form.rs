@@ -1,17 +1,27 @@
-//! ConfigForm — /config 模型配置表单状态（四层：列表 → 编辑 / 模型选择）
+//! ConfigForm — /config 配置表单状态（列表 → provider / MCP server 编辑 → 选择）
 //!
 //! 对齐 Cherry Studio 的配置流：先配 provider（连接），再从服务商拉取模型
 //! 列表（拉取成功 = 地址和 key 都对，兼作连接测试），最后选定默认模型。
+//! provider 之后是 MCP server 一节：增删改与「这个 server 为什么连不上」都在
+//! 同一张表单里，保存即热重载。
 //!
 //! 交互模型（对标 Claude Code 的终端表单习惯）：
-//! - 列表页：默认模型行 + provider 列表一路 ↑↓ 导航；Enter 按行类型分发
-//!   （默认模型行 → 选模型层，provider 行 → 编辑页）；a 新增、d 删除、s 保存
+//! - 列表页：默认模型行 + provider 列表 + MCP server 列表 + 「＋ 新增 MCP
+//!   server」一路 ↑↓ 导航；Enter 按行类型分发（默认模型行 → 选模型层，
+//!   provider 行 / MCP 行 → 各自的编辑页，新增行 → 选形态层）；a 新增（按
+//!   光标所在节）、d 删除、s 保存
 //! - 编辑页：↑↓ 选字段；文本字段 Enter 进编辑态（字符输入 / Backspace /
 //!   Enter 确认 / Esc 取消）；协议用 ←→ 切换；模型行 Enter 改名、空格切
 //!   视觉开关、d 删除；r 从服务商拉取模型（进拉取结果层）；Esc 回列表
+//! - MCP 编辑页（McpEdit）：字段顺序由 mcp_fields 按形态展开，文本字段同
+//!   编辑页；形态用 ←→ 切换、d 删当前列表行、s 保存
 //! - 拉取结果层（PickModel）：远端模型列表，Enter 添加进表单（可连续加），
 //!   Esc 回编辑页
+//! - 形态层（PickMcpShape）：新增 MCP server 先选 stdio / HTTP，Enter 定下
+//!   形态并直接进编辑页
 //! - 默认模型层（PickDefault）：全部已配模型中选一个，Enter 选定回列表
+
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
@@ -133,24 +143,299 @@ impl FieldRow {
 pub enum ListRow {
     DefaultModel,
     Provider(usize),
+    Mcp(usize),
+    /// MCP 节的「＋ 新增 MCP server」行。还没有 server 时它是这一节唯一的
+    /// 落点——没有行可站，新增动作就无从作用（a 按所在节分发）
+    AddMcp,
 }
 
 impl ListRow {
-    fn next(self, provider_count: usize) -> Self {
+    fn next(self, provider_count: usize, mcp_count: usize) -> Self {
         match self {
             Self::DefaultModel if provider_count > 0 => Self::Provider(0),
+            Self::DefaultModel if mcp_count > 0 => Self::Mcp(0),
+            Self::DefaultModel => Self::AddMcp,
             Self::Provider(i) if i + 1 < provider_count => Self::Provider(i + 1),
-            row => row,
+            Self::Provider(_) if mcp_count > 0 => Self::Mcp(0),
+            Self::Provider(_) => Self::AddMcp,
+            Self::Mcp(i) if i + 1 < mcp_count => Self::Mcp(i + 1),
+            Self::Mcp(_) | Self::AddMcp => Self::AddMcp,
         }
     }
 
-    fn prev(self) -> Self {
+    fn prev(self, provider_count: usize, mcp_count: usize) -> Self {
         match self {
             Self::DefaultModel => Self::DefaultModel,
             Self::Provider(0) => Self::DefaultModel,
             Self::Provider(i) => Self::Provider(i - 1),
+            Self::Mcp(0) if provider_count > 0 => Self::Provider(provider_count - 1),
+            Self::Mcp(0) => Self::DefaultModel,
+            Self::Mcp(i) => Self::Mcp(i - 1),
+            Self::AddMcp if mcp_count > 0 => Self::Mcp(mcp_count - 1),
+            Self::AddMcp if provider_count > 0 => Self::Provider(provider_count - 1),
+            Self::AddMcp => Self::DefaultModel,
         }
     }
+}
+
+// ─── MCP server ───────────────────────────────────────────────
+
+/// MCP server 的形态，与 McpServerConfig 的判定同一口径：url 有值就是 HTTP，
+/// 否则是 stdio 的子进程（command / args / env）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpShape {
+    Stdio,
+    Http,
+}
+
+impl McpShape {
+    /// 全部形态（新增时的选择层照这个顺序列）
+    pub const ALL: [Self; 2] = [Self::Stdio, Self::Http];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stdio => "stdio",
+            Self::Http => "http",
+        }
+    }
+
+    /// 选择层回填：候选是 label 字符串，认不出来的当作没选（不猜）
+    fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|shape| shape.label() == label)
+    }
+
+    /// ←→ 切换。只有两个形态，两个方向都是「切到另一个」
+    fn toggled(self) -> Self {
+        match self {
+            Self::Stdio => Self::Http,
+            Self::Http => Self::Stdio,
+        }
+    }
+}
+
+/// MCP 编辑页里的列表节。三节的行都是一个文本位，区别只在落盘时写进哪个
+/// 字段：参数原样一条一行，环境变量与请求头按 KEY=VALUE 拆成 map
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpList {
+    Args,
+    Env,
+    Headers,
+}
+
+/// 列表节的显示名（编辑页标签、添加行、错误信息共用一份）
+pub fn mcp_list_label(which: McpList) -> &'static str {
+    match which {
+        McpList::Args => "参数",
+        McpList::Env => "环境变量",
+        McpList::Headers => "请求头",
+    }
+}
+
+/// MCP 编辑页的字段行。列表节按形态出现（stdio：命令 + 参数 + 环境变量；
+/// HTTP：地址 + 请求头），顺序由 mcp_fields 展开——导航与渲染都读它，不各
+/// 写一张映射表
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpField {
+    Name,
+    Shape,
+    Command,
+    Url,
+    /// 某一节的第几行
+    Row(McpList, usize),
+    /// 某一节末尾的「＋ 添加」行
+    Add(McpList),
+}
+
+/// 编辑页的字段顺序：名字、形态、命令或地址，再逐节列出行与「＋ 添加」。
+/// 空列表也有一个添加行——它是这一节唯一的落点
+pub fn mcp_fields(form: &McpServerForm) -> Vec<McpField> {
+    let mut out = vec![McpField::Name, McpField::Shape];
+    let push_list = |out: &mut Vec<McpField>, which: McpList, len: usize| {
+        out.extend((0..len).map(|i| McpField::Row(which, i)));
+        out.push(McpField::Add(which));
+    };
+    match form.shape {
+        McpShape::Stdio => {
+            out.push(McpField::Command);
+            push_list(&mut out, McpList::Args, form.args.len());
+            push_list(&mut out, McpList::Env, form.env.len());
+        }
+        McpShape::Http => {
+            out.push(McpField::Url);
+            push_list(&mut out, McpList::Headers, form.headers.len());
+        }
+    }
+    out
+}
+
+/// 单个 MCP server 的表单视图。三个列表都是「一行一个文本」：参数原样一行
+/// 一条，环境变量与请求头一行一条 KEY=VALUE（配置里是 map，落盘时才拆）
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpServerForm {
+    pub name: String,
+    pub shape: McpShape,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<String>,
+    pub url: String,
+    pub headers: Vec<String>,
+}
+
+impl McpServerForm {
+    /// 空白 server：形态定下，字段留给编辑页填
+    pub fn new(shape: McpShape) -> Self {
+        Self {
+            name: String::new(),
+            shape,
+            command: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            url: String::new(),
+            headers: Vec::new(),
+        }
+    }
+
+    /// 列表页的「连什么」：stdio 是命令带参数，HTTP 是地址
+    pub fn endpoint(&self) -> String {
+        match self.shape {
+            McpShape::Stdio => {
+                let mut parts = vec![self.command.clone()];
+                parts.extend(self.args.iter().cloned());
+                parts.join(" ")
+            }
+            McpShape::Http => self.url.clone(),
+        }
+    }
+
+    fn list(&self, which: McpList) -> &[String] {
+        match which {
+            McpList::Args => &self.args,
+            McpList::Env => &self.env,
+            McpList::Headers => &self.headers,
+        }
+    }
+
+    fn list_mut(&mut self, which: McpList) -> &mut Vec<String> {
+        match which {
+            McpList::Args => &mut self.args,
+            McpList::Env => &mut self.env,
+            McpList::Headers => &mut self.headers,
+        }
+    }
+
+    /// agent.config.read 里的一项 → 表单
+    fn from_json(value: &Value) -> Self {
+        let lines = |key: &str| -> Vec<String> {
+            value
+                .get(key)
+                .and_then(|v| v.as_object())
+                .map(|map| {
+                    map.iter()
+                        .map(|(name, value)| {
+                            format!("{name}={}", value.as_str().unwrap_or_default())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let url = value
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        Self {
+            name: value
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            shape: if url.is_some() {
+                McpShape::Http
+            } else {
+                McpShape::Stdio
+            },
+            command: value
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            args: value
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|args| {
+                    args.iter()
+                        .map(|arg| arg.as_str().unwrap_or_default().to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            env: lines("env"),
+            url: url.unwrap_or_default(),
+            headers: lines("headers"),
+        }
+    }
+
+    /// 表单 → 配置里的一项。只写这个形态用得上的字段（stdio 不落 url，HTTP
+    /// 不落 command / args / env），wem.json 里不留无意义的空节
+    fn to_json(&self) -> Result<Value, String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("name".into(), json!(self.name));
+        match self.shape {
+            McpShape::Stdio => {
+                obj.insert("command".into(), json!(self.command));
+                if !self.args.is_empty() {
+                    obj.insert("args".into(), json!(self.args));
+                }
+                let env = self.pairs(&self.env, McpList::Env)?;
+                if !env.is_empty() {
+                    obj.insert("env".into(), json!(env));
+                }
+            }
+            McpShape::Http => {
+                obj.insert("url".into(), json!(self.url));
+                let headers = self.pairs(&self.headers, McpList::Headers)?;
+                if !headers.is_empty() {
+                    obj.insert("headers".into(), json!(headers));
+                }
+            }
+        }
+        Ok(Value::Object(obj))
+    }
+
+    /// KEY=VALUE 行 → map。表达不出来的行在这里退回（缺 = / 键名为空 / 键重复），
+    /// 一条都不静默丢掉：用户改完那一行再存
+    fn pairs(&self, lines: &[String], which: McpList) -> Result<HashMap<String, String>, String> {
+        let field = mcp_list_label(which);
+        let mut map = HashMap::new();
+        for line in lines {
+            let Some((key, value)) = line.split_once('=') else {
+                return Err(format!(
+                    "MCP server '{}' 的{field}行要写成 KEY=VALUE：{line}",
+                    self.name
+                ));
+            };
+            let key = key.trim();
+            if key.is_empty() {
+                return Err(format!(
+                    "MCP server '{}' 的{field}行缺少键名：{line}",
+                    self.name
+                ));
+            }
+            if map.insert(key.to_string(), value.to_string()).is_some() {
+                return Err(format!(
+                    "MCP server '{}' 的{field}重复了键 {key}",
+                    self.name
+                ));
+            }
+        }
+        Ok(map)
+    }
+}
+
+/// 一行 KEY=VALUE 的键名——只在这行的值被打码时返回（*** 开头 = daemon 没给
+/// 原文）。这类行进编辑态只带键名：值那格原样回传会被 daemon 当成「没改动」
+/// 整个还原回去，用户接着敲在打码值后面的新密钥就白敲了
+fn masked_row_key(line: &str) -> Option<String> {
+    let (key, value) = line.split_once('=')?;
+    wem_protocol::config::is_masked_key(value).then(|| key.to_string())
 }
 
 // ─── 状态 ─────────────────────────────────────────────────────
@@ -162,8 +447,12 @@ pub enum ConfigStage {
     List,
     /// 单个 provider 的字段编辑
     Edit,
+    /// 单个 MCP server 的字段编辑
+    McpEdit,
     /// 远端模型列表（编辑页 r 拉取的结果；Enter 添加进表单）
     PickModel,
+    /// 新增 MCP server 前的形态选择（Enter 定下形态并进编辑页）
+    PickMcpShape,
     /// 默认模型选择（全部已配模型中选一个）
     PickDefault,
 }
@@ -171,11 +460,17 @@ pub enum ConfigStage {
 pub struct ConfigFormState {
     pub stage: ConfigStage,
     pub providers: Vec<ProviderForm>,
+    pub mcp_servers: Vec<McpServerForm>,
+    /// MCP 失败原因（server 名 → daemon 给的原因）。agent.mcp.status 只列没
+    /// 连上的 server——「没有」不等于「原因为空」
+    pub mcp_failures: HashMap<String, String>,
     pub default_model: String,
     /// 列表页选中行
     pub list_row: ListRow,
     /// 编辑页当前字段
     pub field: FieldRow,
+    /// MCP 编辑页当前字段（与 field 按 stage 二者其一有效）
+    pub mcp_field: McpField,
     /// 行内编辑缓冲（Some = 编辑态；None = 字段导航态）
     pub editing: Option<String>,
     /// 选择层（PickModel/PickDefault）的候选与选中索引
@@ -196,9 +491,12 @@ impl ConfigFormState {
         Self {
             stage: ConfigStage::List,
             providers: Vec::new(),
+            mcp_servers: Vec::new(),
+            mcp_failures: HashMap::new(),
             default_model: String::new(),
             list_row: ListRow::DefaultModel,
             field: FieldRow::Id,
+            mcp_field: McpField::Name,
             editing: None,
             pick_items: Vec::new(),
             pick_selected: 0,
@@ -250,7 +548,7 @@ impl ConfigFormState {
     fn current(&self) -> Option<&ProviderForm> {
         match self.list_row {
             ListRow::Provider(i) => self.providers.get(i),
-            ListRow::DefaultModel => None,
+            ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => None,
         }
     }
 
@@ -278,21 +576,59 @@ impl ConfigFormState {
         }
     }
 
+    /// MCP 编辑页当前字段的显示值（编辑态显示缓冲；导航态显示存储值）。
+    /// 形态与「＋ 添加」不是文本位，显示空
+    pub fn mcp_value(&self) -> String {
+        if let Some(buf) = &self.editing {
+            return buf.clone();
+        }
+        let Some(server) = self.mcp_form() else {
+            return String::new();
+        };
+        match self.mcp_field {
+            McpField::Name => server.name.clone(),
+            McpField::Command => server.command.clone(),
+            McpField::Url => server.url.clone(),
+            McpField::Row(which, i) => server.list(which).get(i).cloned().unwrap_or_default(),
+            McpField::Shape | McpField::Add(_) => String::new(),
+        }
+    }
+
+    /// 进编辑态的初始缓冲。密钥行（值被打码）只带「键名=」，值那格留给用户重打
+    fn mcp_edit_seed(&self) -> String {
+        let value = self.mcp_value();
+        if !matches!(self.mcp_field, McpField::Row(..)) {
+            return value;
+        }
+        match masked_row_key(&value) {
+            Some(key) => format!("{key}="),
+            None => value,
+        }
+    }
+
     /// 确认编辑（Enter）。api_key 例外：空缓冲 = 取消——没输入就是没改动，
     /// 不让「看一眼」变成「清掉 key」（真要清除用编辑态 Ctrl+K）
     fn commit_or_cancel_edit(&mut self) {
-        if self.field == FieldRow::ApiKey && self.editing.as_deref().is_some_and(str::is_empty) {
+        if self.stage == ConfigStage::Edit
+            && self.field == FieldRow::ApiKey
+            && self.editing.as_deref().is_some_and(str::is_empty)
+        {
             self.editing = None;
             return;
         }
         self.commit_edit();
     }
 
-    /// 确认编辑：把缓冲写回字段（写入即视为有未保存改动）
+    /// 确认编辑：把缓冲写回字段（写入即视为有未保存改动）。两级表单各有一套
+    /// 字段，按所在层分发
     fn commit_edit(&mut self) {
         let Some(buf) = self.editing.take() else {
             return;
         };
+        if self.stage == ConfigStage::McpEdit {
+            self.commit_mcp_edit(buf);
+            return;
+        }
         let field = self.field;
         let Some(p) = self.current_mut() else { return };
         match field {
@@ -321,10 +657,81 @@ impl ConfigFormState {
         self.dirty = true;
     }
 
+    /// 确认 MCP 编辑页的编辑缓冲
+    fn commit_mcp_edit(&mut self, buf: String) {
+        let field = self.mcp_field;
+        let Some(server) = self.mcp_form_mut() else {
+            return;
+        };
+        match field {
+            McpField::Name => server.name = buf,
+            McpField::Command => server.command = buf,
+            McpField::Url => server.url = buf,
+            McpField::Row(which, i) => {
+                let Some(slot) = server.list_mut(which).get_mut(i) else {
+                    return;
+                };
+                // 打码的密钥行只带「键名=」进来（见 masked_row_key）：值没填就是
+                // 没改动，旧密钥原样保住；真要清掉整行按 d
+                if masked_row_key(slot).is_some_and(|key| buf == format!("{key}=")) {
+                    return;
+                }
+                *slot = buf;
+            }
+            McpField::Shape | McpField::Add(_) => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Tab：确认后跳下一字段。provider 编辑页与 MCP 编辑页各有一套字段顺序
+    fn advance_field(&mut self) {
+        if self.stage == ConfigStage::McpEdit {
+            self.step_mcp_field(true);
+            return;
+        }
+        let n = self.current().map(|p| p.models.len()).unwrap_or(0);
+        self.field = self.field.next(n);
+    }
+
+    /// MCP 编辑页的字段步进（↑↓ 与 Tab 共用）。顺序读 mcp_fields，到头不环绕
+    fn step_mcp_field(&mut self, forward: bool) {
+        let Some(server) = self.mcp_form() else {
+            return;
+        };
+        let fields = mcp_fields(server);
+        // 切过形态的老字段可能已不在列表里（如 stdio 的 Row(Env, i)）：落到
+        // 第一个字段，用户再往下走
+        let pos = fields
+            .iter()
+            .position(|f| *f == self.mcp_field)
+            .unwrap_or(0);
+        let next = if forward {
+            (pos + 1).min(fields.len() - 1)
+        } else {
+            pos.saturating_sub(1)
+        };
+        self.mcp_field = fields[next];
+    }
+
     fn current_mut(&mut self) -> Option<&mut ProviderForm> {
         match self.list_row {
             ListRow::Provider(i) => self.providers.get_mut(i),
-            ListRow::DefaultModel => None,
+            ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => None,
+        }
+    }
+
+    /// MCP 编辑页正在改的 server（编辑页必然停在某个 MCP 行上）
+    fn mcp_form(&self) -> Option<&McpServerForm> {
+        match self.list_row {
+            ListRow::Mcp(i) => self.mcp_servers.get(i),
+            ListRow::DefaultModel | ListRow::Provider(_) | ListRow::AddMcp => None,
+        }
+    }
+
+    fn mcp_form_mut(&mut self) -> Option<&mut McpServerForm> {
+        match self.list_row {
+            ListRow::Mcp(i) => self.mcp_servers.get_mut(i),
+            ListRow::DefaultModel | ListRow::Provider(_) | ListRow::AddMcp => None,
         }
     }
 }
@@ -411,12 +818,18 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
             });
         }
     }
+    if let Some(arr) = agent.get("mcp_servers").and_then(|v| v.as_array()) {
+        form.mcp_servers = arr.iter().map(McpServerForm::from_json).collect();
+    }
     form
 }
 
-/// 表单 → agent.config.write 的 JSON（只带表单管的三个字段；key 的
-/// ***打码值原样传回，daemon 端还原成旧值）
-pub fn to_json(form: &ConfigFormState) -> Value {
+/// 表单 → agent.config.write 的 JSON（只带表单管的这几节；key 的 ***打码值
+/// 原样传回，daemon 端还原成旧值）。
+///
+/// 会退回的只有表达不出来的输入（MCP 的 KEY=VALUE 行）：静默丢内容比报错更
+/// 难查，也丢不起
+pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
     let providers: Vec<Value> = form
         .providers
         .iter()
@@ -459,10 +872,16 @@ pub fn to_json(form: &ConfigFormState) -> Value {
             Value::Object(obj)
         })
         .collect();
-    json!({
+    let mcp_servers = form
+        .mcp_servers
+        .iter()
+        .map(McpServerForm::to_json)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({
         "default_model": form.default_model,
         "providers": providers,
-    })
+        "mcp_servers": mcp_servers,
+    }))
 }
 
 // ─── 按键处理（impl App；纯状态操作，渲染与 IO 在别处）────────
@@ -481,17 +900,14 @@ impl App {
                 // Tab：确认并跳下一字段（表单流转惯例，整张表单一路 Tab 填完）
                 KeyCode::Tab => {
                     self.config_form.commit_or_cancel_edit();
-                    let n = self
-                        .config_form
-                        .current()
-                        .map(|p| p.models.len())
-                        .unwrap_or(0);
-                    self.config_form.field = self.config_form.field.next(n);
+                    self.config_form.advance_field();
                 }
                 // Ctrl+K：api_key 专用「清除」（置空确认）——空缓冲 Enter 是
                 // 取消，真想清掉 key 走这里
                 KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if self.config_form.field == FieldRow::ApiKey {
+                    if self.config_form.stage == ConfigStage::Edit
+                        && self.config_form.field == FieldRow::ApiKey
+                    {
                         self.config_form.editing = Some(String::new());
                         self.config_form.commit_edit();
                     }
@@ -518,24 +934,28 @@ impl App {
         match self.config_form.stage {
             ConfigStage::List => self.handle_config_list_key(key),
             ConfigStage::Edit => self.handle_config_edit_key(key),
-            ConfigStage::PickModel | ConfigStage::PickDefault => self.handle_config_pick_key(key),
+            ConfigStage::McpEdit => self.handle_config_mcp_key(key),
+            ConfigStage::PickModel | ConfigStage::PickMcpShape | ConfigStage::PickDefault => {
+                self.handle_config_pick_key(key)
+            }
         }
     }
 
-    /// 列表页：↑↓ 导航（默认模型行 + providers 一路走）、Enter 按行分发、
-    /// a 新增、d 删除、s 保存
+    /// 列表页：↑↓ 导航（默认模型行 → providers → MCP server 一路走）、Enter
+    /// 按行分发、a 新增（按所在节）、d 删除、s 保存
     fn handle_config_list_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
         // 除 Esc 外的任何操作都重置退出确认（解锁后又改了东西，重新确认）
         let armed = self.config_form.exit_armed;
         self.config_form.exit_armed = false;
         let n = self.config_form.providers.len();
+        let m = self.config_form.mcp_servers.len();
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.config_form.list_row = self.config_form.list_row.prev();
+                self.config_form.list_row = self.config_form.list_row.prev(n, m);
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.config_form.list_row = self.config_form.list_row.next(n);
+                self.config_form.list_row = self.config_form.list_row.next(n, m);
             }
             KeyCode::Enter => match self.config_form.list_row {
                 // 默认模型行 → 选模型层（选模型是一等动作，不藏在循环切换里）
@@ -561,30 +981,45 @@ impl App {
                         self.config_form.message = None;
                     }
                 }
+                // MCP server 行 → 它自己的字段编辑页
+                ListRow::Mcp(i) => {
+                    if self.config_form.mcp_servers.get(i).is_some() {
+                        self.config_form.stage = ConfigStage::McpEdit;
+                        self.config_form.mcp_field = McpField::Name;
+                        self.config_form.message = None;
+                    }
+                }
+                // 「＋ 新增 MCP server」行：先选形态，再填字段
+                ListRow::AddMcp => self.begin_new_mcp_server(),
             },
-            // a 新增 provider（id 待填，唯一可编辑 id 的时机）
-            KeyCode::Char('a') => {
-                self.config_form.providers.push(ProviderForm {
-                    id: String::new(),
-                    name: String::new(),
-                    wire: "chat".into(),
-                    base_url: String::new(),
-                    api_key: String::new(),
-                    env_key: String::new(),
-                    models: vec![],
-                    id_locked: false,
-                    // 新建的 provider 没有原始 JSON：从空对象起步
-                    raw: Value::Object(serde_json::Map::new()),
-                });
-                self.config_form.list_row = ListRow::Provider(self.config_form.providers.len() - 1);
-                self.config_form.stage = ConfigStage::Edit;
-                self.config_form.field = FieldRow::Id;
-                self.config_form.editing = Some(String::new());
-                self.config_form.dirty = true;
-            }
-            // d 删除选中 provider（至少留一个，保存校验也要求非空）
-            KeyCode::Char('d') => {
-                if let ListRow::Provider(i) = self.config_form.list_row {
+            // a 新增（按光标所在节）：provider 节加 provider（id 待填，唯一可
+            // 编辑 id 的时机），MCP 节加 server（先选形态）
+            KeyCode::Char('a') => match self.config_form.list_row {
+                ListRow::Mcp(_) | ListRow::AddMcp => self.begin_new_mcp_server(),
+                ListRow::DefaultModel | ListRow::Provider(_) => {
+                    self.config_form.providers.push(ProviderForm {
+                        id: String::new(),
+                        name: String::new(),
+                        wire: "chat".into(),
+                        base_url: String::new(),
+                        api_key: String::new(),
+                        env_key: String::new(),
+                        models: vec![],
+                        id_locked: false,
+                        // 新建的 provider 没有原始 JSON：从空对象起步
+                        raw: Value::Object(serde_json::Map::new()),
+                    });
+                    self.config_form.list_row =
+                        ListRow::Provider(self.config_form.providers.len() - 1);
+                    self.config_form.stage = ConfigStage::Edit;
+                    self.config_form.field = FieldRow::Id;
+                    self.config_form.editing = Some(String::new());
+                    self.config_form.dirty = true;
+                }
+            },
+            KeyCode::Char('d') => match self.config_form.list_row {
+                // provider 至少要留一个（保存校验也要求非空）
+                ListRow::Provider(i) => {
                     if self.config_form.providers.len() > 1 {
                         self.config_form.providers.remove(i);
                         let n = self.config_form.providers.len();
@@ -595,6 +1030,25 @@ impl App {
                         self.config_form.message = Some("至少保留一个 provider".into());
                     }
                 }
+                // MCP 节删空是合法的：没有 MCP server 就是没有这一能力
+                ListRow::Mcp(i) => {
+                    self.config_form.mcp_servers.remove(i);
+                    let m = self.config_form.mcp_servers.len();
+                    self.config_form.list_row = if m == 0 {
+                        ListRow::AddMcp
+                    } else {
+                        ListRow::Mcp(i.min(m - 1))
+                    };
+                    self.config_form.dirty = true;
+                    self.config_form.message = Some("已删除（s 保存生效，退出则放弃）".into());
+                }
+                ListRow::DefaultModel | ListRow::AddMcp => {}
+            },
+            // r 重新拉 MCP 失败原因：连上还是连不上是 daemon 那边的事，本地猜不
+            // 出来。编辑到一半也按得动——不必关掉表单（那会丢掉没保存的改动）
+            KeyCode::Char('r') => {
+                self.request_mcp_status();
+                self.config_form.message = Some("正在刷新 MCP 状态…".into());
             }
             KeyCode::Char('s') => {
                 self.request_config_save();
@@ -617,6 +1071,19 @@ impl App {
         }
     }
 
+    /// 新增 MCP server 的第一步：选形态。形态决定后面填哪些字段（stdio 是
+    /// 命令 / 参数 / 环境变量，HTTP 是地址 / 请求头），所以先问再建
+    fn begin_new_mcp_server(&mut self) {
+        self.config_form.pick_items = McpShape::ALL
+            .iter()
+            .map(|shape| shape.label().to_string())
+            .collect();
+        self.config_form.pick_selected = 0;
+        self.config_form.pick_filter.clear();
+        self.config_form.stage = ConfigStage::PickMcpShape;
+        self.config_form.message = None;
+    }
+
     /// 编辑页：↑↓ 字段导航、Enter 编辑/新增模型、←→ 切协议、空格切视觉、
     /// d 删模型、r 拉取模型列表、s 保存
     fn handle_config_edit_key(&mut self, key: crossterm::event::KeyEvent) {
@@ -624,7 +1091,7 @@ impl App {
         // 编辑页必然停在某个 provider 行上
         let pi = match self.config_form.list_row {
             ListRow::Provider(i) => i,
-            ListRow::DefaultModel => return,
+            ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => return,
         };
         let models_len = self
             .config_form
@@ -741,8 +1208,70 @@ impl App {
         }
     }
 
-    /// 选择层（PickModel / PickDefault）：↑↓ 导航、Enter 执行、Esc 返回。
-    /// 导航 / 过滤 / 退格走公共实现（overlay::list_nav_key）
+    /// MCP server 编辑页：↑↓ 字段导航、Enter 编辑 / 新增一行、←→ 切形态、
+    /// d 删当前行、s 保存。字段顺序读 mcp_fields（按形态展开）
+    fn handle_config_mcp_key(&mut self, key: crossterm::event::KeyEvent) {
+        use crossterm::event::KeyCode;
+        // 编辑页必然停在某个 server 行上；对不上就退回列表（不留死态）
+        let mi = match self.config_form.list_row {
+            ListRow::Mcp(i) if self.config_form.mcp_servers.get(i).is_some() => i,
+            _ => {
+                self.config_form.stage = ConfigStage::List;
+                return;
+            }
+        };
+        let shape = self.config_form.mcp_servers[mi].shape;
+        let field = self.config_form.mcp_field;
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => self.config_form.step_mcp_field(false),
+            KeyCode::Down | KeyCode::Char('j') => self.config_form.step_mcp_field(true),
+            // ←→：形态切换。切完光标停在形态行——它是两种形态都有的一行，
+            // 原来的列表行（如 env 第 0 行）可能已经不存在
+            KeyCode::Left | KeyCode::Right if field == McpField::Shape => {
+                self.config_form.mcp_servers[mi].shape = shape.toggled();
+                self.config_form.dirty = true;
+                self.config_form.message = Some(format!("形态 → {}", shape.toggled().label()));
+            }
+            KeyCode::Enter => match field {
+                McpField::Name | McpField::Command | McpField::Url | McpField::Row(..) => {
+                    self.config_form.editing = Some(self.config_form.mcp_edit_seed());
+                }
+                // ＋ 添加：新增一行并直接进编辑（参数 / 环境变量 / 请求头同一个动作）
+                McpField::Add(which) => {
+                    let server = &mut self.config_form.mcp_servers[mi];
+                    let list = server.list_mut(which);
+                    list.push(String::new());
+                    self.config_form.mcp_field = McpField::Row(which, list.len() - 1);
+                    self.config_form.editing = Some(String::new());
+                    self.config_form.dirty = true;
+                }
+                // 形态不用文本编辑（←→ 切）
+                McpField::Shape => {}
+            },
+            // d：删当前列表行（名字 / 形态 / 命令 / 地址不是列表行，不删）。
+            // 光标落在同节的「＋ 添加」行：删到空时它是这一节唯一的落点
+            KeyCode::Char('d') => {
+                if let McpField::Row(which, i) = field {
+                    let list = self.config_form.mcp_servers[mi].list_mut(which);
+                    if i < list.len() {
+                        list.remove(i);
+                    }
+                    self.config_form.mcp_field = McpField::Add(which);
+                    self.config_form.dirty = true;
+                }
+            }
+            KeyCode::Char('s') => {
+                self.request_config_save();
+            }
+            KeyCode::Esc => {
+                self.config_form.stage = ConfigStage::List;
+            }
+            _ => {}
+        }
+    }
+
+    /// 选择层（PickModel / PickMcpShape / PickDefault）：↑↓ 导航、Enter 执行、
+    /// Esc 返回。导航 / 过滤 / 退格走公共实现（overlay::list_nav_key）
     fn handle_config_pick_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
         let len = self.config_form.filtered_pick_items().len();
@@ -792,6 +1321,23 @@ impl App {
                         self.config_form.dirty = true;
                     }
                 }
+                // 选定形态：建一个空白 server 并直接进编辑页填名字
+                ConfigStage::PickMcpShape => {
+                    let picked = self
+                        .config_form
+                        .filtered_pick_items()
+                        .get(self.config_form.pick_selected)
+                        .and_then(|label| McpShape::from_label(label));
+                    if let Some(shape) = picked {
+                        self.config_form.mcp_servers.push(McpServerForm::new(shape));
+                        let i = self.config_form.mcp_servers.len() - 1;
+                        self.config_form.list_row = ListRow::Mcp(i);
+                        self.config_form.mcp_field = McpField::Name;
+                        self.config_form.stage = ConfigStage::McpEdit;
+                        self.config_form.editing = Some(String::new());
+                        self.config_form.dirty = true;
+                    }
+                }
                 _ => {}
             },
             KeyCode::Esc => {
@@ -808,8 +1354,16 @@ impl App {
 // ─── 异步请求（ui 线程只提交，结果由 async_ops 回填）──────────
 
 impl App {
+    /// 打开表单：先读配置，再读 MCP 失败原因——两件事互不依赖，各走各的命令
     pub(crate) fn request_open_config_form(&mut self) {
         let _ = self.request_backend(crate::app::async_ops::BackendCommand::ReadAgentConfig);
+        self.request_mcp_status();
+    }
+
+    /// 拉 MCP 失败原因（agent.mcp.status，只读）。打开表单时与保存成功后各拉
+    /// 一次：列表里显示的就是 daemon 眼里此刻的真实状态
+    pub(crate) fn request_mcp_status(&mut self) {
+        let _ = self.request_backend(crate::app::async_ops::BackendCommand::ReadMcpFailures);
     }
 
     pub(crate) fn request_config_save(&mut self) {
@@ -817,8 +1371,16 @@ impl App {
             self.config_form.message = Some(format!("✗ 保存失败：{e}"));
             return;
         }
+        // 表达不出来的输入（MCP 的 KEY=VALUE 行）在这里退回：一个字都不丢，
+        // 用户改完那一行再存
+        let payload = match to_json(&self.config_form) {
+            Ok(payload) => payload,
+            Err(e) => {
+                self.config_form.message = Some(format!("✗ 保存失败：{e}"));
+                return;
+            }
+        };
         let old_default = self.config_form.default_model.clone();
-        let payload = to_json(&self.config_form);
         let session_id = self.agent.session_id.clone();
         let _ = self.request_backend(crate::app::async_ops::BackendCommand::WriteAgentConfig {
             session_id,
@@ -834,7 +1396,7 @@ impl App {
     pub(crate) fn request_provider_models(&mut self) {
         let pi = match self.config_form.list_row {
             ListRow::Provider(i) => i,
-            ListRow::DefaultModel => return,
+            ListRow::DefaultModel | ListRow::Mcp(_) | ListRow::AddMcp => return,
         };
         let Some(p) = self.config_form.providers.get(pi) else {
             return;
@@ -859,12 +1421,29 @@ impl App {
     pub(crate) fn apply_agent_config(&mut self, result: Result<Value, String>) {
         match result {
             Ok(agent) => {
+                // MCP 失败原因是 daemon 的运行时状态，不随配置读回而清空
+                //（两个请求并行，谁先到都不该抹掉另一个）
+                let failures = std::mem::take(&mut self.config_form.mcp_failures);
                 self.config_form = from_json(&agent);
+                self.config_form.mcp_failures = failures;
                 self.picker.open(crate::app::OverlayKind::Config);
             }
             Err(e) => self.main.chat.push_entry(crate::app::ChatEntry::Error {
                 text: format!("读取模型配置失败: {e}"),
             }),
+        }
+    }
+
+    /// MCP 失败原因回填（agent.mcp.status 只列没连上的 server，连上的从表里消失）
+    pub(crate) fn apply_mcp_failures(&mut self, result: Result<HashMap<String, String>, String>) {
+        match result {
+            Ok(failures) => self.config_form.mcp_failures = failures,
+            // 读不到状态只是「不知道为什么不连」，不能当成「都没问题」：说清是
+            // 读失败，旧的失败原因也不再当成本次的事实
+            Err(e) => {
+                self.config_form.mcp_failures.clear();
+                self.config_form.message = Some(format!("✗ 读取 MCP 状态失败：{e}"));
+            }
         }
     }
 
@@ -880,11 +1459,14 @@ impl App {
             self.config_form.message = Some(format!("✗ 保存失败：{e}"));
             return;
         }
+        // 保存成功 = daemon 已热重载，但 MCP 对齐在后台跑（写路径不等它连上），
+        // 这里拉到的是上一轮对齐的结果；对齐跑完按 r 再拉一次
+        self.request_mcp_status();
         let edited_after_request = self.config_form.dirty;
         if !edited_after_request {
             self.config_form.dirty = false;
             self.config_form.exit_armed = false;
-            self.config_form.message = Some("✓ 已保存，下一轮对话生效".into());
+            self.config_form.message = Some("✓ 已保存，热重载会自己连上（模型下一轮生效）".into());
         }
         if let Some(agent) = refreshed
             && !edited_after_request
@@ -892,6 +1474,8 @@ impl App {
             let stage = self.config_form.stage;
             let list_row = self.config_form.list_row;
             let field = self.config_form.field;
+            let mcp_field = self.config_form.mcp_field;
+            let mcp_failures = std::mem::take(&mut self.config_form.mcp_failures);
             let message = self.config_form.message.clone();
             let dirty = self.config_form.dirty;
             let exit_armed = self.config_form.exit_armed;
@@ -899,14 +1483,22 @@ impl App {
             self.config_form.message = message;
             self.config_form.dirty = dirty;
             self.config_form.exit_armed = exit_armed;
+            self.config_form.mcp_failures = mcp_failures;
             self.config_form.stage = stage;
             self.config_form.list_row = match list_row {
                 row @ ListRow::DefaultModel => row,
                 ListRow::Provider(i) => {
                     ListRow::Provider(i.min(self.config_form.providers.len().saturating_sub(1)))
                 }
+                // MCP 节删空了就没有行可站：落到「＋ 新增 MCP server」
+                ListRow::Mcp(i) => match self.config_form.mcp_servers.len() {
+                    0 => ListRow::AddMcp,
+                    n => ListRow::Mcp(i.min(n - 1)),
+                },
+                ListRow::AddMcp => ListRow::AddMcp,
             };
             self.config_form.field = field;
+            self.config_form.mcp_field = mcp_field;
         }
         if let Some(models) = models
             && !models.is_empty()
@@ -954,7 +1546,11 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::KeyCode;
+
     use super::*;
+    use crate::app::OverlayKind;
+    use crate::test_support::{key, test_app};
 
     /// 保存不能抹掉表单没展示的字段：打开一次 /config 按 s，wem.json 里手配的
     /// reasoning_effort / thinking_* / max_tokens / temperature / http_headers
@@ -975,7 +1571,7 @@ mod tests {
                 "env_http_headers": {"X-B": "ENV"}
             }]
         });
-        let out = to_json(&from_json(&agent));
+        let out = to_json(&from_json(&agent)).expect("表单里的输入都能表达");
         let p = &out["providers"][0];
         for key in [
             "reasoning_effort",
@@ -1026,7 +1622,7 @@ mod tests {
         assert_eq!(p.models[0].ctx, None);
 
         // 回转：纯字符串无能力声明；有 vision/ctx 用对象形态；打码 key 原样传回
-        let out = to_json(&form);
+        let out = to_json(&form).expect("表单里的输入都能表达");
         let ps = out["providers"].as_array().unwrap();
         assert_eq!(ps[0]["api_key"], json!("***3456"));
         let models = ps[0]["models"].as_array().unwrap();
@@ -1056,16 +1652,26 @@ mod tests {
     }
 
     #[test]
-    fn list_row_navigation_covers_default_model_and_providers() {
-        // 默认模型行是列表第一项：↓ 进 providers，Provider(0) ↑ 回默认模型行
-        assert_eq!(ListRow::DefaultModel.next(2), ListRow::Provider(0));
-        assert_eq!(ListRow::Provider(0).next(2), ListRow::Provider(1));
-        assert_eq!(ListRow::Provider(1).next(2), ListRow::Provider(1));
-        assert_eq!(ListRow::Provider(0).prev(), ListRow::DefaultModel);
-        assert_eq!(ListRow::Provider(1).prev(), ListRow::Provider(0));
-        assert_eq!(ListRow::DefaultModel.prev(), ListRow::DefaultModel);
-        // 没有 provider 时默认模型行不动
-        assert_eq!(ListRow::DefaultModel.next(0), ListRow::DefaultModel);
+    fn list_row_navigation_covers_all_sections() {
+        // 一路 ↓：默认模型 → providers → MCP server → 「＋ 新增 MCP server」
+        assert_eq!(ListRow::DefaultModel.next(2, 2), ListRow::Provider(0));
+        assert_eq!(ListRow::Provider(0).next(2, 2), ListRow::Provider(1));
+        assert_eq!(ListRow::Provider(1).next(2, 2), ListRow::Mcp(0));
+        assert_eq!(ListRow::Mcp(0).next(2, 2), ListRow::Mcp(1));
+        assert_eq!(ListRow::Mcp(1).next(2, 2), ListRow::AddMcp);
+        assert_eq!(ListRow::AddMcp.next(2, 2), ListRow::AddMcp);
+        // ↑ 原路返回
+        assert_eq!(ListRow::AddMcp.prev(2, 2), ListRow::Mcp(1));
+        assert_eq!(ListRow::Mcp(0).prev(2, 2), ListRow::Provider(1));
+        assert_eq!(ListRow::Provider(0).prev(2, 2), ListRow::DefaultModel);
+        assert_eq!(ListRow::DefaultModel.prev(2, 2), ListRow::DefaultModel);
+        // 空节不占位：没有 MCP server 时 provider 之后直接是新增行
+        assert_eq!(ListRow::Provider(1).next(2, 0), ListRow::AddMcp);
+        assert_eq!(ListRow::AddMcp.prev(2, 0), ListRow::Provider(1));
+        // MCP 是按「有没有」计入的，没有 provider 也能站在它上面
+        assert_eq!(ListRow::DefaultModel.next(0, 1), ListRow::Mcp(0));
+        assert_eq!(ListRow::Mcp(0).prev(0, 1), ListRow::DefaultModel);
+        assert_eq!(ListRow::DefaultModel.next(0, 0), ListRow::AddMcp);
     }
 
     #[test]
@@ -1087,6 +1693,7 @@ mod tests {
     #[test]
     fn api_key_empty_buffer_enter_cancels_instead_of_clearing() {
         let mut form = from_json(&sample());
+        form.stage = ConfigStage::Edit;
         form.list_row = ListRow::Provider(0);
         // 空缓冲 Enter = 取消：key 保持打码值，不算有改动
         form.field = FieldRow::ApiKey;
@@ -1099,5 +1706,393 @@ mod tests {
         form.commit_or_cancel_edit();
         assert_eq!(form.providers[0].api_key, "sk-new");
         assert!(form.dirty);
+    }
+
+    // ─── MCP server ──────────────────────────────────────────
+
+    /// 逐字符打进当前编辑缓冲（编辑态下普通字符直接进缓冲）
+    fn type_text(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+    }
+
+    /// 已经停在 /config 表单上的 App（provider 用 sample 的那套）
+    async fn mcp_app() -> App {
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Config);
+        app.config_form = from_json(&sample());
+        app
+    }
+
+    /// 键位走一遍新增 stdio server：列表 → 选形态 → 编辑页填名字 / 命令 /
+    /// 参数 / 环境变量，序列化出的形状只带 stdio 该有的字段
+    #[tokio::test]
+    async fn mcp_stdio_server_built_by_keys_serializes_command_args_env() {
+        let mut app = mcp_app().await;
+        app.config_form.list_row = ListRow::AddMcp;
+
+        // 「＋ 新增 MCP server」行 Enter = 先选形态；默认选中第一项 stdio
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.config_form.stage, ConfigStage::PickMcpShape);
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.config_form.stage, ConfigStage::McpEdit);
+        assert_eq!(app.config_form.mcp_servers.len(), 1);
+
+        // 名字：新建即进编辑态，打完 Enter 确认
+        type_text(&mut app, "github");
+        app.handle_key(key(KeyCode::Enter));
+        // 名字 → 形态 → 命令
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.config_form.mcp_field, McpField::Command);
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "npx");
+        app.handle_key(key(KeyCode::Enter));
+
+        // 命令之后是「＋ 添加参数」：Enter 建一行并直接进编辑
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.config_form.mcp_field, McpField::Add(McpList::Args));
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "-y");
+        app.handle_key(key(KeyCode::Enter));
+        // 第二行参数：再走一次「＋ 添加参数」
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "@modelcontextprotocol/server-github");
+        app.handle_key(key(KeyCode::Enter));
+
+        // 参数之后是环境变量：下移两行（经过「＋ 添加参数」）
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.config_form.mcp_field, McpField::Add(McpList::Env));
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "GITHUB_TOKEN=${GH_TOKEN}");
+        app.handle_key(key(KeyCode::Enter));
+
+        let payload = to_json(&app.config_form).expect("KEY=VALUE 行都合法");
+        assert_eq!(
+            payload["mcp_servers"],
+            json!([{
+                "name": "github",
+                "command": "npx",
+                "args": ["-y", "@modelcontextprotocol/server-github"],
+                "env": { "GITHUB_TOKEN": "${GH_TOKEN}" },
+            }])
+        );
+    }
+
+    /// HTTP 形态：没有命令 / 参数 / 环境变量，只有地址与请求头
+    #[tokio::test]
+    async fn mcp_http_server_built_by_keys_serializes_url_and_headers() {
+        let mut app = mcp_app().await;
+        app.config_form.list_row = ListRow::AddMcp;
+
+        // 选形态层的第二项是 http
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.config_form.stage, ConfigStage::McpEdit);
+
+        type_text(&mut app, "hosted");
+        app.handle_key(key(KeyCode::Enter));
+        // 名字 → 形态 → 地址
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.config_form.mcp_field, McpField::Url);
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "https://mcp.example.com/mcp");
+        app.handle_key(key(KeyCode::Enter));
+
+        // 地址之后是「＋ 添加请求头」
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.config_form.mcp_field, McpField::Add(McpList::Headers));
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "Authorization=Bearer ${MCP_TOKEN}");
+        app.handle_key(key(KeyCode::Enter));
+
+        let payload = to_json(&app.config_form).expect("KEY=VALUE 行都合法");
+        assert_eq!(
+            payload["mcp_servers"],
+            json!([{
+                "name": "hosted",
+                "url": "https://mcp.example.com/mcp",
+                "headers": { "Authorization": "Bearer ${MCP_TOKEN}" },
+            }])
+        );
+    }
+
+    /// 删 server（d）与删列表行（d）都要落到能继续操作的位置，序列化里不再有它
+    #[tokio::test]
+    async fn mcp_delete_removes_server_and_list_row() {
+        let mut app = mcp_app().await;
+        app.config_form.mcp_servers = vec![
+            McpServerForm {
+                name: "keep".into(),
+                command: "npx".into(),
+                args: vec!["-y".into()],
+                ..McpServerForm::new(McpShape::Stdio)
+            },
+            McpServerForm {
+                name: "drop".into(),
+                command: "uvx".into(),
+                ..McpServerForm::new(McpShape::Stdio)
+            },
+        ];
+        app.config_form.list_row = ListRow::Mcp(1);
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.config_form.mcp_servers.len(), 1, "d 删掉选中的 server");
+        assert_eq!(app.config_form.list_row, ListRow::Mcp(0), "光标落回剩下的");
+
+        // 编辑页里删掉唯一的参数行：光标落到「＋ 添加参数」，列表里不再有它
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.config_form.mcp_field, McpField::Row(McpList::Args, 0));
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(app.config_form.mcp_field, McpField::Add(McpList::Args));
+        let payload = to_json(&app.config_form).expect("剩下的内容都能表达");
+        assert_eq!(
+            payload["mcp_servers"],
+            json!([{ "name": "keep", "command": "npx" }]),
+            "删掉参数行后 args 不再落盘"
+        );
+    }
+
+    /// ←→ 切形态：两种形态的字段各存一份，只有落盘时按当前形态挑字段
+    #[tokio::test]
+    async fn mcp_shape_switches_with_arrows() {
+        let mut app = mcp_app().await;
+        app.config_form.mcp_servers = vec![McpServerForm {
+            name: "srv".into(),
+            command: "npx".into(),
+            env: vec!["TOKEN=${T}".into()],
+            ..McpServerForm::new(McpShape::Stdio)
+        }];
+        app.config_form.list_row = ListRow::Mcp(0);
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.config_form.mcp_field, McpField::Shape);
+
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.config_form.mcp_servers[0].shape, McpShape::Http);
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.config_form.mcp_servers[0].shape, McpShape::Stdio);
+        assert_eq!(
+            app.config_form.mcp_servers[0].command, "npx",
+            "切形态不该丢掉另一形态的字段"
+        );
+    }
+
+    /// 编辑页的字段顺序按形态展开：stdio 有命令 / 参数 / 环境变量，HTTP 只有
+    /// 地址 / 请求头
+    #[test]
+    fn mcp_fields_follow_shape() {
+        let mut stdio = McpServerForm::new(McpShape::Stdio);
+        stdio.args = vec!["-y".into()];
+        stdio.env = vec!["K=V".into()];
+        assert_eq!(
+            mcp_fields(&stdio),
+            vec![
+                McpField::Name,
+                McpField::Shape,
+                McpField::Command,
+                McpField::Row(McpList::Args, 0),
+                McpField::Add(McpList::Args),
+                McpField::Row(McpList::Env, 0),
+                McpField::Add(McpList::Env),
+            ]
+        );
+        assert_eq!(
+            mcp_fields(&McpServerForm::new(McpShape::Http)),
+            vec![
+                McpField::Name,
+                McpField::Shape,
+                McpField::Url,
+                McpField::Add(McpList::Headers),
+            ]
+        );
+    }
+
+    /// 配进来的 MCP server 原样读进表单、原样写回（顺序与两种形态都对）
+    #[test]
+    fn mcp_servers_roundtrip_through_the_form() {
+        let agent = json!({
+            "providers": [],
+            "mcp_servers": [
+                { "name": "local", "command": "npx", "args": ["-y", "srv"],
+                  "env": { "TOKEN": "${T}" } },
+                { "name": "hosted", "url": "https://mcp.example.com/mcp",
+                  "headers": { "Authorization": "Bearer ${TOKEN}" } }
+            ]
+        });
+        let form = from_json(&agent);
+        assert_eq!(form.mcp_servers[0].shape, McpShape::Stdio);
+        assert_eq!(form.mcp_servers[0].args, vec!["-y", "srv"]);
+        assert_eq!(form.mcp_servers[0].env, vec!["TOKEN=${T}"]);
+        assert_eq!(form.mcp_servers[1].shape, McpShape::Http);
+        assert_eq!(
+            form.mcp_servers[1].headers,
+            vec!["Authorization=Bearer ${TOKEN}"]
+        );
+        assert_eq!(
+            to_json(&form).expect("读进来的都能表达")["mcp_servers"],
+            agent["mcp_servers"],
+            "读进来再写回，两项一个字段都不变"
+        );
+    }
+
+    /// 打码的密钥行：显示打码值，回车进编辑只带「键名=」——什么都不输入就
+    /// 确认等于没改动（旧密钥原样回传），真敲了新值才替换
+    #[tokio::test]
+    async fn masked_secret_row_keeps_the_key_until_a_new_value_is_typed() {
+        let mut app = mcp_app().await;
+        app.config_form.mcp_servers = vec![McpServerForm {
+            name: "hosted".into(),
+            url: "https://mcp.example.com/mcp".into(),
+            headers: vec!["Authorization=***-key".into()],
+            ..McpServerForm::new(McpShape::Http)
+        }];
+        app.config_form.stage = ConfigStage::McpEdit;
+        app.config_form.list_row = ListRow::Mcp(0);
+        app.config_form.mcp_field = McpField::Row(McpList::Headers, 0);
+        app.config_form.dirty = false;
+
+        // 导航态显示的就是打码值；进编辑态缓冲只带键名
+        assert_eq!(app.config_form.mcp_value(), "Authorization=***-key");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.config_form.mcp_value(), "Authorization=");
+
+        // 什么都不输入就确认：密钥行原样不动，也不算有改动
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            to_json(&app.config_form).expect("打码值能表达")["mcp_servers"],
+            json!([{
+                "name": "hosted",
+                "url": "https://mcp.example.com/mcp",
+                "headers": { "Authorization": "***-key" },
+            }])
+        );
+        assert!(!app.config_form.dirty, "没改动就不该置位未保存");
+
+        // 真输入新值才替换
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "Bearer sk-new");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            to_json(&app.config_form).expect("新值能表达")["mcp_servers"][0]["headers"],
+            json!({ "Authorization": "Bearer sk-new" })
+        );
+        assert!(app.config_form.dirty);
+    }
+
+    /// 表达不出来的输入退回并说清怎么改，绝不静默丢掉那一行
+    #[test]
+    fn mcp_pair_line_without_equals_is_refused_not_dropped() {
+        let mut form = from_json(&sample());
+        form.mcp_servers = vec![McpServerForm {
+            name: "github".into(),
+            command: "npx".into(),
+            env: vec!["GITHUB_TOKEN".into()],
+            ..McpServerForm::new(McpShape::Stdio)
+        }];
+        let error = to_json(&form).expect_err("缺 = 的行表达不出来，必须退回");
+        assert!(error.contains("KEY=VALUE"), "错误要说清怎么写: {error}");
+        assert!(error.contains("github"), "错误要点名哪个 server: {error}");
+        assert_eq!(
+            form.mcp_servers[0].env,
+            vec!["GITHUB_TOKEN".to_string()],
+            "退回时用户填的那行还在表单里"
+        );
+    }
+
+    /// daemon 的校验失败原样显示，且不丢用户已填内容（表单是唯一的输入现场）
+    #[tokio::test]
+    async fn daemon_rejection_is_shown_and_typed_content_survives() {
+        let mut app = mcp_app().await;
+        app.config_form.mcp_servers = vec![McpServerForm {
+            name: "gh".into(),
+            command: "npx".into(),
+            env: vec!["TOKEN=${GH}".into()],
+            ..McpServerForm::new(McpShape::Stdio)
+        }];
+        let typed = to_json(&app.config_form).expect("表单内容能表达");
+
+        let reason = "MCP server 'gh' 既没有 url（HTTP 形态）也没有 command（stdio 形态）";
+        app.apply_saved_config(Err(reason.to_string()), None, None, None);
+
+        assert_eq!(
+            app.config_form.message.as_deref(),
+            Some(format!("✗ 保存失败：{reason}").as_str()),
+            "daemon 给的原因要原样露出来"
+        );
+        assert_eq!(
+            to_json(&app.config_form).expect("内容还在"),
+            typed,
+            "失败不动用户已填的内容"
+        );
+        assert!(app.config_form.dirty, "失败后仍算未保存");
+    }
+
+    /// 保存成功：提示热重载自己连上，并重新拉一次失败原因
+    #[tokio::test]
+    async fn save_success_refetches_mcp_failures() {
+        use crate::app::async_ops::BackendCommand;
+
+        let mut app = mcp_app().await;
+        app.config_form.dirty = false;
+        app.drain_backend_commands();
+        app.apply_saved_config(Ok(()), None, None, None);
+
+        assert_eq!(
+            app.config_form.message.as_deref(),
+            Some("✓ 已保存，热重载会自己连上（模型下一轮生效）")
+        );
+        let commands = app.drain_backend_commands();
+        assert!(
+            commands
+                .iter()
+                .any(|envelope| matches!(envelope.command, BackendCommand::ReadMcpFailures)),
+            "保存成功后要重新拉 agent.mcp.status"
+        );
+    }
+
+    /// 失败原因回填后，列表只按名字显示仍然失败的那些
+    #[tokio::test]
+    async fn mcp_failures_land_in_the_form_and_clear_on_read_error() {
+        let mut app = mcp_app().await;
+        app.apply_mcp_failures(Ok([("github".to_string(), "spawn 失败".to_string())].into()));
+        assert_eq!(
+            app.config_form
+                .mcp_failures
+                .get("github")
+                .map(String::as_str),
+            Some("spawn 失败")
+        );
+
+        // 读不到状态不能说成「都没问题」：清空并明说读失败
+        app.apply_mcp_failures(Err("连接不可用".into()));
+        assert!(app.config_form.mcp_failures.is_empty());
+        assert_eq!(
+            app.config_form.message.as_deref(),
+            Some("✗ 读取 MCP 状态失败：连接不可用")
+        );
+    }
+
+    /// 列表页 r：重新拉一次失败原因（编辑到一半也能按，不必关表单丢改动）
+    #[tokio::test]
+    async fn list_refresh_key_refetches_mcp_failures() {
+        use crate::app::async_ops::BackendCommand;
+
+        let mut app = mcp_app().await;
+        app.drain_backend_commands();
+        app.handle_key(key(KeyCode::Char('r')));
+
+        let commands = app.drain_backend_commands();
+        assert!(
+            matches!(commands[0].command, BackendCommand::ReadMcpFailures),
+            "r 要重新拉 agent.mcp.status"
+        );
     }
 }

@@ -321,6 +321,10 @@ impl App {
                 self.apply_agent_config(result);
                 true
             }
+            CommandOutcome::McpFailuresLoaded(result) => {
+                self.apply_mcp_failures(result);
+                true
+            }
             CommandOutcome::ConfigSaved {
                 write,
                 refreshed,

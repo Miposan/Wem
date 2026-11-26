@@ -969,6 +969,18 @@ impl DaemonApi for AgentClient {
         Ok(r.models)
     }
 
+    async fn mcp_failures(&self) -> Result<std::collections::HashMap<String, String>, String> {
+        #[derive(serde::Deserialize)]
+        struct R {
+            #[serde(default)]
+            failures: std::collections::HashMap<String, String>,
+        }
+        let r: R = self
+            .rpc::<R>(wem_protocol::rpc::methods::AGENT_MCP_STATUS, Value::Null)
+            .await?;
+        Ok(r.failures)
+    }
+
     async fn list_permissions(
         &self,
         session_id: &str,
