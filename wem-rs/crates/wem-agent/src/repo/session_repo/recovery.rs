@@ -27,13 +27,17 @@ use super::append::append_in_transaction;
 /// 这是 sessions.folder 唯一的建行处：folder 只在建行那一刻从 Agent 配置推
 /// 一次（推法只有 Session::derive_folder 一处）。写进 sessions 之后那一行就是
 /// 权威——同一会话的归属在建会话时定下，配置后来改了也不回填。
+///
+/// 配置读不出来与「登记行不存在」必须分开：前者按默认配置建行会把会话静默归成
+/// 全局会话（folder 为空），后者才是真的没有配置可推。
 pub fn materialize(
     conn: &Connection,
     agent_id: &str,
     session_id: &str,
     now: &str,
 ) -> Result<(), rusqlite::Error> {
-    let config = crate::repo::agent_repo::get_config_conn(conn, agent_id).unwrap_or_default();
+    // 读坏就上抛（?）；缺行才是「没有配置可推」，按默认配置建行（归属为空即全局会话）
+    let config = crate::repo::agent_repo::read_config_conn(conn, agent_id)?.unwrap_or_default();
     let folder = crate::agent::sessions::session::Session::derive_folder(&config);
     conn.execute(
         "INSERT INTO sessions (id, folder, title, message_count, created_at, updated_at)

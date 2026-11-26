@@ -174,12 +174,13 @@ impl Session {
         Ok(candidates)
     }
 
-    pub fn list_rewind_points(&self) -> Vec<RewindPoint> {
-        self.bound_rewind_candidates()
-            .unwrap_or_default()
+    /// 回退点是历史投影；读不出来就是读不出来，不能拿空列表冒充「没有回退点」。
+    pub fn list_rewind_points(&self) -> Result<Vec<RewindPoint>, String> {
+        Ok(self
+            .bound_rewind_candidates()?
             .into_iter()
             .map(|candidate| candidate.point)
-            .collect()
+            .collect())
     }
 
     fn rewind_candidate(
@@ -485,7 +486,7 @@ mod tests {
         store.save_file(&point, &file);
         std::fs::write(&file, "changed").unwrap();
 
-        let points = session.list_rewind_points();
+        let points = session.list_rewind_points().unwrap();
         let target = points
             .iter()
             .find(|point| point.snapshot_point.is_some())

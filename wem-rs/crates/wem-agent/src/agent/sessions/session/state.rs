@@ -56,7 +56,8 @@ pub struct Session {
     closing: std::sync::atomic::AtomicBool,
     /// 会话 id（与 SessionManager 的 map key 同值）
     pub id: String,
-    /// 文件夹归属（None = 全局助手会话，不进文件夹列表）
+    /// 文件夹归属（None = 全局助手会话，不进文件夹列表）。
+    /// 权威在 sessions.folder 那一行，这里是装载时读进的副本，不随配置变化
     pub folder: Option<String>,
     /// 会话级生命周期令牌：destroy 时取消，本会话全部 agent（含子 agent）
     /// 的后台维护任务挂它。住这里而非 AgentRuntime——每个 agent 若各自

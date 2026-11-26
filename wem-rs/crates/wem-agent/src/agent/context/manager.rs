@@ -851,10 +851,7 @@ mod tests {
         let switched_job = cm.mark_compact_started();
         policy.compact_keep_tail += 1;
         cm.observe_run_identity("model-b", Some(&policy));
-        assert!(!cm.mark_compact_done(
-            switched_job,
-            MessageFold::new("old".into(), 0, 0)
-        ));
+        assert!(!cm.mark_compact_done(switched_job, MessageFold::new("old".into(), 0, 0)));
     }
 
     #[test]
@@ -1007,9 +1004,10 @@ mod tests {
         cm.append_message(after2);
         let (persist, ledger) = compact_ledger();
 
-        assert!(cm
-            .apply_compact(MessageFold::new("summary".into(), 4, 6), &persist)
-            .unwrap());
+        assert!(
+            cm.apply_compact(MessageFold::new("summary".into(), 4, 6), &persist)
+                .unwrap()
+        );
         let texts: Vec<String> = cm
             .messages()
             .iter()
@@ -1027,9 +1025,10 @@ mod tests {
         );
 
         // 过期守卫：快照比当前视图长（期间发生过其他折叠）→ 账本与视图都不动
-        assert!(!cm
-            .apply_compact(MessageFold::new("stale".into(), 0, 999), &persist)
-            .unwrap());
+        assert!(
+            !cm.apply_compact(MessageFold::new("stale".into(), 0, 999), &persist)
+                .unwrap()
+        );
         assert_eq!(cm.messages().len(), 5, "过期结果不得改动消息列表");
         assert_eq!(
             *ledger.lock().unwrap_or_else(|e| e.into_inner()),

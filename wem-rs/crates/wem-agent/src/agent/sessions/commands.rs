@@ -92,7 +92,7 @@ impl SessionManager {
         // 不让大会话的 JSON 解析占住 async worker、拖慢同连接后续命令。
         tokio::task::spawn_blocking(move || session.list_rewind_points())
             .await
-            .map_err(|error| format!("读取回退点失败：{error}"))
+            .map_err(|error| format!("读取回退点失败：{error}"))?
     }
 
     /// 撤销到快照点（session.rewind RPC）

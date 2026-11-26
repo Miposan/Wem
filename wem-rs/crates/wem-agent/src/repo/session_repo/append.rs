@@ -155,7 +155,7 @@ fn write_history_in_transaction(
             insert_action(
                 conn,
                 agent_id,
-                current_max_seq(conn, agent_id),
+                current_max_seq(conn, agent_id)?,
                 &HistoryAction::Clear,
                 now,
                 now_ms,
@@ -168,7 +168,7 @@ fn write_history_in_transaction(
             reason,
             notice,
         } => {
-            let at_seq = current_max_seq(conn, agent_id);
+            let at_seq = current_max_seq(conn, agent_id)?;
             insert_action(
                 conn,
                 agent_id,
@@ -187,7 +187,7 @@ fn write_history_in_transaction(
             insert_action(
                 conn,
                 agent_id,
-                current_max_seq(conn, agent_id),
+                current_max_seq(conn, agent_id)?,
                 &HistoryAction::RunEnded { run: run.clone() },
                 now,
                 now_ms,
@@ -198,13 +198,14 @@ fn write_history_in_transaction(
     Ok(())
 }
 
-fn current_max_seq(conn: &Connection, agent_id: &str) -> i64 {
+/// 当前最大序号（没有消息是 -1）。读失败必须上抛：这个值决定 Clear/Rewind/RunEnded
+/// 的边界落在哪，冒充 -1 会把一笔历史操作挪到所有消息之前。
+fn current_max_seq(conn: &Connection, agent_id: &str) -> Result<i64, rusqlite::Error> {
     conn.query_row(
         "SELECT COALESCE(MAX(seq), -1) FROM agent_messages WHERE agent_id = ?1",
         [agent_id],
         |row| row.get(0),
     )
-    .unwrap_or(-1)
 }
 
 fn insert_action(

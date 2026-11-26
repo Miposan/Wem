@@ -31,7 +31,8 @@
 
 // ─── sessions 表（元数据索引，列表专用）────────────────────────
 
-/// 会话索引行：标题/时间/消息数等列表元数据，从事件流可重建（非权威）。
+/// 会话索引行：标题/时间/消息数等列表元数据可从事件流重建，但 folder 列是例外——
+/// 它记录会话归属，建行时定下就是权威，配置后来改了 working_dir 也不回填。
 pub(crate) const CREATE_SESSIONS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS sessions (
     id            TEXT PRIMARY KEY,                -- UUID v4
