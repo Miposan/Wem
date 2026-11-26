@@ -95,27 +95,26 @@ pub fn load_actions(
 // ─── 序号与存在性 ────────────────────────────────────────────────
 
 /// 消息历史是否存在——索引行缺失但消息在的孤儿会话恢复用。
-pub fn has_messages(conn: &Connection, agent_id: &str) -> bool {
+/// 读失败返回 Err：调用方据此拒绝装载或拒绝销毁，不把「读不出来」当成「没有」。
+pub fn has_messages(conn: &Connection, agent_id: &str) -> Result<bool, rusqlite::Error> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_messages WHERE agent_id = ?1)",
         [agent_id],
         |row| row.get::<_, bool>(0),
     )
-    .unwrap_or(false)
 }
 
-/// 最大的消息序号（rewind 边界校验用）。
-pub fn max_seq(conn: &Connection, agent_id: &str) -> Option<i64> {
+/// 最大的消息序号（rewind 边界校验用）。没有消息是 None 而非 0——seq 0 就是
+/// 第一条消息，冒充 0 分不开「还没有事件」和「有一条事件」。读失败返回 Err。
+pub fn max_seq(conn: &Connection, agent_id: &str) -> Result<Option<i64>, rusqlite::Error> {
     conn.query_row(
         "SELECT MAX(seq) FROM agent_messages WHERE agent_id = ?1",
         [agent_id],
         |row| row.get::<_, Option<i64>>(0),
     )
-    .ok()
-    .flatten()
 }
 
-/// 是否已物化（索引行存在 = 有历史）
+/// 索引行是否存在（= 会话在列表里有条目）
 pub fn exists(conn: &Connection, session_id: &str) -> Result<bool, rusqlite::Error> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
@@ -423,7 +422,10 @@ fn apply_action_to_entries(
                 // （用户要能回看压缩之前的完整对话）
                 entries.push(AgentHistoryEntry::CompactBoundary {
                     seq: row.seq,
-                    summary: summary.clone(),
+                    summary_preview: summary
+                        .text_content()
+                        .map(|text| crate::util::truncate_chars(text.trim(), 240))
+                        .unwrap_or_default(),
                     replaced_through_seq: *replaced_through_seq,
                 });
             }
@@ -470,14 +472,18 @@ fn history_entry_seq(entry: &AgentHistoryEntry) -> i64 {
 
 /// 回退目标是否仍在当前展示视图里。已被 earlier Rewound 遮蔽的事件不能再作为
 /// 新目标，否则会把已经放弃的路径复活。
-pub fn rewind_target_visible(conn: &Connection, agent_id: &str, target_seq: i64) -> bool {
-    let Ok(rows) = load_messages(conn, agent_id) else {
-        return false;
-    };
-    let actions = load_actions(conn, agent_id).unwrap_or_default();
-    display_rows(&rows, &actions)
+///
+/// 读失败返回 Err：界面要能报「读不到历史」，而不是显示「回退点不可用」。
+pub fn rewind_target_visible(
+    conn: &Connection,
+    agent_id: &str,
+    target_seq: i64,
+) -> Result<bool, rusqlite::Error> {
+    let rows = load_messages(conn, agent_id)?;
+    let actions = load_actions(conn, agent_id)?;
+    Ok(display_rows(&rows, &actions)
         .iter()
-        .any(|row| row.seq == target_seq)
+        .any(|row| row.seq == target_seq))
 }
 
 /// 列出当前有效历史里的安全回退点。只把用户可理解的边界交给客户端；
@@ -525,11 +531,13 @@ impl ToolPairCursor {
     }
 }
 
-pub fn rewind_candidates(conn: &Connection, agent_id: &str) -> Vec<RewindCandidate> {
-    let Ok(rows) = load_messages(conn, agent_id) else {
-        return Vec::new();
-    };
-    let actions = load_actions(conn, agent_id).unwrap_or_default();
+/// 读失败返回 Err：选择器为空与读不出来不是一回事（见本模块头注释）。
+pub fn rewind_candidates(
+    conn: &Connection,
+    agent_id: &str,
+) -> Result<Vec<RewindCandidate>, rusqlite::Error> {
+    let rows = load_messages(conn, agent_id)?;
+    let actions = load_actions(conn, agent_id)?;
     let mut pairs = ToolPairCursor::default();
     let mut out = std::collections::VecDeque::with_capacity(REWIND_POINT_LIMIT);
     for row in display_rows(&rows, &actions) {
@@ -565,7 +573,7 @@ pub fn rewind_candidates(conn: &Connection, agent_id: &str) -> Vec<RewindCandida
             out.pop_front();
         }
     }
-    out.into_iter().collect()
+    Ok(out.into_iter().collect())
 }
 
 /// 工具调用与结果的配对完整性：截断后的消息里每个 ToolUse 都有对应的
@@ -592,6 +600,26 @@ pub(crate) fn tool_pairs_complete(messages: &[Message]) -> bool {
 }
 
 // ─── 会话列表 ────────────────────────────────────────────────────
+
+/// 会话归属的权威读点：sessions.folder（空串 = 全局会话）。
+///
+/// 索引行就是归属本身，装载时不能拿当前配置的 working_dir 重算——改配置里的
+/// working_dir 不算改会话归属（那一行是建行时定下的，见
+/// Session::derive_folder 与 recovery.rs 的 ensure_session_row）。
+///
+/// 行不存在返回 Err(QueryReturnedNoRows)：装载路径上那说明建行失败，
+/// 调用方据此回退到配置推导，而不是把会话当成全局会话。
+pub fn session_folder(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<String>, rusqlite::Error> {
+    let folder: String = conn.query_row(
+        "SELECT folder FROM sessions WHERE id = ?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    Ok((!folder.is_empty()).then_some(folder))
+}
 
 /// 列出会话摘要（按 updated_at DESC；folder 过滤：None=全部）
 pub fn list_session_summaries(
@@ -849,6 +877,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn compact_boundary_carries_only_a_preview() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        append(
+            &conn,
+            "s1",
+            Some("s1"),
+            &Message::user("before compact"),
+            "t",
+        )
+        .unwrap();
+        write_history(
+            &conn,
+            "s1",
+            Some("s1"),
+            &HistoryWrite::Compact {
+                summary: Message::user("x".repeat(100_000)),
+                replaced_messages: 1,
+            },
+            "t",
+        )
+        .unwrap();
+
+        let page = history_page(&conn, "s1", None, 100).unwrap();
+        let boundary = page
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                AgentHistoryEntry::CompactBoundary {
+                    summary_preview, ..
+                } => Some(summary_preview),
+                _ => None,
+            })
+            .expect("压缩边界");
+
+        assert_eq!(boundary.chars().count(), 240);
+        assert!(
+            serde_json::to_vec(&page).unwrap().len() < 4_096,
+            "边界预览不能把完整压缩摘要复制进历史页"
+        );
+    }
+
     /// 分页预算按「消息条数」算：尾部堆满 run_ended 标记时，最新一页仍要
     /// 带满消息——按条目数分页会让「最新一页」一条消息都没有，界面当成
     /// 空会话（实拍：进入会话显示欢迎卡，往回滚才出历史）
@@ -1075,10 +1146,10 @@ mod tests {
         // 搜索与回退目标都基于当前有效视图：C 物理存在，但不能被找回或复活
         assert!(search_timeline(&conn, "s1", "C", 10).is_empty());
         assert_eq!(search_timeline(&conn, "s1", "D", 10).len(), 1);
-        assert!(!rewind_target_visible(&conn, "s1", seq_c));
-        assert!(rewind_target_visible(&conn, "s1", seq_b));
+        assert!(!rewind_target_visible(&conn, "s1", seq_c).unwrap());
+        assert!(rewind_target_visible(&conn, "s1", seq_b).unwrap());
 
-        let points = rewind_candidates(&conn, "s1");
+        let points = rewind_candidates(&conn, "s1").unwrap();
         let targets: Vec<i64> = points.iter().map(|point| point.target_seq).collect();
         assert_eq!(
             targets,
@@ -1129,7 +1200,7 @@ mod tests {
         let whole = effective_messages_up_to(&conn, "s1", seq_result).unwrap();
         assert!(tool_pairs_complete(&whole), "整轮工具交互应判完整");
 
-        let points = rewind_candidates(&conn, "s1");
+        let points = rewind_candidates(&conn, "s1").unwrap();
         assert_eq!(
             points
                 .iter()
@@ -1159,7 +1230,7 @@ mod tests {
             );
         }
 
-        let points = rewind_candidates(&conn, "s1");
+        let points = rewind_candidates(&conn, "s1").unwrap();
 
         assert_eq!(points.len(), REWIND_POINT_LIMIT);
         assert_eq!(points.first().unwrap().target_seq, seqs[25]);

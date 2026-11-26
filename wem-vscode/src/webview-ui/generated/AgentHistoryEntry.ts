@@ -6,7 +6,11 @@ import type { RunEnded } from "./RunEnded";
  * 客户端可显示的一条历史事实。压缩摘要仍保留边界语义，清空/回退/终态
  * 不会被折叠成普通消息。
  */
-export type AgentHistoryEntry = { "type": "message", seq: number, message: Message, } | { "type": "compact_boundary", seq: number, summary: Message,
+export type AgentHistoryEntry = { "type": "message", seq: number, message: Message, } | { "type": "compact_boundary", seq: number,
+/**
+ * 历史列表只展示“这里发生过压缩”；完整摘要属于 AgentEventLog。
+ */
+summary_preview: string,
 /**
  * 压缩取代到哪一条为止（seq）：之后的原始消息（未参与压缩的尾部 + 新增）
  * 自然续上，不复制内容

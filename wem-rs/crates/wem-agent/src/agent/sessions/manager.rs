@@ -224,7 +224,8 @@ impl SessionManager {
             crate::repo::agent_repo::insert_main(db, &main_agent_id, &id, &config)
                 .map_err(|e| format!("保存主 Agent 配置失败：{e}"))?;
         }
-        self.assemble_session(id.clone(), config, Vec::new());
+        let folder = Session::derive_folder(&config);
+        self.assemble_session(id.clone(), config, folder, Vec::new());
         Ok(id)
     }
 
@@ -234,9 +235,9 @@ impl SessionManager {
         &self,
         id: String,
         config: AgentConfig,
+        folder: Option<String>,
         viewed: Vec<wem_protocol::agent::message::Message>,
     ) {
-        let folder = Session::derive_folder(&config);
         let session_cancel = tokio_util::sync::CancellationToken::new();
         let main_agent_id = main_agent_key(&id);
         // 每个 Session 自己拥有事件和元数据通道；daemon 只能显式订阅。
@@ -303,11 +304,31 @@ impl SessionManager {
         let conn = crate::repo::init::lock_db(db);
         // 索引行存在（正常）或有消息历史（孤儿：创建后从未发消息、索引行缺）都
         // 装载；孤儿顺带补物化——重启后的 /resume 从此够得到它
-        let indexed = crate::repo::session_repo::exists(&conn, id).unwrap_or(false);
+        let indexed = match crate::repo::session_repo::exists(&conn, id) {
+            Ok(indexed) => indexed,
+            Err(error) => {
+                tracing::error!(session = %id, %error, "装载会话：读取索引失败");
+                return false;
+            }
+        };
         let main_agent_id = main_agent_key(id);
         let has_config = crate::repo::agent_repo::exists_conn(&conn, &main_agent_id);
-        let orphan = !indexed
-            && (has_config || crate::repo::session_repo::has_messages(&conn, &main_agent_id));
+        let stored_folder = match crate::repo::session_repo::session_folder(&conn, id) {
+            Ok(folder) => Some(folder),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => {
+                tracing::error!(session = %id, %error, "装载会话：读取会话归属失败");
+                return false;
+            }
+        };
+        let has_messages = match crate::repo::session_repo::has_messages(&conn, &main_agent_id) {
+            Ok(has_messages) => has_messages,
+            Err(error) => {
+                tracing::error!(session = %id, %error, "装载会话：读取消息存在性失败");
+                return false;
+            }
+        };
+        let orphan = !indexed && (has_config || has_messages);
         if !indexed && !orphan {
             return false;
         }
@@ -393,7 +414,8 @@ impl SessionManager {
         } else {
             (Vec::new(), Vec::new())
         };
-        self.assemble_session(id.to_string(), config, viewed);
+        let folder = stored_folder.unwrap_or_else(|| Session::derive_folder(&config));
+        self.assemble_session(id.to_string(), config, folder, viewed);
         let Some(session) = self.get_session(id) else {
             return false;
         };
@@ -548,9 +570,21 @@ impl SessionManager {
         agent_ids.sort();
         agent_ids.dedup();
         let conn = crate::repo::init::lock_db(db);
-        let indexed = crate::repo::session_repo::exists(&conn, id).unwrap_or(false);
+        let indexed = match crate::repo::session_repo::exists(&conn, id) {
+            Ok(indexed) => indexed,
+            Err(error) => {
+                tracing::error!(session = %id, %error, "冷会话销毁：读取索引失败");
+                return false;
+            }
+        };
         let has_main = crate::repo::agent_repo::exists_conn(&conn, &main_agent_id);
-        let has_messages = crate::repo::session_repo::has_messages(&conn, &main_agent_id);
+        let has_messages = match crate::repo::session_repo::has_messages(&conn, &main_agent_id) {
+            Ok(has_messages) => has_messages,
+            Err(error) => {
+                tracing::error!(session = %id, %error, "冷会话销毁：读取消息存在性失败");
+                return false;
+            }
+        };
         if !indexed && !has_main && !has_messages && !has_agents && !has_background {
             return false;
         }

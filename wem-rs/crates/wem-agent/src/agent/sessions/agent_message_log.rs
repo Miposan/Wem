@@ -124,7 +124,7 @@ impl AgentMessageLog {
             return Ok(None);
         };
         let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::max_seq(&conn, &self.agent_id))
+        crate::repo::session_repo::max_seq(&conn, &self.agent_id).map_err(|error| error.to_string())
     }
 
     pub fn rewind_target_visible(&self, target_seq: i64) -> Result<bool, String> {
@@ -132,11 +132,8 @@ impl AgentMessageLog {
             return Ok(false);
         };
         let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::rewind_target_visible(
-            &conn,
-            &self.agent_id,
-            target_seq,
-        ))
+        crate::repo::session_repo::rewind_target_visible(&conn, &self.agent_id, target_seq)
+            .map_err(|error| error.to_string())
     }
 
     pub fn rewind_candidates(
@@ -146,10 +143,8 @@ impl AgentMessageLog {
             return Ok(Vec::new());
         };
         let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::rewind_candidates(
-            &conn,
-            &self.agent_id,
-        ))
+        crate::repo::session_repo::rewind_candidates(&conn, &self.agent_id)
+            .map_err(|error| error.to_string())
     }
 
     /// 原子领取未消费输入：成功返回需要并入内存窗口的消息。

@@ -5,7 +5,7 @@
 //! 状态随生命周期 update（running / idle / hibernated）、释放删除。
 //! 重启恢复把残留 running 标 interrupted。与 background_tasks（哑进程）解耦。
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::repo::Db;
 use wem_protocol::agent::config::AgentConfig;
@@ -126,13 +126,31 @@ pub fn get_config(db: &Db, id: &str) -> Option<AgentConfig> {
     get_config_conn(&conn, id)
 }
 
-pub fn get_config_conn(conn: &rusqlite::Connection, id: &str) -> Option<AgentConfig> {
-    let config = conn
+/// 读 Agent 登记配置：「没有这一行」与「行在但读不出来」是两件事。
+/// Ok(None) = 没有登记行，调用方按默认配置继续；Err = 行在，SQL 失败或
+/// payload 解析失败——此时按默认配置继续会把 agent 静默当成出厂状态
+/// （例如把会话归属算成「无归属」）。
+pub fn read_config_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> Result<Option<AgentConfig>, rusqlite::Error> {
+    let payload = conn
         .query_row("SELECT config FROM agents WHERE id = ?1", [id], |row| {
             row.get::<_, String>(0)
         })
-        .ok()?;
-    serde_json::from_str(&config).ok()
+        .optional()?;
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    serde_json::from_str(&payload).map(Some).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })
+}
+
+/// read_config_conn 的折平版：缺行与读失败都算「没有配置」，调用方按默认值
+/// 继续。要区分两者时用 read_config_conn。
+pub fn get_config_conn(conn: &rusqlite::Connection, id: &str) -> Option<AgentConfig> {
+    read_config_conn(conn, id).ok().flatten()
 }
 
 pub fn exists_conn(conn: &rusqlite::Connection, id: &str) -> bool {
