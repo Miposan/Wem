@@ -29,6 +29,27 @@ pub struct StartChatRequest {
     pub attachments: Vec<String>,
 }
 
+/// 打开会话失败的两类原因不能混为一谈：连接断开可重试，会话不存在必须
+/// 回启动页。客户端据此决定保留现场还是清掉失效的 session_id。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionLoadError {
+    NotFound,
+    Offline(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for SessionLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("会话不存在"),
+            Self::Offline(message) => write!(f, "连接不可用：{message}"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for SessionLoadError {}
+
 /// CLI 连接后端的抽象接口（WS daemon / 内存测试双实现）
 #[async_trait]
 pub trait DaemonApi: Send + Sync {
@@ -124,7 +145,10 @@ pub trait DaemonApi: Send + Sync {
     ) -> Result<Vec<SessionSummary>, String>;
 
     /// 原子建立 Session 元数据订阅并取得主 Agent 快照。
-    async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String>;
+    async fn subscribe_session(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionSnapshot, SessionLoadError>;
 
     async fn agent_history(
         &self,

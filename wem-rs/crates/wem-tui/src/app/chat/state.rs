@@ -5,13 +5,14 @@ use std::collections::HashSet;
 
 use wem_protocol::agent::event::AgentEvent;
 
-use super::blocks::{ChatRender, Dirty, StreamingRender};
+use super::blocks::{ChatRender, StreamingRender};
 use super::entry::{
     ChatEntry, ThinkingKey, ToolCallStatus, args_description, group_is_edit, settle_stuck_entries,
     summarize_args, tool_group_at, tool_groups,
 };
 use super::scroll::ScrollState;
 use super::stream_pacer::StreamPacer;
+use crate::app::render_cache::Revs;
 use crate::app::tool_display::is_edit_tool;
 
 pub struct ChatState {
@@ -25,11 +26,10 @@ pub struct ChatState {
     pub stream_pacer: StreamPacer,
     pub step: u32,
     pub max_steps: u32,
-    /// 逐条目内容版本（就地变更的条目 +1）。渲染按「块」缓存，块键含块内
-    /// 各条目的版本——只有真正变了的块重建。取代此前「任一写入即全量重建」
-    pub entry_rev: Vec<u64>,
-    /// 上面的单调递增源（`entry_rev` 的值只有相等/不等两种用途，无需从 0 连号）
-    rev_seq: u64,
+    /// 逐条目内容版本与失效单（见 Revs）：渲染按「块」缓存，块键含块内各条目
+    /// 的版本——只有真正变了的块重建。写入路径「改哪条 mark 哪条」，条目增删 /
+    /// 重排才置结构位。取代此前「任一写入即全量重建」
+    pub(crate) revs: Revs,
     /// 已展开 thinking 的键集合（默认全折叠）
     pub thinking_expanded: HashSet<ThinkingKey>,
     /// 已展开工具调用的 entry 索引集合（默认全折叠）
@@ -50,13 +50,9 @@ pub struct ChatState {
     pub group_click_rows: Vec<(u16, usize, usize)>,
     /// entries 部分的逐块渲染缓存（见 ChatRender；render_view 维护）
     pub render: ChatRender,
-    /// 块缓存的失效粒度：「有什么变了」还不够，得知道「哪一条变了」——
-    /// 长对话里每来一个事件就整表重算块键，是 4000 条时每帧 5ms 的来源
-    pub(crate) dirty: Dirty,
-    /// 「有执行中工具卡」的缓存（渲染帧读；写入入口置 dirty——键构造
-    /// 从此不再每帧扫全量 entries）
+    /// 「有执行中工具卡」的缓存（渲染帧读；一有改动就重算——键构造从此不必
+    /// 每帧扫全量 entries，也不用另记一个置脏布尔）
     pub tools_running: bool,
-    pub tools_running_dirty: bool,
     /// Run 进行中；用于收口时统一折叠本轮过程细节。
     live_run_active: bool,
     /// 本轮出现过的工具卡索引。
@@ -100,8 +96,7 @@ impl ChatState {
             stream_pacer: StreamPacer::default(),
             step: 0,
             max_steps: 0,
-            entry_rev: Vec::new(),
-            rev_seq: 0,
+            revs: Revs::default(),
             thinking_expanded: HashSet::new(),
             tool_expanded: HashSet::new(),
             tool_collapsed: HashSet::new(),
@@ -111,10 +106,7 @@ impl ChatState {
             tool_click_rows: Vec::new(),
             group_click_rows: Vec::new(),
             render: ChatRender::default(),
-            // 首帧没有任何缓存：必须走一次全量重建
-            dirty: Dirty::All,
             tools_running: false,
-            tools_running_dirty: true,
             live_run_active: false,
             live_tool_indices: HashSet::new(),
             live_group_starts: HashSet::new(),
@@ -122,30 +114,12 @@ impl ChatState {
         }
     }
 
-    // ─── 写入入口（统一走这里 bump version，布局缓存据此失效）──
-
-    /// 结构变了（新增 / 删除 / 重排 / 展开集合变化）：整表重切重建。
-    ///
-    /// **所有**改 entries / 流式缓冲 / 展开集合的路径都必须经这里。版本号与
-    /// 「有执行中的工具卡」是同一件事（画面内容变了）的两份记录，靠「谁写谁
-    /// 记得置脏」的约定迟早漏——finish_tool 与 finalize_streaming 就漏过：
-    /// 最后一个工具跑完之后 tools_running 永远为真，TUI 再也回不到空闲态
-    ///（80ms 空转），历史布局缓存也每分钟无条件重建
-    fn touch(&mut self) {
-        self.tools_running_dirty = true;
-        self.dirty = Dirty::All;
-    }
-
-    /// 就地改动了第 idx 个条目：推进它自己的内容版本，使含它的块重建。
-    /// 与全局 `touch` 分工——`touch` 管「结构变了」，这个管「哪一条变了」：
-    /// 前者重切区块，后者只重建命中的那一块
-    fn mark_entry(&mut self, idx: usize) {
-        if let Some(slot) = self.entry_rev.get_mut(idx) {
-            self.rev_seq += 1;
-            *slot = self.rev_seq;
-            self.dirty.entry(idx);
-        }
-    }
+    // ─── 写入入口 ─────────────────────────────────────────────
+    //
+    // 内容一变就登记进 revs（mark / push / insert_front / replace）：块键的
+    // 版本维与渲染帧的失效单都从这一处来，所以「改了内容」与「缓存知道内容
+    // 改了」是同一个调用。此前是两套记录（版本表 + 手写置脏）靠约定同步，
+    // 漏一次的表现就是画面停在旧内容上
 
     /// 这段对话有没有内容（欢迎卡与观察视图空态共用一份判断：两处互为
     /// 反写时，加一种流式来源就会只改一处）
@@ -156,10 +130,10 @@ impl ChatState {
             || !self.stream_pacer.is_empty()
     }
 
-    /// 有执行中的工具卡吗（渲染帧开头调）。脏了才重算，所以布局缓存的键
-    /// 构造不必每帧扫全量 entries
+    /// 有执行中的工具卡吗（渲染帧开头调）。有改动才重算，所以块键的构造
+    /// 不必每帧扫全量 entries
     pub fn refresh_running_tools(&mut self) {
-        if self.tools_running_dirty {
+        if self.revs.pending() {
             self.tools_running = self.entries.iter().any(|e| {
                 matches!(
                     e,
@@ -169,30 +143,19 @@ impl ChatState {
                     }
                 )
             });
-            self.tools_running_dirty = false;
         }
     }
 
     pub fn push_entry(&mut self, entry: ChatEntry) {
         self.entries.push(entry);
-        self.rev_seq += 1;
-        let rev = self.rev_seq;
-        self.entry_rev.push(rev);
-        self.touch();
+        self.revs.push();
     }
 
     /// 整表替换（恢复会话重建）
     pub fn set_entries(&mut self, entries: Vec<ChatEntry>) {
         self.entries = entries;
         self.reset_live_run_state();
-        // 全表重建：每条给一个独立版本（值只需互不相同，不必连号）
-        self.entry_rev = (0..self.entries.len())
-            .map(|_| {
-                self.rev_seq += 1;
-                self.rev_seq
-            })
-            .collect();
-        self.touch();
+        self.revs.replace(self.entries.len());
     }
 
     /// 向历史前端追加一页。索引整体后移，展开集合按旧下标已经失效；
@@ -201,13 +164,7 @@ impl ChatState {
         if entries.is_empty() {
             return;
         }
-        let count = entries.len();
-        let mut revs = Vec::with_capacity(count);
-        for _ in 0..count {
-            self.rev_seq += 1;
-            revs.push(self.rev_seq);
-        }
-        self.entry_rev.splice(0..0, revs);
+        self.revs.insert_front(entries.len());
         self.entries.splice(0..0, entries);
         self.thinking_expanded.clear();
         self.tool_expanded.clear();
@@ -216,12 +173,20 @@ impl ChatState {
         self.tool_groups_collapsed.clear();
         self.render.blocks.clear();
         self.reset_live_run_state();
-        self.touch();
     }
 
     /// Run 落定：停止“实时过程默认展开”的覆盖，让本轮 thinking、工具卡和
     /// 工具组回到折叠摘要。用户之后仍可点击或 Ctrl+O 展开最新一批。
     pub fn settle_run_details(&mut self) {
+        // 折叠态变了的块要重建：先把涉及的条目收集起来（下面几行要借改各集合，
+        // 边转边标借不过去）
+        let touched: Vec<usize> = self
+            .live_tool_indices
+            .iter()
+            .chain(&self.live_group_starts)
+            .chain(&self.live_thinking_entries)
+            .copied()
+            .collect();
         for idx in &self.live_tool_indices {
             self.tool_expanded.remove(idx);
             self.tool_collapsed.insert(*idx);
@@ -235,7 +200,9 @@ impl ChatState {
         }
         self.settle_stuck_tools("（本步结束，未收到工具结果）");
         self.reset_live_run_state();
-        self.touch();
+        for idx in touched {
+            self.revs.mark(idx);
+        }
     }
 
     /// 未收到结果的工具卡收尾：转 Error（✗）而不是 Done（✓）——结果未知
@@ -262,7 +229,7 @@ impl ChatState {
         }
         settle_stuck_entries(&mut self.entries, reason);
         for idx in stale {
-            self.mark_entry(idx);
+            self.revs.mark(idx);
         }
     }
 
@@ -363,8 +330,8 @@ impl ChatState {
     }
 
     /// 原地更新子 agent 卡。闭包返回「真的改了吗」——没改就不推进版本号：
-    /// 版本号一推进整份 entries 布局缓存失效，而流式期间同一张卡每秒要收
-    /// 上百个事件，其中绝大多数（文本增量）并不改卡内容。返回是否命中并修改
+    /// 版本号一推进这块就得重排版，而流式期间同一张卡每秒要收上百个事件，
+    /// 其中绝大多数（文本增量）并不改卡内容。返回是否命中并修改
     pub fn update_sub_agent(&mut self, id: &str, f: impl FnOnce(&mut ChatEntry) -> bool) -> bool {
         let Some(idx) = self
             .entries
@@ -374,8 +341,7 @@ impl ChatState {
             return false;
         };
         if f(&mut self.entries[idx]) {
-            self.mark_entry(idx);
-            self.touch();
+            self.revs.mark(idx);
             return true;
         }
         false
@@ -424,9 +390,8 @@ impl ChatState {
                     self.tool_groups_collapsed.insert(start);
                 }
             }
-            self.mark_entry(idx);
+            self.revs.mark(idx);
         }
-        self.touch();
     }
 
     /// 工具执行进度（ToolProgress 事件）：写进对应卡的进度行。
@@ -440,8 +405,7 @@ impl ChatState {
         };
         if let ChatEntry::ToolCard { progress, .. } = &mut self.entries[idx] {
             *progress = Some(text);
-            self.mark_entry(idx);
-            self.touch();
+            self.revs.mark(idx);
         }
     }
 
@@ -455,7 +419,6 @@ impl ChatState {
         if let Some((start, _)) = tool_group_at(&self.entries, idx) {
             self.live_group_starts.insert(start);
         }
-        self.touch();
     }
 
     /// 应用一条对话内容类事件（文本 / 思考 / 工具调用系）。主对话与子
@@ -536,9 +499,7 @@ impl ChatState {
                 thinking,
                 parsed: OnceCell::new(),
             });
-            self.rev_seq += 1;
-            let rev = self.rev_seq;
-            self.entry_rev.push(rev);
+            self.revs.push();
             let idx = self.entries.len() - 1;
             // 流式期展开着的那条思考，定稿后仍展开（键从 Streaming 换成 Entry）
             if self.thinking_open(ThinkingKey::Streaming) {
@@ -546,7 +507,6 @@ impl ChatState {
             }
             self.thinking_expanded.remove(&ThinkingKey::Streaming);
             self.live_thinking_entries.insert(idx);
-            self.touch();
         }
         // 一条流结束：复位流式槽位
         self.thinking_expanded.remove(&ThinkingKey::Streaming);
@@ -555,7 +515,7 @@ impl ChatState {
     /// 清空对话
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.entry_rev.clear();
+        self.revs.clear();
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.stream_pacer.clear();
@@ -566,7 +526,6 @@ impl ChatState {
         self.tool_groups_open.clear();
         self.tool_groups_collapsed.clear();
         self.render.blocks.clear();
-        self.touch();
     }
 
     /// 鼠标单击 thinking 折叠行 → toggle 展开（点击目标携带的键直接决定是哪条）
@@ -635,7 +594,8 @@ impl ChatState {
         } else {
             flip(&mut self.tool_expanded, idx);
         }
-        self.touch();
+        // 开合态折在块键的 open 维里：改它等于改这条的内容
+        self.revs.mark(idx);
     }
 
     /// 一批工具卡是否展开（组首索引 + 批内是否含编辑类）
@@ -654,11 +614,12 @@ impl ChatState {
         } else {
             flip(&mut self.tool_groups_open, start);
         }
-        self.touch();
+        // 组头代表整块：组首的版本动了，这一批就重建
+        self.revs.mark(start);
     }
 
     /// 强制设定一张卡的展开态（不走翻转）：批量展开时用，翻转会让「本来就
-    /// 展开的」反而收起来
+    /// 展开的」反而收起来。本函数不推进版本——调用方改完统一 mark
     fn set_tool_open(&mut self, idx: usize, name: &str, open: bool) {
         if is_edit_tool(name) {
             if open {
@@ -700,8 +661,8 @@ impl ChatState {
         if !collapsed.is_empty() {
             for (i, name) in collapsed {
                 self.set_tool_open(i, &name, true);
+                self.revs.mark(i);
             }
-            self.touch();
             return;
         }
         // 明细也全开了：这一下才是收起
@@ -715,7 +676,12 @@ impl ChatState {
 
     pub fn toggle_thinking(&mut self, key: ThinkingKey) {
         flip(&mut self.thinking_expanded, key);
-        self.touch();
+        match key {
+            // 条目上的思考折在它所属的块里，翻它就是改那条的内容
+            ThinkingKey::Entry(idx) => self.revs.mark(idx),
+            // 流式思考不进块缓存（每帧现算），不必登记
+            ThinkingKey::Streaming => {}
+        }
     }
 }
 /// 集合翻转：在里面就移出、不在就插入（工具 / 组 / thinking 各处展开集合共用）

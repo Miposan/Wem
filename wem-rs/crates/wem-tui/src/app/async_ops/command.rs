@@ -10,6 +10,7 @@ use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
 use wem_protocol::agent::stats::StatsSnapshot;
 
 use crate::app::ObserveTarget;
+use crate::daemon_api::SessionLoadError;
 
 /// 执行 lane。相同 lane 的命令严格按提交顺序执行；不同 lane 并发。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -360,7 +361,7 @@ pub(crate) enum CommandOutcome {
     },
     SessionLoaded {
         session_id: String,
-        result: Result<Box<SessionSnapshot>, String>,
+        result: Result<Box<SessionSnapshot>, SessionLoadError>,
     },
     SessionCreated(Result<String, String>),
     SessionDestroyed {

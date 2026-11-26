@@ -1,8 +1,10 @@
-//! 对话区的逐块渲染缓存：块、块键、失效粒度与流式渲染状态。
+//! 对话区的逐块渲染缓存：块、块键、渲染单元与流式渲染状态。
 
 use ratatui::text::Line;
 
-use super::entry::ThinkingKey;
+use super::entry::{ChatEntry, ThinkingKey, ToolCallStatus, group_is_edit, tool_groups};
+use super::state::ChatState;
+use crate::app::render_cache::{CacheKey, Layout};
 
 // ─── 逐块渲染缓存（entries 部分的渲染产物）────────────────────
 //
@@ -17,7 +19,7 @@ use super::entry::ThinkingKey;
 /// 帧内只需 + 块的起始视觉行即得绝对行，无需再查 offsets。
 #[derive(Default)]
 pub struct VisualBlock {
-    pub key: BlockKey,
+    pub key: CacheKey,
     /// 本块的视觉行（markdown 渲染 + gutter + wrap 都已做完）
     pub visual: Vec<Line<'static>>,
     /// thinking 折叠行（相对本块起点的视觉行）
@@ -35,29 +37,6 @@ pub struct VisualBlock {
     pub(crate) animating: bool,
 }
 
-/// 块的重建键：任一字段变化即重建该块。`span` 是块覆盖的 entry 区间
-///（start, len）——结构变化（条目插入/合并成组）会让它变，保证对齐不串。
-#[derive(Debug, Default, PartialEq, Eq, Clone)]
-pub struct BlockKey {
-    pub width: usize,
-    pub theme: &'static str,
-    /// 块内各条目的内容版本（就地变更 +1）
-    pub revs: Vec<u64>,
-    /// 影响本块渲染的展开态。单条目 = [它自己]；工具批 = [整批是否展开,
-    /// 批内每张卡是否展开]——只记整批的话，点开批里某张卡时键不变、块被
-    /// 复用，画面不动（「点击展开子折叠没反应」正是这个）
-    pub open: Vec<bool>,
-    /// 块覆盖的 entry 区间 (start, len)
-    pub span: (usize, usize),
-    /// 秒级时间戳：**仅当块含运行中的工具卡时才参与比较**（卡上耗时文本一秒一变，
-    /// 需要每秒重建该块）；静态块恒为 0，不因此重建
-    pub secs: u64,
-    /// 块首要不要空一行（与前一块的种类决定，见 ui::chat 的空行规则）。
-    /// 空行算块自己的首行、不算前一块的尾巴——块是独立缓存的，尾巴依赖
-    /// 「下一块是谁」就等于把缓存键绑到邻居身上
-    pub lead_blank: bool,
-}
-
 /// 逐块渲染缓存的容器（挂在 ChatState 上，render_view 每帧重建）
 #[derive(Default)]
 pub struct ChatRender {
@@ -68,43 +47,9 @@ pub struct ChatRender {
     /// 不再扫全量块做过滤
     pub(crate) animating: Vec<usize>,
     /// 构造块键的复用缓冲：键没变的块不该因为「算了一次键」而分配两个 Vec
-    pub(crate) key_scratch: BlockKey,
-    /// 上一次重建时的宽度 / 主题：变了就整份失效（键里含这两项）
-    pub(crate) width: usize,
-    pub(crate) theme: &'static str,
-}
-
-/// 块级缓存的失效粒度。
-///
-/// 分三档是因为代价差得远：`Clean` 只需看一眼逐秒的动画块；`Entries` 只重建
-/// 命中的那几块（二分定位）；`All` 要重切区块并逐块比键。写入方按「我到底
-/// 改了哪一条」如实报，别一律报 `All`——那等于没有粒度
-#[derive(Default)]
-pub(crate) enum Dirty {
-    /// 没变
-    #[default]
-    Clean,
-    /// 只有这几条被就地改动（消费方排序去重）
-    Entries(Vec<usize>),
-    /// 结构变了：新增 / 删除 / 重排 / 展开集合变化
-    All,
-}
-
-impl Dirty {
-    /// 记录「第 idx 条被就地改动」
-    pub(super) fn entry(&mut self, idx: usize) {
-        match self {
-            Dirty::All => {}
-            Dirty::Entries(v) => v.push(idx),
-            Dirty::Clean => *self = Dirty::Entries(vec![idx]),
-        }
-    }
-
-    /// 这一帧有没有东西要重建（测试用）
-    #[cfg(test)]
-    pub(crate) fn is_clean(&self) -> bool {
-        matches!(self, Dirty::Clean)
-    }
+    pub(crate) key: CacheKey,
+    /// 上一次重建时的版面环境：变了就整份失效（键里含这两项）
+    pub(crate) layout: Layout,
 }
 
 /// 渲染单元：一个非工具条目，或一个工具组（组首 + 组员）——逐块缓存的粒度。
@@ -117,6 +62,111 @@ pub(crate) struct Region {
     pub(crate) start: usize,
     pub(crate) len: usize,
     pub(crate) lead_blank: bool,
+}
+
+/// 把 entries 切成渲染单元（工具组整组算一个，其余条目各一个），填进复用
+/// 缓冲。规则：**前后都是工具卡时不空行，其余情况空一行**——连续的读 / 搜 /
+/// 跑本来就是一件事的步骤，中间的空行只是把屏占满
+pub(crate) fn fill_regions(entries: &[ChatEntry], out: &mut Vec<Region>) {
+    out.clear();
+    let groups = tool_groups(entries);
+    let is_tool = |i: Option<usize>| {
+        i.and_then(|i| entries.get(i))
+            .is_some_and(|e| matches!(e, ChatEntry::ToolCard { .. }))
+    };
+    let mut i = 0;
+    while i < entries.len() {
+        match groups.get(i).copied().flatten() {
+            Some((start, len)) if start == i => {
+                // 组本身就是一串工具卡：前一块也是工具卡时不空行
+                out.push(Region {
+                    start,
+                    len,
+                    lead_blank: i > 0 && !is_tool(i.checked_sub(1)),
+                });
+                i += len;
+            }
+            Some(_) => i += 1, // 组员（正常不会走到：组首已按 len 跳过）
+            None => {
+                out.push(Region {
+                    start: i,
+                    len: 1,
+                    lead_blank: i > 0 && !(is_tool(Some(i)) && is_tool(i.checked_sub(1))),
+                });
+                i += 1;
+            }
+        }
+    }
+}
+
+/// 第 idx 条属于哪一块（regions 按 start 升序且首尾相接，二分即得）
+pub(crate) fn block_of(regions: &[Region], idx: usize) -> Option<usize> {
+    let i = regions.partition_point(|r| r.start <= idx).checked_sub(1)?;
+    let region = regions.get(i)?;
+    (idx < region.start + region.len).then_some(i)
+}
+
+/// 块内有没有运行中的工具卡：只有这种块需要逐秒重建（卡上耗时一秒一变）
+pub(crate) fn region_animating(entries: &[ChatEntry], region: &Region) -> bool {
+    entries[region.start..region.start + region.len]
+        .iter()
+        .any(|e| {
+            matches!(
+                e,
+                ChatEntry::ToolCard {
+                    status: ToolCallStatus::Running,
+                    ..
+                }
+            )
+        })
+}
+
+/// 就地算出块的重建键，填进 out。
+///
+/// 写成「填进 out」而不是「返回新键」，是因为比较也要一次键：每个键自带两个
+/// Vec，全量比较时每个块都分配一次，长对话里就是每帧几毫秒的无谓开销
+pub(crate) fn fill_key(
+    chat: &ChatState,
+    region: &Region,
+    layout: Layout,
+    now: u64,
+    out: &mut CacheKey,
+) {
+    out.layout = layout;
+    out.revs.clear();
+    out.revs
+        .extend((region.start..region.start + region.len).map(|i| chat.revs.rev(i)));
+    out.open.clear();
+    if region.len > 1 {
+        out.open.push(chat.group_open(
+            region.start,
+            group_is_edit(&chat.entries, region.start, region.len),
+        ));
+        // 批内每张卡的开合也要进键：否则点开子卡时键不变、块被复用
+        out.open
+            .extend(
+                (region.start..region.start + region.len).map(|i| match chat.entries.get(i) {
+                    Some(ChatEntry::ToolCard { name, .. }) => chat.tool_open(i, name),
+                    _ => false,
+                }),
+            );
+    } else {
+        out.open.push(match chat.entries.get(region.start) {
+            Some(ChatEntry::ToolCard { name, .. }) => chat.tool_open(region.start, name),
+            Some(ChatEntry::AssistantText { .. }) => {
+                chat.thinking_open(ThinkingKey::Entry(region.start))
+            }
+            _ => false,
+        });
+    }
+    out.span = (region.start, region.len);
+    // 含运行中工具卡的块才带上秒级戳（耗时文本一秒一变）；其余恒 0，不因此重建
+    out.secs = if region_animating(&chat.entries, region) {
+        now
+    } else {
+        0
+    };
+    out.lead_blank = region.lead_blank;
 }
 
 /// 流式正文的增量渲染状态（挂在 ChatState 上，ui::streaming 每帧维护）。

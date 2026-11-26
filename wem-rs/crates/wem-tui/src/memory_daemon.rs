@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use super::daemon_api::{DaemonApi, StartChatRequest};
+use super::daemon_api::{DaemonApi, SessionLoadError, StartChatRequest};
 use wem_agent::agent::SessionManager;
 use wem_protocol::agent::event::AgentEvent;
 use wem_protocol::agent::permission::ApprovalDecision;
@@ -166,11 +166,19 @@ impl DaemonApi for MemoryDaemon {
         Ok(self.runtime.list_session_summaries(folder))
     }
 
-    async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String> {
+    async fn subscribe_session(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionSnapshot, SessionLoadError> {
         self.runtime
             .session_snapshot(session_id)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|error| match error {
+                wem_agent::agent::sessions::SnapshotError::NotFound(_) => {
+                    SessionLoadError::NotFound
+                }
+                other => SessionLoadError::Failed(other.to_string()),
+            })
     }
 
     async fn agent_history(

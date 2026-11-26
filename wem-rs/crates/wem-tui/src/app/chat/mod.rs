@@ -15,8 +15,8 @@ mod scroll;
 mod state;
 pub mod stream_pacer;
 
-pub use blocks::{BlockKey, ChatRender, FenceRender, StreamingRender, VisualBlock};
-pub(crate) use blocks::{Dirty, Region};
+pub use blocks::{ChatRender, FenceRender, StreamingRender, VisualBlock};
+pub(crate) use blocks::{Region, block_of, fill_key, fill_regions, region_animating};
 pub(crate) use entry::settle_stuck_entries;
 pub use entry::{
     ChatEntry, ThinkingKey, ToolCallStatus, args_description, group_is_edit, summarize_args,

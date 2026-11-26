@@ -13,6 +13,7 @@ use ratatui::layout::Rect;
 use wem_protocol::agent::session::SessionRoster;
 use wem_protocol::agent::snapshot::TaskOutputResult;
 
+use crate::app::render_cache::{Revs, VisualCache};
 use crate::app::{ChatView, ScrollState};
 
 /// 观察目标：主视图（聊天）/ 某个子 agent / 某个后台任务
@@ -83,11 +84,11 @@ pub struct UnitsState {
     pub task_chars: usize,
     /// 任务输出已读字符数（增量拉取起点；进任务视图清零）
     pub task_offset: usize,
-    /// 任务输出的视觉行缓存（与对话视图同一套：键不匹配才重建）
-    pub task_cache: crate::app::visual_cache::VisualCache,
-    /// 任务输出内容版本（写入时 +1；缓存键的一部分——手写 dirty 布尔漏置位
-    /// 就会永远不重建，版本号也一样要靠写入方，但它与「内容变了」是同一个动作）
-    task_version: u64,
+    /// 任务输出的视觉行缓存（与对话块共用同一套键与失效机制：键不匹配才重建）
+    pub task_cache: VisualCache,
+    /// 任务输出的内容版本：整份输出算一个单元（它没有分块，输出一变就整份重排），
+    /// 所以表里只有 0 号
+    task_revs: Revs,
     /// 上次任务输出拉取时刻（运行中限频：每秒一次）
     pub task_fetched_at: Option<Instant>,
 
@@ -109,8 +110,8 @@ impl UnitsState {
             task_text: String::new(),
             task_chars: 0,
             task_offset: 0,
-            task_cache: crate::app::visual_cache::VisualCache::default(),
-            task_version: 0,
+            task_cache: VisualCache::default(),
+            task_revs: Revs::units(1),
             task_fetched_at: None,
             bar_area: None,
             bar_segments: Vec::new(),
@@ -266,16 +267,16 @@ impl UnitsState {
         }
     }
 
-    /// 任务输出内容版本（缓存键；渲染层读它）
-    pub fn task_version(&self) -> u64 {
-        self.task_version
+    /// 任务输出的内容版本（缓存键的版本维；渲染层读它）
+    pub fn task_rev(&self) -> u64 {
+        self.task_revs.rev(0)
     }
 
     /// 任务输出写入（快照替换 / 增量追加共用）
     pub fn set_task_text(&mut self, text: String) {
         self.task_chars = text.chars().count();
         self.task_text = text;
-        self.task_version += 1;
+        self.task_revs.mark(0);
     }
 
     /// 任务输出追加（长跑防无限增长：超限保留尾部——offset 是自任务开始
@@ -299,7 +300,7 @@ impl UnitsState {
             self.task_text.drain(..cut);
             self.task_chars -= skip;
         }
-        self.task_version += 1;
+        self.task_revs.mark(0);
     }
 
     /// 条上点击命中：坐标落在某段内 → 该段的目标
@@ -592,32 +593,38 @@ mod tests {
     use crate::test_support::{roster_entry as entry, roster_with};
 
     /// 任务输出缓存键：内容一变键就变（缓存据此重建）。此前是手写的 dirty
-    /// 布尔——漏置一次就永远显示旧内容，这类「手写失效」正是抽 VisualCache
-    /// 要消掉的东西
+    /// 布尔——漏置一次就永远显示旧内容，这类「手写失效」正是 Revs 要消掉的东西
     #[test]
     fn task_cache_key_follows_content_version() {
-        use crate::app::visual_cache::{VisualCache, VisualKey};
+        use crate::app::render_cache::{CacheKey, Layout};
+        let layout = Layout {
+            width: 80,
+            theme: "fresh",
+        };
         let mut u = UnitsState::new();
-        let v0 = u.task_version();
+        let v0 = u.task_rev();
         u.set_task_text("abc".into());
-        assert_ne!(u.task_version(), v0, "覆盖写入推进版本");
+        assert_ne!(u.task_rev(), v0, "覆盖写入推进版本");
         u.append_task_text("more");
-        let v1 = u.task_version();
+        let v1 = u.task_rev();
 
-        let key = VisualKey::plain(80, v1, "fresh");
+        let key = CacheKey::whole(layout, v1);
         u.task_cache = VisualCache::default();
-        u.task_cache.set(key.clone(), vec![], vec![]);
+        u.task_cache.set(key.clone(), vec![]);
         assert!(u.task_cache.matches(&key), "同版本命中");
         u.append_task_text("!");
-        assert_ne!(u.task_version(), v1, "追加推进版本");
+        assert_ne!(u.task_rev(), v1, "追加推进版本");
         // 用「当前版本的新键」问缓存：内容变了就不该再命中
-        let fresh = VisualKey::plain(80, u.task_version(), "fresh");
+        let fresh = CacheKey::whole(layout, u.task_rev());
         assert!(!u.task_cache.matches(&fresh), "内容变了缓存必须失效");
         // 宽度变同样失效
-        assert!(
-            !u.task_cache
-                .matches(&VisualKey::plain(60, u.task_version(), "fresh"))
-        );
+        assert!(!u.task_cache.matches(&CacheKey::whole(
+            Layout {
+                width: 60,
+                ..layout
+            },
+            u.task_rev()
+        )));
     }
 
     /// 任务输出越限保留尾部，且字符计数与文本始终一致（计数是增量维护的，

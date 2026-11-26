@@ -389,18 +389,32 @@ impl App {
     fn apply_loaded_session(
         &mut self,
         session_id: String,
-        content: Result<Box<SessionSnapshot>, String>,
+        content: Result<Box<SessionSnapshot>, crate::daemon_api::SessionLoadError>,
     ) -> bool {
         let content = match content {
             Ok(content) => content,
-            Err(e) => {
+            Err(crate::daemon_api::SessionLoadError::NotFound) => {
+                self.async_state.pending_load = None;
+                self.reset_to_landing();
+                self.toast = Some((
+                    "会话不存在或已被删除，已返回启动页".to_string(),
+                    std::time::Instant::now(),
+                ));
+                return true;
+            }
+            Err(error @ crate::daemon_api::SessionLoadError::Offline(_)) => {
+                // 连接断开会自动重连，当前视图和 session_id 都保留；把瞬时
+                // 网络故障写成“会话不存在”会让整个界面进入错误的失效状态。
+                self.async_state.pending_load = None;
+                self.toast = Some((format!("{error}，正在重连"), std::time::Instant::now()));
+                return true;
+            }
+            Err(crate::daemon_api::SessionLoadError::Failed(error)) => {
                 self.async_state.pending_load = None;
                 self.main.chat.push_entry(ChatEntry::Error {
-                    text: format!("会话不存在：{e}"),
+                    text: format!("进入会话失败：{error}"),
                 });
-                // 启动页必须看得见失败原因——错误条目在欢迎卡/启动页后面，
-                // 看不见就等于「点了没反应」
-                self.toast = Some((format!("进入会话失败：{e}"), std::time::Instant::now()));
+                self.toast = Some((format!("进入会话失败：{error}"), std::time::Instant::now()));
                 self.picker.close();
                 return true;
             }
@@ -773,6 +787,39 @@ mod tests {
         );
         assert_eq!(app.phase, AppPhase::Idle);
         assert!(app.run_started.is_none(), "收尾后清本轮起点");
+    }
+
+    #[tokio::test]
+    async fn offline_session_load_keeps_the_current_view() {
+        let mut app = crate::test_support::test_app().await;
+        let session_id = app.agent.session_id.clone();
+
+        app.apply_loaded_session(
+            session_id.clone(),
+            Err(crate::daemon_api::SessionLoadError::Offline(
+                "连接已断开".into(),
+            )),
+        );
+
+        assert_eq!(app.agent.session_id, session_id, "断线不销毁当前会话身份");
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("正在重连") && !text.contains("会话不存在"))
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_session_returns_to_landing() {
+        let mut app = crate::test_support::test_app().await;
+
+        app.apply_loaded_session(
+            app.agent.session_id.clone(),
+            Err(crate::daemon_api::SessionLoadError::NotFound),
+        );
+
+        assert!(app.agent.session_id.is_empty(), "失效会话身份必须清掉");
+        assert!(app.landing, "会话不存在时应回到启动页");
     }
 
     /// 回退成功后必须重新拉会话：服务端账本与工作区文件都变了，客户端留着

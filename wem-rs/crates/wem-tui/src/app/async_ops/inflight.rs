@@ -208,7 +208,9 @@ mod tests {
             key: envelope.key,
             outcome: CommandOutcome::SessionLoaded {
                 session_id: session_id.into(),
-                result: Err("not used".into()),
+                result: Err(crate::daemon_api::SessionLoadError::Failed(
+                    "not used".into(),
+                )),
             },
         };
 
@@ -237,7 +239,9 @@ mod tests {
             key: envelope.key,
             outcome: CommandOutcome::SessionLoaded {
                 session_id: "s2".into(),
-                result: Err("not used".into()),
+                result: Err(crate::daemon_api::SessionLoadError::Failed(
+                    "not used".into(),
+                )),
             },
         };
         assert!(
@@ -262,7 +266,9 @@ mod tests {
             key: envelope.key,
             outcome: CommandOutcome::SessionLoaded {
                 session_id: "s2".into(),
-                result: Err("not used".into()),
+                result: Err(crate::daemon_api::SessionLoadError::Failed(
+                    "not used".into(),
+                )),
             },
         };
         assert!(!state.finish(&result), "离开后迟到的结果不落地");

@@ -24,7 +24,7 @@ use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use super::daemon_api::DaemonApi;
+use super::daemon_api::{DaemonApi, SessionLoadError};
 use wem_protocol::agent::event::AgentEvent;
 use wem_protocol::agent::event::AgentStreamEvent;
 use wem_protocol::agent::permission::ApprovalDecision;
@@ -49,7 +49,30 @@ type WsRead = futures_util::stream::SplitStream<
 
 /// daemon 的 JSON-RPC 客户端（连 /ws，断线自动重连）
 /// rpc 响应通道（后台读 task resolve pending 时用）
-type PendingRpc = oneshot::Sender<Result<Value, String>>;
+type PendingRpc = oneshot::Sender<Result<Value, RpcFailure>>;
+
+#[derive(Debug, Clone)]
+enum RpcFailure {
+    Offline(String),
+    Disconnected,
+    Timeout { method: String, seconds: u64 },
+    Rpc { code: i64, message: String },
+    Protocol(String),
+}
+
+impl std::fmt::Display for RpcFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Offline(message) => f.write_str(message),
+            Self::Disconnected => f.write_str("连接已断开"),
+            Self::Timeout { method, seconds } => {
+                write!(f, "请求超时（{seconds}s）：{method}")
+            }
+            Self::Rpc { message, .. } => f.write_str(message),
+            Self::Protocol(message) => f.write_str(message),
+        }
+    }
+}
 
 /// 一条在断线期间发出、等着重连的请求
 struct QueuedRpc {
@@ -149,7 +172,9 @@ impl AgentClient {
 
     /// 发 JSON-RPC 请求，返回反序列化后的结果。
     async fn rpc<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, String> {
-        let value = call(&self.state, method, params).await?;
+        let value = call(&self.state, method, params)
+            .await
+            .map_err(|error| error.to_string())?;
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
 }
@@ -168,7 +193,7 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
         state.connected.store(false, Ordering::Relaxed);
         let mut pending = state.pending.lock().await;
         for (_, tx) in pending.drain() {
-            let _ = tx.send(Err("连接已断开".to_string()));
+            let _ = tx.send(Err(RpcFailure::Disconnected));
         }
         drop(pending);
 
@@ -238,12 +263,19 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
             if v.get("method").is_none()
                 && let Some(tx) = state.pending.lock().await.remove(&id)
             {
-                if let Some(err) = v
-                    .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(|m| m.as_str())
-                {
-                    let _ = tx.send(Err(err.to_string()));
+                if let Some(error) = v.get("error") {
+                    let code = error
+                        .get("code")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(wem_protocol::jsonrpc::INTERNAL_ERROR);
+                    let message = error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("daemon 返回错误");
+                    let _ = tx.send(Err(RpcFailure::Rpc {
+                        code,
+                        message: message.to_string(),
+                    }));
                 } else {
                     let _ = tx.send(Ok(v.get("result").cloned().unwrap_or(Value::Null)));
                 }
@@ -330,7 +362,7 @@ async fn flush_queued(state: &Arc<ConnState>) {
 
 /// 发一条请求，等它的答复。所有要等答复的请求都从这里走：连着就发；没连上就
 /// 攒到连上再发。断线那一刻已经在途的请求不归这里，它们照旧判失败
-async fn call(state: &Arc<ConnState>, method: &str, params: Value) -> Result<Value, String> {
+async fn call(state: &Arc<ConnState>, method: &str, params: Value) -> Result<Value, RpcFailure> {
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     if state.write.lock().await.is_none() {
@@ -347,12 +379,12 @@ async fn wait_in_queue(
     method: &str,
     params: Value,
     tx: PendingRpc,
-    rx: oneshot::Receiver<Result<Value, String>>,
-) -> Result<Value, String> {
+    rx: oneshot::Receiver<Result<Value, RpcFailure>>,
+) -> Result<Value, RpcFailure> {
     {
         let mut queue = state.queued.lock().await;
         if queue.len() >= QUEUE_MAX {
-            return Err("未连接 daemon（重连中）".to_string());
+            return Err(RpcFailure::Offline("未连接 daemon（重连中）".to_string()));
         }
         queue.push(QueuedRpc {
             id,
@@ -364,10 +396,12 @@ async fn wait_in_queue(
     // 放进去的这一刻可能刚好连上了：连上了就立刻发，不等下一次重连
     flush_queued(state).await;
     match tokio::time::timeout(QUEUE_WAIT, rx).await {
-        Ok(result) => result.unwrap_or_else(|_| Err("rpc 通道关闭".to_string())),
+        Ok(result) => {
+            result.unwrap_or_else(|_| Err(RpcFailure::Protocol("rpc 通道关闭".to_string())))
+        }
         Err(_) => {
             state.queued.lock().await.retain(|queued| queued.id != id);
-            Err("等待重连超时".to_string())
+            Err(RpcFailure::Offline("等待重连超时".to_string()))
         }
     }
 }
@@ -376,16 +410,19 @@ async fn wait_in_queue(
 async fn await_reply(
     state: &Arc<ConnState>,
     id: u64,
-    rx: oneshot::Receiver<Result<Value, String>>,
+    rx: oneshot::Receiver<Result<Value, RpcFailure>>,
     what: &str,
     limit: Duration,
-) -> Result<Value, String> {
+) -> Result<Value, RpcFailure> {
     match tokio::time::timeout(limit, rx).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("rpc 通道关闭".to_string()),
+        Ok(Err(_)) => Err(RpcFailure::Protocol("rpc 通道关闭".to_string())),
         Err(_) => {
             state.pending.lock().await.remove(&id);
-            Err(format!("请求超时（{}s）：{what}", limit.as_secs()))
+            Err(RpcFailure::Timeout {
+                method: what.to_string(),
+                seconds: limit.as_secs(),
+            })
         }
     }
 }
@@ -418,16 +455,16 @@ async fn send_request(
 
 /// 发一帧，受 SEND_TIMEOUT 保护：写锁是全局串行点，一个卡死的发送会冻结所有后续
 /// 请求（见 keepalive 注释）。没连上交回「未连接」
-async fn send_frame(state: &Arc<ConnState>, text: String) -> Result<(), String> {
+async fn send_frame(state: &Arc<ConnState>, text: String) -> Result<(), RpcFailure> {
     let mut write = state.write.lock().await;
     match write.as_mut() {
-        None => Err("未连接 daemon（重连中）".to_string()),
+        None => Err(RpcFailure::Offline("未连接 daemon（重连中）".to_string())),
         Some(sink) => {
             match tokio::time::timeout(SEND_TIMEOUT, sink.send(WsMessage::Text(text.into()))).await
             {
                 Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => Err(format!("rpc 发送失败: {e}")),
-                Err(_) => Err("rpc 发送超时".to_string()),
+                Ok(Err(e)) => Err(RpcFailure::Protocol(format!("rpc 发送失败: {e}"))),
+                Err(_) => Err(RpcFailure::Protocol("rpc 发送超时".to_string())),
             }
         }
     }
@@ -766,15 +803,43 @@ impl DaemonApi for AgentClient {
         serde_json::from_value(r["sessions"].clone()).map_err(|e| e.to_string())
     }
 
-    async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String> {
+    async fn subscribe_session(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionSnapshot, SessionLoadError> {
         self.set_focus(session_id);
-        let r = self
-            .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
-                json!({ "session_id": session_id }),
-            )
-            .await?;
-        let snapshot: SessionSnapshot = serde_json::from_value(r).map_err(|e| e.to_string())?;
+        let value = match call(
+            &self.state,
+            wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
+            json!({ "session_id": session_id }),
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(RpcFailure::Rpc { code, .. }) if code == wem_protocol::jsonrpc::NOT_FOUND => {
+                self.clear_focus();
+                return Err(SessionLoadError::NotFound);
+            }
+            Err(RpcFailure::Rpc { message, .. }) => {
+                return Err(SessionLoadError::Failed(message));
+            }
+            Err(RpcFailure::Protocol(message)) => {
+                return Err(SessionLoadError::Failed(message));
+            }
+            Err(RpcFailure::Offline(message)) => {
+                return Err(SessionLoadError::Offline(message));
+            }
+            Err(RpcFailure::Disconnected) => {
+                return Err(SessionLoadError::Offline("连接已断开".to_string()));
+            }
+            Err(RpcFailure::Timeout { method, seconds }) => {
+                return Err(SessionLoadError::Offline(format!(
+                    "请求超时（{seconds}s）：{method}"
+                )));
+            }
+        };
+        let snapshot = serde_json::from_value::<SessionSnapshot>(value)
+            .map_err(|error| SessionLoadError::Failed(error.to_string()))?;
         // 界面从这一份快照建起来，所以「看到第几条了」就是快照记的那一条
         *self.state.cursor.write().unwrap_or_else(|e| e.into_inner()) = Some((
             snapshot.main_agent.stream_epoch.clone(),

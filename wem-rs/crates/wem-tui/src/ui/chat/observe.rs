@@ -13,7 +13,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::app::visual_cache::VisualKey;
+use crate::app::render_cache::{CacheKey, Layout};
 use crate::app::{App, ObserveTarget};
 use crate::ui::layout::wrap_line;
 use crate::ui::text::{spinner_char, strip_ansi, truncate_width};
@@ -162,12 +162,14 @@ fn render_task(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool
         }
     };
     // 视觉行缓存：内容版本或宽度变了才重建（帧级渲染绝大多数命中——剥 ANSI
-    // 与 wrap 都是 O(n)，不能每帧跑）。与对话视图共用同一套缓存类型，且键里
-    // 带主题名：换主题后颜色不会停在旧主题上
-    let key = VisualKey::plain(
-        area.width as usize,
-        app.units.task_version(),
-        theme::current_name_static(),
+    // 与 wrap 都是 O(n)，不能每帧跑）。与对话块共用同一套键，键里带主题名：
+    // 换主题后颜色不会停在旧主题上
+    let key = CacheKey::whole(
+        Layout {
+            width: area.width as usize,
+            theme: theme::current_name_static(),
+        },
+        app.units.task_rev(),
     );
     if !app.units.task_cache.matches(&key) {
         let text = strip_ansi(&app.units.task_text);
@@ -177,7 +179,7 @@ fn render_task(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool
                 visual.extend(wrap_line(&Line::from(l.to_string()), area.width as usize));
             }
         }
-        app.units.task_cache.set(key, visual, Vec::new());
+        app.units.task_cache.set(key, visual);
     }
     let has_content = !app.units.task_cache.is_empty();
     observe_frame(f, area, &title, running, tick, has_content, |f, content| {

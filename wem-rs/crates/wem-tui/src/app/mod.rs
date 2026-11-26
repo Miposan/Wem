@@ -4,7 +4,8 @@
 //! - root — App 根状态：本体（App / AppPhase / Modal）与它直接持有的三块
 //!   （通信腿 / 环境快照 / 运行态判据）
 //! - chat — 对话：条目、逐块渲染缓存、消息投影、流式显形泵、滚动与选区
-//! - units — 执行单元与观察视图：名册、观察目标、当前视图分派、视觉行缓存
+//! - units — 执行单元与观察视图：名册、观察目标、当前视图分派
+//! - render_cache — 渲染缓存的键与失效：对话块与任务视图共用一套
 //! - session — 会话：列表 / 恢复 / 创建 / 统计，以及启动页
 //! - overlay — 浮层与整块浮起的页面：通用浮层、/config 表单、/context 页
 //! - input — 输入编辑状态与提交前的文本处理
@@ -24,6 +25,7 @@ pub mod input;
 pub mod key_handling;
 pub mod mouse_ops;
 pub mod overlay;
+pub mod render_cache;
 pub mod root;
 pub mod session;
 pub mod tool_display;
@@ -35,7 +37,6 @@ pub use chat::stream_pacer;
 pub use overlay::config_form;
 pub use root::{agent_comm, env};
 pub use session::ops as session_ops;
-pub use units::visual_cache;
 
 // ─── 名字转出 ───────────────────────────────────────────────
 
