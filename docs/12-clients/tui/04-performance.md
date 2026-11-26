@@ -85,11 +85,19 @@ if !cache.matches(&key) { rebuild_everything(); }   // ← 整段历史从头算
 **怎么修**：把缓存的判断范围**缩小到「块」**。给**每一条**一个自己的版本号，缓存判断的时候看「这一块覆盖的那几条的版本号」：
 
 ```rust
-// app/chat/state.rs —— 每条消息一个版本号
-pub entry_rev: Vec<u64>,   // 每一条都有一个版本号
+// app/chat/state.rs —— 每条消息一个版本号（Revs，定义在 app/render_cache.rs）
+pub(crate) revs: Revs,     // 每一条都有一个版本号
 
-// app/chat/blocks.rs —— 块的标记里放进「这一块内各条目的版本号」
-struct BlockKey { revs: Vec<u64>, width, theme, open, span, secs, .. }
+// app/render_cache.rs —— 块的标记（CacheKey）里放进「这一块内各条目的版本号」，
+// 键由 app/chat/blocks.rs 的 fill_key 就地算出来
+struct CacheKey {
+    layout: Layout,          // 版面环境：宽 + 主题
+    revs: Vec<u64>,          // 这一块内各条目的版本号
+    span: (usize, usize),    // 这一块覆盖了哪几条
+    open: Vec<bool>,         // 展开态
+    lead_blank: bool,        // 块首要不要空一行
+    secs: u64,               // 仅当这块里有正在跑的工具时才非 0
+}
 ```
 
 追加一条新消息，只有**它自己那个版本号**会变，于是只有**含它的那一块**重新算，别的块的标记没动、整块接着用（连折好的行、可点击的位置一起用）。从「整段历史的代价」降到「变了几块的代价」。

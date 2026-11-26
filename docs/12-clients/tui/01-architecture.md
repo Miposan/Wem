@@ -106,10 +106,7 @@ pub struct App {
 // app/chat/state.rs
 pub fn push_entry(&mut self, entry: ChatEntry) {
     self.entries.push(entry);
-    self.rev_seq += 1;
-    let rev = self.rev_seq;
-    self.entry_rev.push(rev);   // 记下「这条是新版本了」
-    self.touch();               // 打个标记：告诉画屏幕那层「有东西变了」
+    self.revs.push();   // 给这条一个新版本，并登记「结构变了」
 }
 ```
 

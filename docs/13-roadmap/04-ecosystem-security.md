@@ -43,7 +43,7 @@
 
 - **现状**：危险文件清单只有 wem.json / shell rc / 若干配置文件（`safety.rs`），.env、.ssh/、.aws/、.npmrc、.netrc、*.pem 都不在；且 shell 系工具没有路径检查：`cat wem.json`、`cat .env` 在 bypass 下全部放行，密钥进上下文再落盘。
 - **动作**：补全敏感文件名与目录清单（.env*、.ssh/**、.aws/**、.npmrc、.netrc、*.pem、*.key）；shell 命令做读取侧识别（cat/type/Get-Content 命中敏感路径 → Confirm）。
-- **落点**：permission/safety.rs、permission/danger.rs。
+- **落点**：permission/{safety,danger}.rs。
 - **验收**：`shell_exec "cat .env"` 触发询问；read_file 读 .ssh/id_rsa 触发询问（即使 bypass）。
 
 ## 3.3 声明式扩展面

@@ -59,7 +59,7 @@
 // app/chat/state.rs
 pub fn update_sub_agent(&mut self, id, f) -> bool {
     // f 返回「到底改没改」
-    if f(&mut self.entries[idx]) { self.mark_entry(idx); true } else { false }
+    if f(&mut self.entries[idx]) { self.revs.mark(idx); true } else { false }
 }
 ```
 

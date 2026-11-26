@@ -105,9 +105,10 @@ pub fn wrap_line(line: &Line, width: usize) -> Vec<Line> {
 ```rust
 // ui/chat/view.rs（做了简化）
 fn ensure_blocks(chat, tick, width) {
-    let regions = regions(&chat.entries);          // 先把对话切成块
+    fill_regions(&chat.entries, &mut regions);     // 先把对话切成块（结构变了才重切）
     for (i, region) in regions.iter().enumerate() {
-        let key = block_key(chat, region, width);
+        // 键的构造在 app/chat/blocks.rs：就地填进复用缓冲
+        fill_key(chat, region, layout, now, &mut key);
         if chat.render.blocks[i].key != key {      // 标记变了，才重新算
             chat.render.blocks[i] = build_block(chat, tick, width, region);
         }
@@ -119,24 +120,34 @@ fn ensure_blocks(chat, tick, width) {
 这个「标记」里放些什么呢？放**所有会影响这一块长相的东西**：
 
 ```rust
-// app/chat/state.rs
-struct BlockKey {
-    width: usize,          // 终端宽度变了 → 要重新折行
-    theme: &'static str,   // 换了配色主题 → 颜色要变
+// app/render_cache.rs
+struct CacheKey {
+    layout: Layout,        // 版面环境：宽度 + 主题（宽变了要重新折行，主题变了颜色要变）
     revs: Vec<u64>,        // 这一块里各个条目的「内容版本号」
-    open: Vec<bool>,       // 展开态（工具批：整批 + 批内每张卡，点开子卡也要重建）
     span: (usize, usize),  // 这一块覆盖了哪几条（保证对得上，不会错位）
+    open: Vec<bool>,       // 展开态（工具批：整批 + 批内每张卡，点开子卡也要重建）
+    lead_blank: bool,      // 块首要不要空一行（空行算本块自己的首行）
     secs: u64,             // 秒级的时间戳（仅当这一块里有正在跑的工具时）
+}
+
+// 同一处：版面环境单独一个类型，它一变，所有缓存的视觉行都要重排
+struct Layout {
+    width: usize,
+    theme: &'static str,
 }
 ```
 
 其中**`revs`（内容版本号）是关键**。每当一条消息的内容被改动，就把**它自己**的版本号加一：
 
 ```rust
-// app/chat/state.rs
-fn mark_entry(&mut self, idx: usize) {
-    self.rev_seq += 1;
-    self.entry_rev[idx] = self.rev_seq;   // 这一条变了
+// app/render_cache.rs —— 改哪条 mark 哪条（ChatState 上挂着 revs: Revs）
+fn mark(&mut self, idx: usize) {
+    let Some(slot) = self.revs.get_mut(idx) else { return };
+    self.seq += 1;
+    *slot = self.seq;                                 // 这一条变了
+    if !self.changed.contains(&idx) {
+        self.changed.push(idx);                       // 一并登记进本帧的改动单
+    }
 }
 ```
 
@@ -155,7 +166,7 @@ fn mark_entry(&mut self, idx: usize) {
 
 后来又往前走了两步：
 
-- **失效粒度从「有什么变了」细化到「哪一条变了」**：`Dirty { Clean, Entries(变了的那几条), All }` 三档。只有某几条就地改动时，二分定位到所属的那几块重建；结构真的变了（新增 / 删除 / 重排）才重切区块。块键改为**就地算进复用缓冲**，标记没变的块不再为了「比较一次」分配两个 Vec。
+- **失效粒度从「有什么变了」细化到「哪一条变了」**：改动单是一份 `Changes { structural, units }`——`units` 记就地变了的那几条，`structural` 表示结构真的变了（新增 / 删除 / 重排）。只有某几条就地改动时，二分定位（`block_of`）到所属的那几块重建；结构真的变了才重切区块（`fill_regions`）。块键改为**就地算进复用缓冲**（`fill_key` 填进 `ChatRender::key`），标记没变的块不再为了「比较一次」分配两个 Vec。
 - **「正在跑的工具卡」按索引记名单**：只有名单里的块需要逐秒重建（卡上的耗时一秒一变），不再每帧过滤全部块。
 
 实测（debug 构建）：4000 条对话「来一条新消息」的帧从 5.0 毫秒降到 3.4 毫秒；纯打字帧与对话长度无关（200 / 1000 / 4000 条都在 2.3 毫秒上下）。
