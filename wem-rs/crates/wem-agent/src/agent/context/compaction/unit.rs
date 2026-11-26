@@ -79,6 +79,15 @@ pub(crate) fn compact_line_tokens(context_budget: u32, compact_threshold: f32) -
     (context_budget as f32 * compact_threshold) as u32
 }
 
+/// 摘要目标：压完要落到的用量（窗口的一半）。机械压缩只丢过程、正文一条不删，
+/// 而正文本身就可能占掉大半个窗口——所以「离压缩线还差一个热区」并不等于
+/// 「压够了」，压完仍高于这里就该把正文交给摘要去压。留一半的道理：热区就是
+/// 压完剩下的那一段，它还要接着长；压完仍占着半个窗口以上，下一步很快就会
+/// 又贴到线上，等于每步压一次、缓存每步失效。
+pub(crate) fn summary_target_tokens(context_budget: u32) -> u32 {
+    context_budget / 2
+}
+
 /// 热区：从历史尾部往回收算的 token 窗口。热区之前的内容是压缩范围，
 /// 热区边界就是范围边界——机械摘要与 LLM 摘要共用这份口径。
 ///
@@ -103,6 +112,14 @@ mod tests {
         let (old, tail) = select_compact_split(&messages, 0).expect("全量切分");
         assert_eq!(old.len(), 2);
         assert!(tail.is_empty(), "空尾合法（keep_tail=0 的手动压缩）");
+    }
+
+    /// 摘要目标是窗口的一半：机械压缩只丢过程、正文还在，压完仍高于这里就该把
+    /// 正文交给摘要，不能停在「离压缩线还差一个热区」就当压够了
+    #[test]
+    fn summary_target_is_half_the_window() {
+        assert_eq!(summary_target_tokens(200_000), 100_000);
+        assert_eq!(summary_target_tokens(32_000), 16_000);
     }
 
     /// 热区由压缩线推导，不给第二个旋钮：阈值 85% → 热区 = 窗口的 15%

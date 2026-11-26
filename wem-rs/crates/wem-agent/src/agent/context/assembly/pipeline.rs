@@ -3,8 +3,9 @@
 //! 顺序：⓪ Step 边界应用（后台压缩就绪结果）
 //!      ① 采集环境、加载说明书、解析工具、组装 System
 //!      ② 纯组装有序 ContextEntry，并对完整输入做预算预判
-//!      ③ 超压缩线（compact_threshold）先机械折叠，装得下再挂后台摘要，
-//!        仅窗口上限（context_budget）装不下时才同步压缩
+//!      ③ 超压缩线（compact_threshold）先机械折叠；压完仍高于窗口一半，或
+//!        机械折叠本身压不下去，就把正文交给摘要——装得下窗口时挂后台，
+//!        仅窗口上限（context_budget）装不下时才同步等一次
 //!      ④ 全量计量与压缩效果记录
 //!
 //! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
@@ -16,7 +17,9 @@ use super::composer::{self, CompositionInput};
 use super::environment::collect_environment;
 use crate::agent::context::compaction::compact::SummaryRequest;
 use crate::agent::context::compaction::masking;
-use crate::agent::context::compaction::unit::{compact_line_tokens, hot_window_tokens};
+use crate::agent::context::compaction::unit::{
+    compact_line_tokens, hot_window_tokens, summary_target_tokens,
+};
 use crate::agent::context::manager::ContextPreview;
 use crate::agent::context::metering::usage::estimate_tokens;
 use crate::agent::context::{
@@ -186,7 +189,13 @@ pub(crate) async fn assemble(
     // 它改前缀，平时动它等于每轮都付一次缓存重建
     let hot_tokens = hot_window_tokens(cm.context_budget(), cm.policy().compact_threshold);
     let compact_line = compact_line_tokens(cm.context_budget(), cm.policy().compact_threshold);
+    // 机械压缩能丢多少是有限的：它只丢过程（工具输出与推理），正文一条不删，
+    // 而正文本身就可能吃掉大半个窗口。所以「离压缩线还差一个热区」只说明这次
+    // 压完不贴线，不说明压够了——再补一条：压完还得落到窗口一半以下，否则这次
+    // 压缩没换来余地，交给摘要去压正文
+    let summary_target = summary_target_tokens(cm.context_budget());
     let mut mechanical_tried = false;
+    let mut mechanical_applied = false;
     let mut previous_estimate = None;
     let composition = loop {
         let composition =
@@ -197,7 +206,9 @@ pub(crate) async fn assemble(
         // 触发判据 = 用户看到的那个数（provider 校准后的占用）：provider 记的
         // token 常比本地估算多，只信估算会「显示 91%、压缩线 85% 却一次都没触发」
         let used = estimated.max(cm.context_used());
-        if used <= compact_line {
+        // 停手：低于压缩线；且刚做过机械压缩时，还得看它有没有压到窗口一半以下
+        // ——没压到就继续走后面的摘要分支，不在这里收工
+        if used <= compact_line && !(mechanical_applied && used > summary_target) {
             break composition;
         }
         // 范围 = 热区之前。热区盖满整段历史时没有范围可压
@@ -230,6 +241,7 @@ pub(crate) async fn assemble(
                 );
                 if cm.apply_compact(fold, &persist)? {
                     compacted = true;
+                    mechanical_applied = true;
                     continue;
                 }
             }
