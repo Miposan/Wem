@@ -384,7 +384,7 @@ pub(crate) fn load_tui_state() -> TuiState {
         .unwrap_or_default()
 }
 
-// ─── 会话恢复重建（从 mod.rs 迁入）─────────────────────────
+// ─── 会话恢复重建 ──────────────────────────────────────────
 
 const HISTORY_INITIAL_MESSAGES: usize = 160;
 const HISTORY_INITIAL_BYTES: usize = 192 * 1024;

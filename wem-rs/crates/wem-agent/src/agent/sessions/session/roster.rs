@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex, broadcast};
 
-use wem_protocol::agent::config::{AgentKind, main_agent_key};
+use wem_protocol::agent::config::{AgentKind, MAIN_AGENT_ID, main_agent_key};
 use wem_protocol::agent::context::{
     ContextEntry as SnapshotEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
     ContextTokenUsage, ContextToolDefinition, ContextToolSet,
@@ -23,7 +23,6 @@ use wem_protocol::agent::snapshot::{
 use crate::agent::context::effective_context_budget;
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::PendingInteraction;
-use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::sessions::types::SnapshotError;
 
 use crate::agent::tools::ToolRole;
@@ -80,8 +79,8 @@ impl Session {
     /// send_to_sub_agent 主→子、release_agent、task_terminate）。id 命中优先；
     /// 否则按名字唯一匹配；都没有返回 None。主 agent 无名，只能按 "main" 命中
     pub(super) async fn resolve_agent(&self, needle: &str) -> Option<String> {
-        if needle == MAIN_ACTOR {
-            return Some(MAIN_ACTOR.to_string());
+        if needle == MAIN_AGENT_ID {
+            return Some(MAIN_AGENT_ID.to_string());
         }
         if self.sub_agents.contains_key(needle) {
             return Some(needle.to_string());
@@ -123,8 +122,8 @@ impl Session {
 
     /// 成员的展示标签：有名用「名字」，无名回退 id。通知文案用
     pub(super) async fn agent_label(&self, agent_id: &str) -> String {
-        if agent_id == MAIN_ACTOR {
-            return MAIN_ACTOR.to_string();
+        if agent_id == MAIN_AGENT_ID {
+            return MAIN_AGENT_ID.to_string();
         }
         let Some(entry) = self.sub_agents.get(agent_id).map(|e| e.value().clone()) else {
             return agent_id.to_string();
@@ -190,7 +189,7 @@ impl Session {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<AgentHistoryPage, SnapshotError> {
-        let log = if agent_id == MAIN_ACTOR {
+        let log = if agent_id == MAIN_AGENT_ID {
             self.agent_message_log()
         } else {
             self.deps.agent_message_log(agent_id)
@@ -201,7 +200,7 @@ impl Session {
 
     /// 组装下一次 Step 的只读上下文预览。
     pub async fn context_snapshot(&self, agent_id: &str) -> Result<ContextSnapshot, String> {
-        let (runtime, tool_role) = if agent_id == MAIN_ACTOR {
+        let (runtime, tool_role) = if agent_id == MAIN_AGENT_ID {
             (self.runtime(), ToolRole::Main)
         } else {
             let entry = self
@@ -227,13 +226,8 @@ impl Session {
                 .models
                 .read()
                 .unwrap_or_else(|error| error.into_inner());
-            let model = if agent_config.model.is_empty() {
-                registry.default_model().to_string()
-            } else {
-                agent_config.model.clone()
-            };
-            let model_window = registry.context_budget(&model);
-            (model, model_window)
+            let (model, model_window) = registry.resolve_window(&agent_config.model);
+            (model.to_string(), model_window)
         };
         let context_budget = {
             let limits = self
@@ -242,7 +236,7 @@ impl Session {
                 .read()
                 .unwrap_or_else(|error| error.into_inner());
             effective_context_budget(
-                if agent_id == MAIN_ACTOR {
+                if agent_id == MAIN_AGENT_ID {
                     AgentKind::Main
                 } else {
                     AgentKind::Sub
@@ -341,7 +335,7 @@ impl Session {
         limit: usize,
     ) -> Result<AgentSnapshot, SnapshotError> {
         let history = self.agent_history(agent_id, cursor, limit).await?;
-        let (kind, parent, name, summary, runtime) = if agent_id == MAIN_ACTOR {
+        let (kind, parent, name, summary, runtime) = if agent_id == MAIN_AGENT_ID {
             (
                 AgentKind::Main,
                 None,
@@ -358,7 +352,7 @@ impl Session {
             let entry = entry.lock().await;
             (
                 AgentKind::Sub,
-                Some(MAIN_ACTOR.to_string()),
+                Some(MAIN_AGENT_ID.to_string()),
                 entry.name.clone(),
                 entry.summary.clone(),
                 entry.runtime.clone(),
@@ -471,7 +465,7 @@ impl Session {
         let mut running_tasks: std::collections::HashMap<String, u32> =
             std::collections::HashMap::new();
         for task in self.execution.tasks.list() {
-            if matches!(task.status, crate::agent::tasks::TaskStatus::Running) {
+            if !task.status.is_terminal() {
                 *running_tasks.entry(task.agent_id.clone()).or_default() += 1;
             }
         }
@@ -511,13 +505,13 @@ impl Session {
         }
         let roster = SessionRoster {
             main_agent: RosterEntry {
-                id: MAIN_ACTOR.to_string(),
-                agent_id: Some(MAIN_ACTOR.to_string()),
+                id: MAIN_AGENT_ID.to_string(),
+                agent_id: Some(MAIN_AGENT_ID.to_string()),
                 name: String::new(),
                 summary: main_status.clone(),
                 status: main_status,
                 model: main_model,
-                running_tasks: running_tasks.get(MAIN_ACTOR).copied().unwrap_or(0),
+                running_tasks: running_tasks.get(MAIN_AGENT_ID).copied().unwrap_or(0),
             },
             sub_agents,
             tasks: self
@@ -594,7 +588,7 @@ impl Session {
 
     /// 完整会话快照：Session 元数据 + 主 Agent 的原子快照。
     pub async fn snapshot(&self) -> Result<SessionSnapshot, SnapshotError> {
-        let main_agent = self.agent_snapshot(MAIN_ACTOR, None, 100).await?;
+        let main_agent = self.agent_snapshot(MAIN_AGENT_ID, None, 100).await?;
         Ok(SessionSnapshot {
             session_id: self.id.clone(),
             folder: self.folder.clone(),

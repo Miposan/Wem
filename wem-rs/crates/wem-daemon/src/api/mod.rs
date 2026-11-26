@@ -5,8 +5,7 @@
 //! - error — 领域错误 ↔ JSON-RPC 错误码，全 crate 唯一的翻译处
 //!
 //! 唯一的 method → 处理函数的路由表是本文件的 dispatch：wem_protocol::rpc::methods 的方法名
-//! 常量是唯一来源，每个方法名一条臂。没有按前缀猜归属的第二张表——名字漂移吃过两次
-//! （客户端发 session.create、daemon 只认 sessions.create，两边都静默失败）。
+//! 常量是唯一来源，每个方法名一条臂。没有按前缀猜归属的第二张表。
 //!
 //! 四个订阅方法在这张表里也各有一条臂：它们要动这条连接自己的转发任务，所以
 //! 回包由 stream 直接拼（错误码仍走 api::error）。
@@ -27,6 +26,9 @@ use methods::{
 };
 use wire::connection::Connection;
 use wire::{reply, stream};
+
+/// 一次回多少条历史：agent.history 与 agent.subscribe 共用的缺省（客户端不传 limit 时）
+pub(crate) const DEFAULT_HISTORY_LIMIT: u64 = 100;
 
 /// 一条请求的出路：按方法名找处理函数，应答按请求 id 编号。
 pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -> Response {
@@ -109,8 +111,8 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         // ─── 设置与语音（settings.* / audio.*）───────────────────
         m::SETTINGS_GET => reply::answer(id, settings::get(&state.settings)),
         m::SETTINGS_SET => reply::answer(id, settings::set(&params, &state.settings)),
-        m::AUDIO_STATUS => reply::answer(id, audio::status(&state.daemon)),
-        m::AUDIO_TRANSCRIBE => reply::answer(id, audio::transcribe(&params, &state.daemon).await),
+        m::AUDIO_STATUS => reply::answer(id, audio::status()),
+        m::AUDIO_TRANSCRIBE => reply::answer(id, audio::transcribe(&params).await),
         m::AUDIO_CONFIG_READ => reply::answer(id, audio::config_read()),
         m::AUDIO_CONFIG_WRITE => {
             reply::answer(id, audio::config_write(&params, &state.daemon).await)
@@ -138,7 +140,6 @@ mod tests {
 
     use wem_agent::agent::SessionManager;
     use wem_agent::agent::tools::{McpManager, ToolRegistry};
-    use wem_protocol::agent::audio::AudioConfig;
     use wem_protocol::jsonrpc::{Id, METHOD_NOT_FOUND, Request};
 
     use super::*;
@@ -156,7 +157,6 @@ mod tests {
                     Arc::new(McpManager::new()),
                     Arc::new(ToolRegistry::new()),
                 ),
-                audio: Arc::new(RwLock::new(AudioConfig::default())),
                 agent_defaults: Arc::new(RwLock::new(AgentDefaults::default())),
             }),
             knowledge: Knowledge::load(&home.join("workspaces.json")),
@@ -184,8 +184,7 @@ mod tests {
 
     /// 协议表里的每个方法名都要路由到处理函数。路由表按字符串 match，编译器看不见
     /// 少了一条臂，漏掉的方法客户端只收到「未知 method」，没有任何编译期信号——
-    /// 名字漂移已经静默失败过两次（见 wem_protocol::rpc 的文件头），这条盯
-    /// 「表里有名字、daemon 没路由」。
+    /// 这条盯「表里有名字、daemon 没路由」。
     /// 参数一律给空对象：每个方法都会走到解参数那一步，交出什么错误都行，
     /// 只有「未知 method」是不允许的。
     #[tokio::test]

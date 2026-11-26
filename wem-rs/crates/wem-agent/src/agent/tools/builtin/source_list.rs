@@ -31,7 +31,7 @@ impl Tool for SourceList {
     fn prompt(&self) -> &str {
         "List installed sources before choosing a capability area.\n\
          Use source_get with the returned source id when you need operations, details, \
-         or the reason an operation is unavailable."
+         or the reason a source is not ready."
     }
 
     fn summary(&self, _args: &Value, result: &ToolResult) -> String {

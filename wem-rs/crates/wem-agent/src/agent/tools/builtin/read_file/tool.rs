@@ -39,10 +39,12 @@ struct FileReadArgs {
 struct FileReadEntry {
     /// File path (absolute or relative to working dir)
     path: String,
-    /// Start line (1-based, default 1)
+    /// Start line (1-based, default 1). For a path under this session's tool-artifact
+    /// dir (spilled tool output) offset counts characters instead of lines
     #[serde(default)]
     offset: Option<usize>,
-    /// Max lines to read (default 4000)
+    /// Max lines to read (default 4000). For a tool artifact: max characters
+    /// (default 8000, never more than one tool result may carry)
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -67,6 +69,9 @@ impl Tool for FileRead {
          - Paths are relative to the working dir, or absolute.\n\
          - Use `offset` and `limit` to read specific line ranges for large files.\n\
          - Output format: `<line_no>\\t<content>` (1-based). Reference line numbers when using apply_patch.\n\
+         - A path under this session's tool-artifact dir (spilled tool output) is read by \
+         character range instead of lines: `offset`/`limit` count characters, and the result \
+         says which range you got plus the offset to continue from.\n\
          - Image files (png/jpg/jpeg/gif/webp) are returned as images (oversized ones\n\
            are auto-downscaled at projection; hard gate 50 MB), viewable by multimodal\n\
            models; offset/limit do not apply to them.\n\
@@ -259,5 +264,32 @@ mod tests {
         assert_eq!(result.content.lines().count(), DEFAULT_MAX_LINES + 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 二进制落盘产物（save_binary 的图片）与文本产物同住一个目录：图片仍走图片
+    /// 通道，不能被按字符范围当正文读成一坨乱码
+    #[tokio::test]
+    async fn binary_artifact_still_goes_through_the_image_channel() {
+        let mut ctx = test_support::test_ctx(&std::env::temp_dir());
+        ctx.ident.session_id = format!("artifact-image-{}", uuid::Uuid::new_v4().simple());
+        let dir = wem_protocol::paths::session_dir(&ctx.ident.session_id).join("tools");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png");
+        std::fs::write(&path, b"fake-png-bytes").unwrap();
+
+        let result = FileRead
+            .execute(
+                serde_json::json!({"files": [{"path": path.to_string_lossy()}]}),
+                &ctx,
+            )
+            .await;
+
+        assert_eq!(
+            result.images,
+            vec![path.to_string_lossy().into_owned()],
+            "{}",
+            result.content
+        );
+        let _ = std::fs::remove_dir_all(wem_protocol::paths::session_dir(&ctx.ident.session_id));
     }
 }

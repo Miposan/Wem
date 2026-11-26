@@ -6,6 +6,9 @@
 
 use serde_json::Value;
 
+/// MCP server 上装密钥的两处字段名：键名留着（用户要知道配了哪些），值一律不外发
+const MCP_SECRET_FIELDS: [&str; 2] = ["env", "headers"];
+
 /// 一份密钥值打码：非空则换成 *** + 尾 4 位（原文不发给任何客户端）
 fn mask_secret(v: &mut Value) {
     if let Some(k) = v.as_str()
@@ -23,31 +26,25 @@ fn mask_secret(v: &mut Value) {
     }
 }
 
-/// 配置段（agent 或 audio）里 providers[].api_key 全部打码
-pub(crate) fn mask_provider_keys(section: &mut Value) {
-    let Some(providers) = section.get_mut("providers").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for p in providers {
-        if let Some(k) = p.get_mut("api_key") {
-            mask_secret(k);
+/// 配置段（agent 或 audio）里的密钥全部打码：providers[].api_key，与
+/// mcp_servers[].env / headers 的值。audio 段没有 mcp_servers，那一半扫不到东西
+pub(crate) fn mask_secrets(section: &mut Value) {
+    if let Some(providers) = section.get_mut("providers").and_then(Value::as_array_mut) {
+        for provider in providers {
+            if let Some(key) = provider.get_mut("api_key") {
+                mask_secret(key);
+            }
         }
     }
-}
-
-/// 配置段（agent）里 mcp_servers[].env / headers 的值全部打码：键名留着
-/// （用户要知道配了哪些），值一律不外发
-pub(crate) fn mask_mcp_secrets(section: &mut Value) {
-    let Some(servers) = section.get_mut("mcp_servers").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for server in servers {
-        for field in ["env", "headers"] {
-            let Some(map) = server.get_mut(field).and_then(Value::as_object_mut) else {
-                continue;
-            };
-            for value in map.values_mut() {
-                mask_secret(value);
+    if let Some(servers) = section.get_mut("mcp_servers").and_then(Value::as_array_mut) {
+        for server in servers {
+            for field in MCP_SECRET_FIELDS {
+                let Some(map) = server.get_mut(field).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                for value in map.values_mut() {
+                    mask_secret(value);
+                }
             }
         }
     }
@@ -95,7 +92,7 @@ pub(crate) fn restore_mcp_secrets(servers: &mut Value, old_section: &Value) -> R
     for (index, server) in list.iter_mut().enumerate() {
         let name = names[index].clone();
         let base = old.and_then(|old| old_server(&name, index, &names, old));
-        for field in ["env", "headers"] {
+        for field in MCP_SECRET_FIELDS {
             let Some(map) = server.get_mut(field).and_then(Value::as_object_mut) else {
                 continue;
             };
@@ -150,13 +147,13 @@ fn server_name(server: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{mask_mcp_secrets, mask_provider_keys, restore_api_keys, restore_mcp_secrets};
+    use super::{mask_secrets, restore_api_keys, restore_mcp_secrets};
     use serde_json::json;
 
     #[test]
     fn provider_keys_mask_and_restore() {
         let mut section = json!({ "providers": [{ "id": "p1", "api_key": "sk-abcdef123456" }] });
-        mask_provider_keys(&mut section);
+        mask_secrets(&mut section);
         assert_eq!(
             section,
             json!({ "providers": [{ "id": "p1", "api_key": "***3456" }] })
@@ -194,7 +191,7 @@ mod tests {
             { "name": "hosted", "url": "https://mcp.example.com/mcp",
               "headers": { "Authorization": "Bearer sk-12345" } },
         ]});
-        mask_mcp_secrets(&mut section);
+        mask_secrets(&mut section);
         assert_eq!(
             section,
             json!({ "mcp_servers": [

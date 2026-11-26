@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::secrets::{mask_mcp_secrets, mask_provider_keys, restore_api_keys, restore_mcp_secrets};
+use super::secrets::{mask_secrets, restore_api_keys, restore_mcp_secrets};
 use crate::api::error::{AppError, map_snapshot_error};
 use crate::api::wire::connection::WsState;
 use crate::api::wire::reply::{decode, to_value};
@@ -18,17 +18,6 @@ struct ProbeProvider {
     base_url: String,
     #[serde(default)]
     api_key: Option<String>,
-}
-
-/// 已保存的 providers（读 wem.json；读不到按空列表处理）
-fn saved_provider_infos() -> Vec<wem_protocol::agent::provider::ProviderInfo> {
-    let Ok(cfg) = crate::config_file::read_config_value() else {
-        return Vec::new();
-    };
-    let Some(providers) = cfg.get("agent").and_then(|a| a.get("providers")).cloned() else {
-        return Vec::new();
-    };
-    serde_json::from_value(providers).unwrap_or_default()
 }
 
 /// 表单值 + 已保存基底 → 实际探测用的 ProviderInfo。地址和协议用表单当前值
@@ -104,7 +93,7 @@ pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, Ap
         limit: usize,
     }
     fn default_history_limit() -> usize {
-        100
+        crate::api::DEFAULT_HISTORY_LIMIT as usize
     }
     let p: HistoryParams = decode(params)?;
     let page = state
@@ -135,8 +124,7 @@ pub(crate) fn stats(state: &WsState) -> Result<Value, AppError> {
 pub(crate) fn config_read() -> Result<Value, AppError> {
     let mut value = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
     if let Some(agent) = value.get_mut("agent") {
-        mask_provider_keys(agent);
-        mask_mcp_secrets(agent);
+        mask_secrets(agent);
     }
     to_value(json!({ "agent": value.get("agent").cloned().unwrap_or(json!({})) }))
 }
@@ -206,7 +194,7 @@ pub(crate) async fn provider_models(params: &Value) -> Result<Value, AppError> {
         provider: ProbeProvider,
     }
     let p: ProbeParams = decode(params)?;
-    let info = resolve_probe_provider(&p.provider, &saved_provider_infos());
+    let info = resolve_probe_provider(&p.provider, &crate::config_file::load().agent.providers);
     let models = wem_agent::agent::provider::discovery::fetch_model_list(&info)
         .await
         .map_err(AppError::BadRequest)?;

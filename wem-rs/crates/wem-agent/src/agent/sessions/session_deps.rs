@@ -35,7 +35,7 @@ struct SessionHistoryQuery {
 
 impl HistoryQuerySource for SessionHistoryQuery {
     fn search(&self, query: HistoryQuery) -> Result<Vec<ToolHistorySearchHit>, String> {
-        let log_key = if query.agent_id == super::MAIN_ACTOR {
+        let log_key = if query.agent_id == wem_protocol::agent::config::MAIN_AGENT_ID {
             wem_protocol::agent::config::main_agent_key(&query.session_id)
         } else {
             query.agent_id
@@ -187,7 +187,7 @@ mod tests {
         let main = source
             .search(HistoryQuery {
                 session_id: "session-1".into(),
-                agent_id: crate::agent::sessions::MAIN_ACTOR.into(),
+                agent_id: wem_protocol::agent::config::MAIN_AGENT_ID.into(),
                 query: "main-only-needle".into(),
                 limit: 10,
                 context: 0,
@@ -209,7 +209,7 @@ mod tests {
             source
                 .search(HistoryQuery {
                     session_id: "session-1".into(),
-                    agent_id: crate::agent::sessions::MAIN_ACTOR.into(),
+                    agent_id: wem_protocol::agent::config::MAIN_AGENT_ID.into(),
                     query: "sub-only-needle".into(),
                     limit: 10,
                     context: 0,

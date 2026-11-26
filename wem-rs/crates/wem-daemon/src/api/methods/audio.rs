@@ -9,32 +9,23 @@ use serde_json::{Value, json};
 
 use wem_protocol::agent::audio::{AudioError, TranscribeParams, TranscribeResponse};
 
-use super::secrets::{mask_provider_keys, restore_api_keys};
+use super::secrets::{mask_secrets, restore_api_keys};
 use crate::DaemonState;
 use crate::api::error::AppError;
 use crate::api::wire::reply::{decode, decode_base64, to_value};
 
 /// audio.status：当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
-pub(crate) fn status(state: &DaemonState) -> Result<Value, AppError> {
-    let cfg = state
-        .audio
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    to_value(wem_agent::audio::status(&cfg))
+pub(crate) fn status() -> Result<Value, AppError> {
+    to_value(wem_agent::audio::status(&crate::config_file::load().audio))
 }
 
 /// audio.transcribe：整段音频（base64）转成分段文本
-pub(crate) async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
+pub(crate) async fn transcribe(params: &Value) -> Result<Value, AppError> {
     let p: TranscribeParams = decode(params)?;
     let audio = decode_base64(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
-    let cfg = state
-        .audio
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let segments = wem_agent::audio::transcribe(&cfg, &audio)
+    let config = crate::config_file::load();
+    let segments = wem_agent::audio::transcribe(&config.audio, &audio)
         .await
         .map_err(audio_error)?;
     to_value(TranscribeResponse { segments })
@@ -61,7 +52,7 @@ fn audio_error(e: AudioError) -> AppError {
 pub(crate) fn config_read() -> Result<Value, AppError> {
     let mut full = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
     if let Some(audio) = full.get_mut("audio") {
-        mask_provider_keys(audio);
+        mask_secrets(audio);
     }
     to_value(json!({ "audio": full.get("audio").cloned().unwrap_or(json!({})) }))
 }

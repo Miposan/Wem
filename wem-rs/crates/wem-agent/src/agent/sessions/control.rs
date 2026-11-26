@@ -1,7 +1,7 @@
 //! SessionControl — AgentControl 的实现（工具回调面 → 路由到会话）
 //!
 //! 工具执行时只有 session_id 字符串；这里做 id → 会话的解析，具体的池
-//! 操作在 Session（subagent.rs）。依赖倒置：tools 域只认 AgentControl 面，
+//! 操作在 Session（subagents.rs）。依赖倒置：tools 域只认 AgentControl 面，
 //! 不依赖会话域具体类型。持有会话集合的共享句柄（与 SessionManager 同源），
 //! 构造期即可建立，无循环依赖
 
@@ -71,7 +71,7 @@ impl super::agent_tools::AgentControl for SessionControl {
         message: &str,
     ) -> Result<(), String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
-        if from_id == super::MAIN_ACTOR {
+        if from_id == wem_protocol::agent::config::MAIN_AGENT_ID {
             return Err("主 agent 不能使用 send_to_main".to_string());
         }
         s.sub_send_to_main(from_id, message).await

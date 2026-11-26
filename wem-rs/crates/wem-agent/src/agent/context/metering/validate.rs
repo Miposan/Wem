@@ -10,22 +10,22 @@
 
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ToolArtifactRef};
 
-use crate::agent::tools::result::spill_limit_chars;
+use crate::agent::tools::result::tool_message_budget;
 
 /// 截断过长的 tool result（零成本；按字符计数、UTF-8 边界安全）
 ///
-/// 额度就是落盘阈值 spill_limit_chars(窗口) 本身，不另立第二个数字：超过它
-/// 的结果在产出侧已经落盘、正文只剩预览，没超过它的就必须原样发出去。两处
-/// 各拿一个数时出过矛盾——这里原先是按字节分档的 4k/8k/16k，20000–40000 字符
-/// 那一段决定「不落盘」，到出口又被切掉，模型既拿不到全文也拿不到路径，只能
-/// 再读一次同样的文件。
+/// 额度是「一条消息能占多少」= 单条落盘阈值 × 消息里几条结果
+/// （tool_message_budget，产出侧的批级落盘用同一个式子）：没超过单条阈值的结果
+/// 在产出侧就该原样留着，这里也必须原样发出去；超过的在产出侧已经落盘、正文只剩
+/// 预览。两处各拿一个数时出过矛盾——这里原先是按字节分档的 4k/8k/16k，
+/// 20000–40000 字符那一段决定「不落盘」，到出口又被切掉，模型既拿不到全文也拿不到
+/// 路径，只能再读一次同样的文件。
 ///
 /// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标；
 /// 一条消息里多个结果按条公平分配（见 fair_result_limits）。
 /// 只截 Text 子块；Image 子块不截（大小防线在产出侧：read_file 50MB 闸门 +
 /// 投影层缩放，见 read_file/image.rs 的 MAX_IMAGE_BYTES）。
 fn constrain_tool_results(messages: &mut [Message], context_budget: u32) {
-    let limit = spill_limit_chars(context_budget);
     for message in messages
         .iter_mut()
         .filter(|message| message.kind == MessageKind::ToolResult)
@@ -44,6 +44,7 @@ fn constrain_tool_results(messages: &mut [Message], context_budget: u32) {
                 _ => 0,
             })
             .collect();
+        let limit = tool_message_budget(context_budget, lengths.len());
         let limits = fair_result_limits(&lengths, limit);
         for (block, block_limit) in message.content.iter_mut().zip(limits) {
             if let ContentBlock::ToolResult {
@@ -431,8 +432,8 @@ mod tests {
         );
     }
 
-    /// 多个结果仍按条公平分配：两个 30000 字结果平分整条消息的 40000 字额度，
-    /// 各得一半、都不为空，合计不超上限
+    /// 多个结果仍按条公平分配：32k 窗口下一条消息的额度是 20000 × 2 = 40000 字，
+    /// 两个 30000 字结果平分，各得一半、都不为空，合计不超上限
     #[test]
     fn parallel_results_split_the_message_budget_evenly() {
         let mut messages = vec![tool_result_message(vec![
@@ -440,7 +441,7 @@ mod tests {
             tool_result_block("t2", "b".repeat(30_000)),
         ])];
 
-        constrain_tool_results(&mut messages, 200_000);
+        constrain_tool_results(&mut messages, 32_000);
 
         let note = "[truncated: kept 20000 of 30000 chars; \
                     re-request a smaller range to see the rest]";
@@ -457,6 +458,56 @@ mod tests {
             kept_total += body.chars().count();
         }
         assert_eq!(kept_total, 40_000, "合计正好是这条消息的额度");
+    }
+
+    /// 一批各自正好贴着单条阈值的结果原样发出：消息额度是「单条阈值 × 条数」，
+    /// 与产出侧的批级落盘同一个式子（tool_message_budget），所以留下来了就不会被
+    /// 出口切开
+    #[test]
+    fn a_batch_at_the_single_result_limit_ships_whole() {
+        const BATCH_WIDTH: usize = 8;
+        // 200k 窗口的单条阈值是 40000 字：8 条贴线结果合计 320000 字
+        let expected = "a".repeat(crate::agent::tools::result::spill_limit_chars(200_000));
+        let mut messages = vec![tool_result_message(
+            (0..BATCH_WIDTH)
+                .map(|index| tool_result_block(&format!("t{index}"), expected.clone()))
+                .collect(),
+        )];
+
+        constrain_tool_results(&mut messages, 200_000);
+
+        for index in 0..BATCH_WIDTH {
+            assert!(
+                result_text(&messages[0], index) == expected,
+                "{index} 号贴线结果必须在出口原样发出（没落盘的内容不许在这里被切）"
+            );
+        }
+    }
+
+    /// 批级落盘之后的形状（200k 窗口、8 条各 5 万字：批闸门把尾部两条压成预览）：
+    /// 出口一个字符都不切——超额的正文在批闸门已经落盘并带上 artifact 引用，
+    /// 这里再切就等于模型既丢了正文又拿不到完整路径
+    #[test]
+    fn exit_never_cuts_what_the_batch_gate_left() {
+        let preview = "x".repeat(crate::agent::tools::result::SPILL_PREVIEW_CHARS);
+        let mut blocks: Vec<ContentBlock> = (0..6)
+            .map(|index| tool_result_block(&format!("t{index}"), "a".repeat(50_000)))
+            .collect();
+        blocks.extend((6..8).map(|index| tool_result_block(&format!("t{index}"), preview.clone())));
+        let mut messages = vec![tool_result_message(blocks)];
+
+        constrain_tool_results(&mut messages, 200_000);
+
+        for (index, expected) in (0..6)
+            .map(|_| "a".repeat(50_000))
+            .chain((6..8).map(|_| preview.clone()))
+            .enumerate()
+        {
+            assert!(
+                result_text(&messages[0], index) == expected,
+                "{index} 号结果被出口改了（批闸门已定案，出口不该再动）"
+            );
+        }
     }
 
     /// 已落盘的结果：正文是预览、全文在 artifact 里。出口既不截、也不丢引用，

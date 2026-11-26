@@ -71,7 +71,7 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 regex = "1.12.3"
 
-# 文本 diff（agent/tools/file_ops 变更预览）
+# 文本 diff（agent/tools/layer/edit_guard.rs 的变更预览）
 similar = "2"
 
 sherpa-onnx = "1.13.7"

@@ -561,6 +561,13 @@ impl AgentRuntime {
         )
     }
 
+    /// 可以动手收走它了：没有在跑的轮次、没有排队输入、没有在等用户。
+    /// 会话的休眠扫描与冷卸载门都读这一处——两处各写一遍这三个条件，
+    /// 日后加一个「待办」来源就会一边漏
+    pub fn is_quiescent(&self) -> bool {
+        !self.is_busy() && self.pending.is_empty() && self.pending_interaction.is_none()
+    }
+
     pub(crate) fn mark_sent_to_main(&mut self) {
         self.sent_to_main_this_run = true;
     }

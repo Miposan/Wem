@@ -7,4 +7,4 @@ mod ops;
 mod rules;
 
 pub use ops::{OpError, delete, insert, move_node, update};
-pub use rules::{RuleError, check, check_subtree};
+pub use rules::RuleError;

@@ -11,7 +11,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use reqwest::{Client, RequestBuilder};
 
-use super::types::{GenerationEvent, GenerationEventStream, ProviderError};
+use super::{GenerationEvent, GenerationEventStream, ProviderError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 

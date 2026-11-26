@@ -458,7 +458,7 @@ impl ChatState {
                     // 模型的一句话说明（shell 的 description 参数）在调用发起时
                     // 就有——运行中即可显示（⠋ Running 跑一遍测试），不必等结束；
                     // 完成时 ToolCallEnd 的 summary（「完成：…」/「失败：…」）覆盖它。
-                    // 历史重建同样从参数取（session_ops::rebuild），两处一致
+                    // 历史重建同样从参数取（session_ops::rebuild_entries），两处一致
                     summary: args_description(args),
                     progress: None,
                     started: std::time::Instant::now(),

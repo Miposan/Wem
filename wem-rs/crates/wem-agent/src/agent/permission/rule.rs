@@ -52,20 +52,6 @@ pub fn parse_rule(s: &str) -> RuleValue {
     }
 }
 
-/// RuleValue → 字符串（转义括号）。对照 permissionRuleValueToString。
-pub fn rule_to_string(v: &RuleValue) -> String {
-    match &v.rule_content {
-        None => v.tool_name.clone(),
-        Some(content) => format!("{}({})", v.tool_name, escape(content)),
-    }
-}
-
-fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('(', "\\(")
-        .replace(')', "\\)")
-}
-
 /// 反转义：先还原括号，再还原反斜杠（顺序与 escape 相反）
 fn unescape(s: &str) -> String {
     s.replace("\\(", "(")

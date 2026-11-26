@@ -25,8 +25,8 @@ pub struct PendingPermissionCtx {
     /// 调用参数（卡片里渲染 command / path 等关键字段——用户盲批的最小信息）
     pub args: serde_json::Value,
     pub message: String,
-    /// 引擎为什么问（规则命中 / 安全检查 / 无规则兜底）——风险标注由它派生，
-    /// 客户端不再按参数名自己猜一遍（猜的那版把 web_fetch 标成「常规」）
+    /// 引擎为什么问（规则命中 / 安全检查 / 无规则兜底）：风险标注由它派生，
+    /// 客户端不按参数名自己猜
     pub reason: wem_protocol::agent::permission::DecisionReason,
     pub suggestions: Vec<wem_protocol::agent::permission::RuleUpdate>,
     /// 卡片弹出时刻：最初一小段窗口（APPROVAL_GRACE）忽略按键——用户打字

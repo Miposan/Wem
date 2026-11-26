@@ -218,6 +218,19 @@ pub(crate) fn spill_limit_chars(context_budget: u32) -> usize {
         .max(SPILL_LIMIT_FLOOR_CHARS)
 }
 
+/// 一条 ToolResult 消息能占多少字符：单条结果能占的量（spill_limit_chars）
+/// × 这条消息里几条结果。
+///
+/// 为什么是乘出来的：spill_limit_chars 管「一条结果能有多大」，这里管「同一批结果
+/// 合起来能带多少」。一批的总量不该超过单条上限乘条数——超出它的部分既不会落盘
+///（单条都没超阈值），又会在组装出口被切掉，模型既没有全文也没有路径。
+///
+/// 产出侧（批级落盘，按批宽 MAX_TOOL_CONCURRENCY 算）与出口侧（截断，按消息里
+/// 实际条数算）共用这一个式子，两处的尺子才是同一把。
+pub(crate) fn tool_message_budget(context_budget: u32, results: usize) -> usize {
+    spill_limit_chars(context_budget) * results
+}
+
 /// 超大输出落盘到会话数据目录，返回正文（预览 + 原始大小 + 文件路径）。
 /// 落盘失败时保留完整正文并放弃 artifact，不把成功的工具调用变成错误。
 struct SpilledContent {
@@ -348,6 +361,15 @@ mod tests {
     #[test]
     fn spill_limit_follows_a_large_window() {
         assert_eq!(super::spill_limit_chars(200_000), 40_000);
+    }
+
+    /// 一条消息的额度随条数线性放大：单条 4 万字的阈值，8 条就是 32 万字；
+    /// 小窗口按单条阈值的下限折算（2 万字 × 条数）
+    #[test]
+    fn tool_message_budget_scales_with_the_result_count() {
+        assert_eq!(super::tool_message_budget(200_000, 1), 40_000);
+        assert_eq!(super::tool_message_budget(200_000, 8), 320_000);
+        assert_eq!(super::tool_message_budget(32_000, 8), 160_000);
     }
 
     #[test]

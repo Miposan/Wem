@@ -198,10 +198,3 @@ pub fn check_path_safety(path: &Path) -> Option<&'static str> {
     }
     None
 }
-
-/// 路径是否含遍历序列（..）— 对照 containsPathTraversal
-pub fn contains_path_traversal(path: &str) -> bool {
-    Path::new(path)
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-}

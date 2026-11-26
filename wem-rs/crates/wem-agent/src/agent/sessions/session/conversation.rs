@@ -272,7 +272,7 @@ impl Session {
             .tasks
             .list()
             .iter()
-            .any(|task| matches!(task.status, crate::agent::tasks::TaskStatus::Running))
+            .any(|task| !task.status.is_terminal())
         {
             return Err("还有正在运行的后台任务，先终止或等它结束再回退".to_string());
         }

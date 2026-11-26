@@ -6,7 +6,7 @@
 
 use wem_protocol::agent::message::{Message, MessageKind};
 
-use crate::agent::context::metering::{usage, validate};
+use crate::agent::context::metering::validate;
 use crate::agent::context::{ContextEntry, ModelContext};
 use crate::agent::tools::AgentToolSet;
 
@@ -18,8 +18,8 @@ pub(crate) struct CompositionInput {
     pub(crate) context_budget: u32,
 }
 
-/// 冻结估算随产物走（ModelContext.estimated_tokens）：压缩循环拿它做预算
-/// 预判，调用方无需重算
+/// 只产出条目，不算占用：占多少由计量那一处按这份条目重算（ContextUsage），
+/// 产物不携带第二个数字
 pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
     let mut messages = input.messages;
     // 重复只读结果的折叠先于截断：比对的是两份结果的完整内容（截断后的前缀
@@ -46,12 +46,7 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
         MessageKind::Hook => ContextEntry::Hook(message),
         _ => ContextEntry::Message(message),
     }));
-    let estimated_tokens = usage::estimate_entries(&entries);
-
-    let context = ModelContext {
-        entries,
-        estimated_tokens,
-    };
+    let context = ModelContext { entries };
     context.validate()?;
     Ok(context)
 }
@@ -240,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn compose_folders_sources_and_freezes_the_estimate() {
+    fn compose_folders_sources_into_one_context() {
         let registry = crate::agent::tools::ToolRegistry::new();
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &registry,
@@ -263,11 +258,6 @@ mod tests {
         let messages = context.provider_messages();
         assert_eq!(messages[0].role, Role::User);
         assert_eq!(messages[1].role, Role::Assistant);
-        assert!(context.estimated_tokens > 0);
-        assert_eq!(
-            context.estimated_tokens,
-            usage::estimate_entries(&context.entries)
-        );
     }
 
     #[test]

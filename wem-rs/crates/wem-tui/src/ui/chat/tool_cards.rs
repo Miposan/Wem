@@ -49,6 +49,9 @@ const EXPANDED_MAX_ROWS: usize = 20;
 /// 「0.3s 读了个文件」不是信息——写出来只是给屏幕添小字
 const SLOW_CALL: Duration = Duration::from_secs(5);
 
+/// 耗时的显示门槛：不足 1 秒不报。刚起跑那一帧是「· 0s」，纯噪声
+const MIN_REPORTED_ELAPSED: Duration = Duration::from_secs(1);
+
 /// 带前缀的行入列：首行用 first_prefix（  ⎿  结果 /   $  命令），折行
 /// 续行缩进四空格。底色只认 style 自带的（diff 的增/删行有红/绿底，
 /// 铺满整行；普通行无底）——工具卡不再整卡上一个状态色块
@@ -239,8 +242,7 @@ impl LineSink<'_> {
         } else {
             None
         };
-        // 不足 1 秒不报：刚起跑那一帧是「· 0s」，纯噪声
-        if let Some(d) = elapsed.filter(|d| *d >= Duration::from_secs(1)) {
+        if let Some(d) = elapsed.filter(|d| *d >= MIN_REPORTED_ELAPSED) {
             spans.push(Span::styled(
                 format!(" · {}", text::fmt_elapsed(d)),
                 Style::default().fg(theme::subtle()),
@@ -301,7 +303,7 @@ impl LineSink<'_> {
             ToolCallStatus::Running => Some(started.elapsed()),
             ToolCallStatus::Done => duration.filter(|d| *d > SLOW_CALL),
             // 失败：耗时也是线索，但 0s 不是线索
-            ToolCallStatus::Error => duration.filter(|d| d.as_secs() >= 1),
+            ToolCallStatus::Error => duration.filter(|d| *d >= MIN_REPORTED_ELAPSED),
         };
         let elapsed_text = elapsed
             .map(|d| format!(" {}", text::fmt_elapsed(d)))
@@ -1233,7 +1235,7 @@ mod tests {
     }
 
     /// 组头两条入口都能开合：鼠标单击组头行、键盘 Ctrl+O（最新一批）。
-    /// 两者都走 chat.rs 的 group_open / toggle_group 同一份判据
+    /// 两者都走 app::chat 的 group_open / toggle_group 同一份判据
     #[tokio::test]
     async fn batch_group_opens_by_click_and_by_keyboard() {
         let mut app = test_app().await;

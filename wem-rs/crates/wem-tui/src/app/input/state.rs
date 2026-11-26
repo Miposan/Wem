@@ -14,6 +14,10 @@
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+/// 输入框上下两条横线占的行数。内容可视行数 = 区域高 - 它：渲染取窗口、
+/// 输入区高度、鼠标点击定位三处都按这个数算，口径只有一处
+pub const INPUT_FRAME_ROWS: u16 = 2;
+
 /// 斜杠命令补全候选选中索引
 pub struct InputState {
     pub text: String,
@@ -104,7 +108,7 @@ impl InputState {
     /// 与渲染共用同一份折行（visual_rows）与同一份行偏移规则
     pub fn byte_at_screen(&mut self, area: ratatui::layout::Rect, col: u16, row: u16) -> usize {
         let rows = self.visual_rows();
-        let visible = area.height.saturating_sub(2).max(1) as usize;
+        let visible = area.height.saturating_sub(INPUT_FRAME_ROWS).max(1) as usize;
         let cursor_row = rows
             .iter()
             .rposition(|(start, _)| *start <= self.cursor.min(self.text.len()))
@@ -220,7 +224,8 @@ impl InputState {
         (start, end)
     }
 
-    /// 总行数（布局计算输入框高度用）
+    /// 总行数（测试观察量：长文本编辑断言行数没有跑偏）
+    #[cfg(test)]
     pub fn line_count(&self) -> usize {
         if self.text.is_empty() {
             1
@@ -229,10 +234,14 @@ impl InputState {
         }
     }
 
+    /// 光标是否在首行（测试观察量）
+    #[cfg(test)]
     pub fn on_first_line(&self) -> bool {
         !self.text[..self.cursor].contains('\n')
     }
 
+    /// 光标是否在末行（测试观察量）
+    #[cfg(test)]
     pub fn on_last_line(&self) -> bool {
         !self.text[self.cursor..].contains('\n')
     }

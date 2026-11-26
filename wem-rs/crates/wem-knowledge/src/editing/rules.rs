@@ -43,18 +43,9 @@ pub enum RuleError {
 // ─── 检查 ────────────────────────────────────────────────────────
 
 /// 检查一棵树里的每一个块。结构本身（ID 唯一）由格式库管，这里只管类型规则。
-pub fn check(tree: &DocTree) -> Result<(), RuleError> {
+pub(crate) fn check(tree: &DocTree) -> Result<(), RuleError> {
     for node in tree.blocks() {
         check_node(node)?;
-    }
-    Ok(())
-}
-
-/// 检查一个块和它的子树。
-pub fn check_subtree(node: &BlockNode) -> Result<(), RuleError> {
-    check_node(node)?;
-    for child in &node.children {
-        check_subtree(child)?;
     }
     Ok(())
 }

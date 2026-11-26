@@ -13,11 +13,10 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
-use wem_protocol::agent::config::main_agent_key;
+use wem_protocol::agent::config::{MAIN_AGENT_ID, main_agent_key};
 
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, ExecutionResources, RunHandle, WorkLease};
-use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::sessions::agent_message_log::AgentMessageLog;
 use crate::agent::sessions::session_deps::SessionDeps;
 
@@ -154,7 +153,7 @@ impl Session {
     }
 
     pub async fn agent_stream(&self, agent_id: &str) -> Option<AgentEventStream> {
-        if agent_id == MAIN_ACTOR {
+        if agent_id == MAIN_AGENT_ID {
             return Some(self.main_agent.event_tx.clone());
         }
         let entry = self.sub_agents.get(agent_id)?.value().clone();
@@ -182,7 +181,7 @@ impl Session {
         }
         for runtime in runtimes {
             let rt = runtime.lock().await;
-            if rt.is_busy() || !rt.pending.is_empty() || rt.pending_interaction.is_some() {
+            if !rt.is_quiescent() {
                 return false;
             }
         }
@@ -193,7 +192,7 @@ impl Session {
             .tasks
             .list()
             .iter()
-            .all(|task| !matches!(task.status, crate::agent::tasks::TaskStatus::Running))
+            .all(|task| task.status.is_terminal())
     }
 
     /// 尝试取得关闭租约。写租约与所有工作读租约互斥，因此一旦返回，

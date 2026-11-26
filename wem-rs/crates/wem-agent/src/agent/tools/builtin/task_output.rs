@@ -155,7 +155,7 @@ impl TaskOutput {
             ));
         };
         // 运行中节流：短期内重复查看同一任务直接拒绝，并说明为什么不必查
-        if matches!(task.status, crate::agent::tasks::TaskStatus::Running)
+        if !task.status.is_terminal()
             && let Some(wait) = self.throttle_check(&task.id)
         {
             return Err(format!(

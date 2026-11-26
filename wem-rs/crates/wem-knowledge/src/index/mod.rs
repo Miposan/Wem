@@ -11,6 +11,4 @@ pub mod rows;
 mod schema;
 mod store;
 
-pub use rows::{BlockRow, DocRows, RefKind, RefRow, SearchRow};
 pub use store::{DocEntry, FileFacts, IndexError, IndexStore};
-pub use wem_protocol::knowledge::{Backlink, SearchHit};

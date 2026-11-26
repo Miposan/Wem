@@ -28,6 +28,6 @@ mod open;
 mod scan;
 mod types;
 
-pub use open::{INDEX_FILE, META_DIR, Workspace};
+pub use open::Workspace;
 pub use scan::{BrokenPackage, Scan};
 pub use types::WorkspaceError;

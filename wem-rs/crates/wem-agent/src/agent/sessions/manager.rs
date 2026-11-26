@@ -241,7 +241,8 @@ impl SessionManager {
         let session_cancel = tokio_util::sync::CancellationToken::new();
         let main_agent_id = main_agent_key(&id);
         // 每个 Session 自己拥有事件和元数据通道；daemon 只能显式订阅。
-        let event_tx = AgentEventStream::new(id.clone(), crate::agent::sessions::MAIN_ACTOR);
+        let event_tx =
+            AgentEventStream::new(id.clone(), wem_protocol::agent::config::MAIN_AGENT_ID);
         let (metadata_tx, _) = broadcast::channel(64);
         let execution = Arc::new(ExecutionResources::for_session(
             self.deps.db.clone(),

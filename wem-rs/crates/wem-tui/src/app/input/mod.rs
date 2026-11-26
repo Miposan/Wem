@@ -8,6 +8,6 @@ mod state;
 
 pub use image_refs::split_image_refs;
 pub use state::{
-    InputState, byte_at_display_width, char_end_at, char_start_before, display_col, visual_row_of,
-    wrap_rows,
+    INPUT_FRAME_ROWS, InputState, byte_at_display_width, char_end_at, char_start_before,
+    display_col, visual_row_of, wrap_rows,
 };

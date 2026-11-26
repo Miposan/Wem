@@ -33,7 +33,6 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 
-/// 协议选项（与后端 WireApi 一一对应，循环切换用）
 /// 协议选项（←→ 切换）：名字从协议层的 WireApi 派生——手抄一份的下场是
 /// 加了新协议没人提醒，表单里永远切不到
 pub fn wires() -> [&'static str; 3] {

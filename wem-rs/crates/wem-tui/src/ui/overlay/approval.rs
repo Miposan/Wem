@@ -12,7 +12,7 @@
 //!
 //! 键位由 hints::APPROVAL_* 定义、卡片自身渲染：允许一次 / 始终允许 /
 //! 始终拒绝 / 拒绝 / Ctrl+O 完整参数 / Ctrl+C 中止整个 loop。
-//! 渲染入口由 ui/screen.rs 按「有没有待处理的审批上下文」调用，与 phase 无关。
+//! 渲染入口由 ui/shell/screen.rs 按「有没有待处理的审批上下文」调用，与 phase 无关。
 
 use ratatui::{
     Frame,
@@ -93,7 +93,7 @@ fn risk_of(
     }
 }
 
-/// 审批覆盖层入口（由 ui/screen.rs 按有没有待处理审批上下文调用，与 phase 无关）
+/// 审批覆盖层入口（由 ui/shell/screen.rs 按有没有待处理审批上下文调用，与 phase 无关）
 pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     let Some(ctx) = app.agent.pending_permission_ctx.as_ref() else {
         return;
@@ -125,9 +125,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         })
     };
 
-    // 风险与「为什么问」由服务端的决策原因派生——客户端不再按参数名猜一遍
-    //（猜的那版：带 command/path 就标红，读文件也算「高危」；web_fetch 因为
-    // 参数叫 url 被标成绿色「✓ 常规」，与引擎判定相反）
+    // 风险与「为什么问」由服务端的决策原因派生（客户端不按参数名猜）
     let (border_color, risk_label, risk_color, why) = risk_of(&ctx.reason);
 
     let has_always = ctx.suggested_rule().is_some();
@@ -275,7 +273,6 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     let block = Block::default()
         .title(title)
         .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
         .padding(Padding::uniform(1));

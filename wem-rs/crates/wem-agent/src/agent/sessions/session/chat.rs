@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use wem_protocol::agent::config::main_agent_key;
+use wem_protocol::agent::config::{MAIN_AGENT_ID, main_agent_key};
 use wem_protocol::agent::event::AgentEvent;
 use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
 use wem_protocol::agent::run::QueuedInput;
@@ -15,7 +15,6 @@ use wem_protocol::agent::run::QueuedInput;
 use crate::agent::ledger::InputCommand;
 use crate::agent::ledger::InputPersistFn;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
-use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::sessions::types::StartChatError;
 use crate::agent::tasks::Notice;
 
@@ -249,7 +248,7 @@ impl Session {
     pub async fn inject_notice(self: &Arc<Self>, notice: Notice) -> Result<(), String> {
         let target = notice.target_agent_id.clone();
         match target.as_deref() {
-            None | Some(MAIN_ACTOR) => self.inject_and_start(notice).await,
+            None | Some(MAIN_AGENT_ID) => self.inject_and_start(notice).await,
             Some(target) => self.deliver_to_sub_agent(target, notice).await,
         }
     }

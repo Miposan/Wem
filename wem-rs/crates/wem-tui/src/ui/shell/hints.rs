@@ -20,7 +20,8 @@ pub type Hint = (&'static str, &'static str);
 // ─── 浮层（modal）────────────────────────────────────────────
 
 const MODEL: &[Hint] = &[("↑↓", "选择"), ("Enter", "切换"), ("Esc", "关闭")];
-const HELP: &[Hint] = &[("Esc/Enter/?", "关闭")];
+/// 帮助页自己排版（内容会超屏、要与「… 还有更多」同排一行），条目取这一条
+pub(crate) const HELP: &[Hint] = &[("Esc/Enter/?", "关闭")];
 const HISTORY: &[Hint] = &[
     ("↑↓", "选择"),
     ("Enter", "填入"),

@@ -23,6 +23,7 @@ use wem_protocol::jsonrpc::{Id, Response};
 use wem_protocol::rpc::notifications;
 
 use super::connection::{Connection, WsState};
+use crate::api::DEFAULT_HISTORY_LIMIT;
 use crate::api::error::{map_snapshot_error, to_response};
 use crate::knowledge::{Knowledge, KnowledgeEvent};
 
@@ -73,9 +74,6 @@ async fn notify<T: serde::Serialize>(sink: &WsSink, method: &str, params: &T) ->
 }
 
 // ─── 订阅 ───────────────────────────────────────────────────────
-
-/// agent.subscribe 缺省返回的历史条数（客户端不传 limit 时）
-const DEFAULT_HISTORY_LIMIT: u64 = 100;
 
 /// 一条连接持有的订阅：键 → 终止令牌。一条连接可以同时持有多条订阅，
 /// 同一把键上新的替换旧的，取消按键找。

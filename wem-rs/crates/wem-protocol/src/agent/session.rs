@@ -122,64 +122,6 @@ pub struct RosterEntry {
     pub running_tasks: u32,
 }
 
-/// 执行单元的占用态：runtime 状态之外，还要说清「是不是在等后台任务」。
-///
-/// 三态是派生的，不存第二份字段（RosterEntry::running_tasks 是唯一数据源）：
-/// 休眠扫描据此判断「能不能休眠」——空闲待任务的单元休眠会销毁 runtime，
-/// 而它名下的任务完成通知还要送回来
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentOccupancy {
-    /// 有轮次在跑
-    Running,
-    /// 空闲，但名下还有 n 个后台任务在跑
-    IdleWithTasks(u32),
-    /// 真空闲
-    Idle,
-}
-
-impl RosterEntry {
-    /// 由状态字串与任务计数派生占用态。
-    /// hibernated / releasing 等终态不算「空闲待唤醒」，一律按 Idle 之外的
-    /// 原样状态表达（调用方要判断是否可休眠时，先看 status 是否 idle）
-    pub fn occupancy(&self) -> AgentOccupancy {
-        match (self.status.as_str(), self.running_tasks) {
-            ("idle", 0) => AgentOccupancy::Idle,
-            ("idle", n) => AgentOccupancy::IdleWithTasks(n),
-            _ => AgentOccupancy::Running,
-        }
-    }
-}
-
-#[cfg(test)]
-mod occupancy_tests {
-    use super::*;
-
-    fn entry(status: &str, running_tasks: u32) -> RosterEntry {
-        RosterEntry {
-            id: "main".into(),
-            agent_id: Some("main".into()),
-            name: String::new(),
-            summary: String::new(),
-            status: status.into(),
-            model: String::new(),
-            running_tasks,
-        }
-    }
-
-    /// 三态派生：空闲且无任务 = Idle；空闲但有任务 = IdleWithTasks（不得被休眠）；
-    /// 其余状态（running / hibernated / releasing）不归入这两种空闲态
-    #[test]
-    fn occupancy_distinguishes_idle_from_idle_with_tasks() {
-        assert_eq!(entry("idle", 0).occupancy(), AgentOccupancy::Idle);
-        assert_eq!(
-            entry("idle", 2).occupancy(),
-            AgentOccupancy::IdleWithTasks(2)
-        );
-        assert_eq!(entry("running", 0).occupancy(), AgentOccupancy::Running);
-        assert_eq!(entry("hibernated", 0).occupancy(), AgentOccupancy::Running);
-    }
-}
-
 /// 会话名下执行单元的一览（进程表视图；客户端执行单元条的数据源）。
 /// 主 agent 与 Sub 由内核内存侧产出，后台 bash 由登记表补齐
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

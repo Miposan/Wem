@@ -3,13 +3,12 @@
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
-use wem_protocol::agent::config::AgentConfig;
+use wem_protocol::agent::config::{AgentConfig, MAIN_AGENT_ID};
 use wem_protocol::agent::event::AgentRunState;
 use wem_protocol::agent::message::{Message, MessageKind};
 
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
-use crate::agent::sessions::MAIN_ACTOR;
 
 use super::state::{AgentEntry, AgentTransition, Session};
 
@@ -191,7 +190,7 @@ impl Session {
                 let mut config = main_runtime.lock().await.config.clone();
                 config.allowed_tools = narrow(config.allowed_tools)?;
                 config.system_prompt_override = Some(
-                    crate::agent::context::sub_agent_identity_section(MAIN_ACTOR, task),
+                    crate::agent::context::sub_agent_identity_section(MAIN_AGENT_ID, task),
                 );
                 (config, vec![initial_message.clone()], None)
             }
@@ -201,7 +200,7 @@ impl Session {
                 let mut cp = main_runtime.lock().await.checkpoint().await;
                 cp.config.allowed_tools = narrow(cp.config.allowed_tools)?;
                 cp.config.system_prompt_override = Some(
-                    crate::agent::context::sub_agent_copy_identity_section(MAIN_ACTOR, task),
+                    crate::agent::context::sub_agent_copy_identity_section(MAIN_AGENT_ID, task),
                 );
                 let mut context = cp.context.clone();
                 context.push(initial_message.clone());
@@ -212,7 +211,7 @@ impl Session {
         let runtime = match checkpointed {
             Some(mut cp) => {
                 cp.id = agent_id.clone();
-                cp.parent = MAIN_ACTOR.to_string();
+                cp.parent = MAIN_AGENT_ID.to_string();
                 cp.context = initial_context.clone();
                 let deps = self.deps.runtime_deps(
                     event_tx.clone(),
@@ -306,7 +305,7 @@ impl Session {
         let permission = self.runtime().lock().await.permission.clone();
         AgentRuntime::new_sub(
             agent_id,
-            MAIN_ACTOR.to_string(),
+            MAIN_AGENT_ID.to_string(),
             config,
             permission,
             &self.deps.global_policy,
@@ -387,7 +386,12 @@ impl Session {
         // 持久登记更新为待机（状态列随生命周期走，不再是终态）；失败原因
         // 同时留在 outcome_summary，重启后仍能区分“没输出”与“执行失败”。
         if let Some(db) = self.deps.db.as_ref() {
-            crate::repo::agent_repo::update_status(db, agent_id, "idle", &outcome_summary);
+            crate::repo::agent_repo::update_status(
+                db,
+                agent_id,
+                AgentRunState::Idle.as_str(),
+                &outcome_summary,
+            );
         }
         drop(rt);
         self.signal_metadata();
@@ -458,7 +462,12 @@ impl Session {
             entry.transition = None;
             entry.last_active = std::time::Instant::now();
             if let Some(db) = self.deps.db.as_ref() {
-                crate::repo::agent_repo::update_status(db, &agent_id, "idle", "被主 agent 中止");
+                crate::repo::agent_repo::update_status(
+                    db,
+                    &agent_id,
+                    AgentRunState::Idle.as_str(),
+                    "被主 agent 中止",
+                );
             }
         }
         self.signal_metadata();
@@ -515,10 +524,7 @@ impl Session {
             .tasks
             .list()
             .into_iter()
-            .filter(|task| {
-                task.agent_id == agent_id
-                    && matches!(task.status, crate::agent::tasks::TaskStatus::Running)
-            })
+            .filter(|task| task.agent_id == agent_id && !task.status.is_terminal())
             .collect();
         for task in &owned {
             if let Some(stop) = &task.stop {
@@ -550,7 +556,7 @@ impl Session {
         // 工具筛选策略原样继承，子角色排除项由 Step 组装统一应用。
         let mut cp = main_runtime.lock().await.checkpoint().await;
         cp.id = agent_id.clone();
-        cp.parent = MAIN_ACTOR.to_string();
+        cp.parent = MAIN_AGENT_ID.to_string();
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let sub_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
         let deps = self.deps.runtime_deps(
@@ -651,10 +657,13 @@ impl Session {
             }
             // 有后台任务在跑就不是「真空闲」：休眠会销毁 runtime，而任务完成
             // 通知还要送到它这里——先等任务收束，下一轮扫描再看
-            if self.execution.tasks.list().iter().any(|task| {
-                task.agent_id == key
-                    && matches!(task.status, crate::agent::tasks::TaskStatus::Running)
-            }) {
+            if self
+                .execution
+                .tasks
+                .list()
+                .iter()
+                .any(|task| task.agent_id == key && !task.status.is_terminal())
+            {
                 continue;
             }
             let mut entry = entry.lock().await;
@@ -672,7 +681,7 @@ impl Session {
             // 「休眠唤醒」重建第二份 runtime，同一 agent 的历史被两处并发写
             {
                 let rt = runtime.lock().await;
-                if rt.is_busy() || !rt.pending.is_empty() || rt.pending_interaction.is_some() {
+                if !rt.is_quiescent() {
                     continue;
                 }
             }
@@ -808,7 +817,7 @@ impl Session {
                 crate::repo::agent_repo::update_summary_and_status(
                     db,
                     &agent_id,
-                    "running",
+                    AgentRunState::Running.as_str(),
                     &entry.summary,
                     "",
                 );

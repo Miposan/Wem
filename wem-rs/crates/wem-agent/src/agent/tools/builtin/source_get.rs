@@ -24,7 +24,7 @@ impl Tool for SourceGet {
     }
 
     fn description(&self) -> &str {
-        "Get one source's status, detail, and available operations"
+        "Get one source's status, detail, and operations"
     }
 
     fn input_schema(&self) -> Value {
@@ -32,8 +32,8 @@ impl Tool for SourceGet {
     }
 
     fn prompt(&self) -> &str {
-        "Inspect an source before using an unfamiliar capability area.\n\
-         The response lists operations and explains unavailable ones. Listing an \
+        "Inspect a source before using an unfamiliar capability area.\n\
+         The response lists its operations and, when it is not ready, why. Listing an \
          operation does not grant permission or add it to the current request."
     }
 

@@ -7,10 +7,10 @@ use crate::index::IndexStore;
 use super::WorkspaceError;
 
 /// 工作空间自己的目录，放在工作空间根下，和 git 的 .git 同一个位置。
-pub const META_DIR: &str = ".wem";
+pub(crate) const META_DIR: &str = ".wem";
 
 /// 索引库在 .wem 里的文件名。
-pub const INDEX_FILE: &str = "index.sqlite";
+pub(crate) const INDEX_FILE: &str = "index.sqlite";
 
 /// .wem 自带的忽略规则。有了它，整个目录不出现在 git 的状态里，Wem 不用去改用户的
 /// .gitignore。想把某个文件留在版本库里，比如工作空间的设置，在这个文件里加一行例外。

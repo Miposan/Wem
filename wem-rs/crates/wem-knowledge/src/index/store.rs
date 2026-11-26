@@ -48,7 +48,6 @@ pub struct DocEntry {
     pub entry_hash: String,
     pub mtime_ms: i64,
     pub size: u64,
-    pub block_count: u32,
 }
 
 // ─── 索引库 ──────────────────────────────────────────────────────
@@ -56,7 +55,7 @@ pub struct DocEntry {
 /// 一次搜索最多回这么多条。再多也没有人往下翻，要更少就把词写具体。
 const SEARCH_LIMIT: u32 = 200;
 
-const DOC_COLUMNS: &str = "doc_id, path, title, entry_hash, mtime_ms, size, block_count";
+const DOC_COLUMNS: &str = "doc_id, path, title, entry_hash, mtime_ms, size";
 
 /// 再开一份得到的是同一个数据库连接的另一个句柄，读写仍然在同一个连接上排队。
 #[derive(Clone)]
@@ -109,8 +108,8 @@ impl IndexStore {
         delete_doc(&tx, &doc.doc_id)?;
 
         tx.execute(
-            "INSERT INTO index_docs (doc_id, path, title, entry_hash, mtime_ms, size, block_count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO index_docs (doc_id, path, title, entry_hash, mtime_ms, size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 doc.doc_id,
                 path,
@@ -118,7 +117,6 @@ impl IndexStore {
                 doc.content_hash,
                 file.mtime_ms,
                 file.size,
-                doc.blocks.len() as u64,
             ],
         )?;
         for block in &doc.blocks {
@@ -328,7 +326,6 @@ fn doc_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocEntry> {
         entry_hash: row.get(3)?,
         mtime_ms: row.get(4)?,
         size: row.get(5)?,
-        block_count: row.get(6)?,
     })
 }
 
@@ -399,7 +396,6 @@ mod tests {
                 entry_hash: "1".repeat(32),
                 mtime_ms: 1_000,
                 size: 42,
-                block_count: 2,
             })
         );
         assert_eq!(store.docs().unwrap().len(), 1);

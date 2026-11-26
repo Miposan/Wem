@@ -509,21 +509,23 @@ fn render_help(f: &mut Frame) {
         ]));
     }
 
-    // 内容超屏：截尾并在最后一行放保底（含关闭键位——此前固定 78% 高，
-    // 小终端会把「Esc 关闭」裁掉，看起来像卡死）
+    // 内容超屏：截尾并在最后一行放保底（关闭键位不能随内容一起被裁掉）
+    let (close_key, close_desc) = crate::ui::shell::hints::HELP[0];
+    let close_spans = || {
+        vec![
+            Span::styled(format!(" {close_key}"), subtle),
+            Span::styled(format!(" {close_desc}"), subtle),
+        ]
+    };
     let inner_h = inner.height as usize;
     if lines.len() > inner_h {
         lines.truncate(inner_h.saturating_sub(1));
-        lines.push(Line::from(vec![
-            Span::styled(" …", subtle),
-            Span::styled("  Esc/Enter/? 关闭", subtle),
-        ]));
+        let mut spans = vec![Span::styled(" …", subtle)];
+        spans.extend(close_spans());
+        lines.push(Line::from(spans));
     } else {
         lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
-            Span::styled(" Esc/Enter/?", subtle),
-            Span::raw(" 关闭"),
-        ]));
+        lines.push(Line::from(close_spans()));
     }
 
     f.render_widget(Paragraph::new(lines), inner);

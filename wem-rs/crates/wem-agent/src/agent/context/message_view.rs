@@ -39,12 +39,6 @@ impl MessageFold {
             snapshot_len,
         }
     }
-
-    /// 保留的尾部条数：边界从尾部看的那一面，由 replaced 与快照长度推出。
-    /// 不另存一份——同一个边界存两份，迟早改一处漏一处
-    pub(crate) fn keep_tail(&self) -> usize {
-        self.snapshot_len.saturating_sub(self.replaced)
-    }
 }
 
 impl MessageView {

@@ -3,10 +3,9 @@
 //! 顺序：⓪ Step 边界应用（后台压缩就绪结果）
 //!      ① 采集环境、加载说明书、解析工具、组装 System
 //!      ② 纯组装有序 ContextEntry，并对完整输入做预算预判
-//!      ③ 超压缩线（compact_threshold）先机械折叠；压完仍高于窗口一半，或
-//!        机械折叠本身压不下去，就把正文交给摘要——装得下窗口时挂后台，
-//!        仅窗口上限（context_budget）装不下时才同步等一次
-//!      ④ 全量计量与压缩效果记录
+//!      ③ 每圈组装完先记计量再问决策（decide）：机械折叠 / 摘要 / 收工三选一，
+//!        按返回值执行；阈值与范围都在决策里，这里不写条件
+//!      ④ 压缩效果记录（仍贴压缩线 = 压不动）
 //!
 //! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
 //! Provider 客户端只消费这份冻结产物。
@@ -16,12 +15,8 @@ use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
 use super::composer::{self, CompositionInput};
 use super::environment::collect_environment;
 use crate::agent::context::compaction::compact::SummaryRequest;
-use crate::agent::context::compaction::masking;
-use crate::agent::context::compaction::unit::{
-    compact_line_tokens, hot_window_tokens, summary_target_tokens,
-};
+use crate::agent::context::compaction::decide::{self, CompactStep, SummaryMode};
 use crate::agent::context::manager::ContextPreview;
-use crate::agent::context::metering::usage::estimate_tokens;
 use crate::agent::context::{
     AssembleRequest, ContextManager, EnvironmentDelta, ModelContext, PreviewRequest,
 };
@@ -177,122 +172,98 @@ pub(crate) async fn assemble(
     // 摘要请求现算现用：复用「当前」system + 工具定义的前缀（缓存按前缀
     // 比对）——同步压缩成功会重建前缀，冻结在循环前的请求命不中新前缀，
     // 同一段历史就要全价重算
-    let summary_request = |system: &str, keep_tail: usize| SummaryRequest {
+    let summary_request = |system: &str, keep_tail_messages: usize| SummaryRequest {
         system: system.to_string(),
         tools: latest_tools.defs().to_vec(),
-        keep_tail,
+        keep_tail: keep_tail_messages,
     };
     // ── ③ 压缩线：触线就压 ───────────────────────────────────────
-    // 范围不用算：热区之前的内容就是这次要压掉的范围，热区边界就是边界。
-    // 手段按"这段内容能不能机械归并"选：能（清单够小）就写一条机械压缩消息，
-    // 不花模型调用；不能就把同一段交给 LLM 摘要。机械压缩只在过线时做——
-    // 它改前缀，平时动它等于每轮都付一次缓存重建
-    let hot_tokens = hot_window_tokens(cm.context_budget(), cm.policy().compact_threshold);
-    let compact_line = compact_line_tokens(cm.context_budget(), cm.policy().compact_threshold);
-    // 机械压缩能丢多少是有限的：它只丢过程（工具输出与推理），正文一条不删，
-    // 而正文本身就可能吃掉大半个窗口。所以「离压缩线还差一个热区」只说明这次
-    // 压完不贴线，不说明压够了——再补一条：压完还得落到窗口一半以下，否则这次
-    // 压缩没换来余地，交给摘要去压正文
-    let summary_target = summary_target_tokens(cm.context_budget());
-    let mut mechanical_tried = false;
-    let mut mechanical_applied = false;
-    let mut previous_estimate = None;
+    // 两件事各收一处：占了多少只有 ContextUsage::used 一个出口（每圈重新组装后
+    // 从那里读回来），要不要压只有 decide 一个判据（压缩线、热区、窗口一半、
+    // 范围与手段都在 compaction 里）。这里只按返回值执行，不再自己写条件
+    let mut progress = decide::Progress::default();
     let composition = loop {
         let composition =
             compose_current(cm, &inject, &system, &environment_section, &latest_tools)?;
-        // 用 compose 冻结的估算，不再重算一遍——同一份条目、同一套算法，
-        // 结果必然一致，循环里多算一次只是白费
-        let estimated = composition.estimated_tokens;
-        // 触发判据 = 用户看到的那个数（provider 校准后的占用）：provider 记的
-        // token 常比本地估算多，只信估算会「显示 91%、压缩线 85% 却一次都没触发」
-        let used = estimated.max(cm.context_used());
-        // 停手：低于压缩线；且刚做过机械压缩时，还得看它有没有压到窗口一半以下
-        // ——没压到就继续走后面的摘要分支，不在这里收工
-        if used <= compact_line && !(mechanical_applied && used > summary_target) {
-            break composition;
-        }
-        // 范围 = 热区之前。热区盖满整段历史时没有范围可压
-        let Some(plan) = masking::plan(cm.messages(), hot_tokens) else {
-            tracing::warn!(
-                estimated,
-                budget = cm.context_budget(),
-                "触线但热区外没有内容，本次不压缩"
-            );
-            break composition;
-        };
-        // 机械折叠的产物（检查点消息 + 边界）由压缩规则给出；保留尾部条数由
-        // 边界推出，机械清单与 LLM 摘要共用这个范围
-        let folded_bytes = plan.folded_bytes;
-        let fold = plan.into_fold();
-        let keep_tail = fold.keep_tail();
-        // 机械摘要够小就固化它：写一条压缩消息 + 边界，视图随之折叠
-        if !mechanical_tried {
-            mechanical_tried = true;
-            let tail = estimate_tokens(&cm.messages()[fold.replaced..]);
-            let digest = estimate_tokens(std::slice::from_ref(&fold.summary));
-            // 够不够小的判据：压完离压缩线还得差一个热区的余量——下一步再长
-            // 一屏也不会立刻又触线。此前是「≤ 原来的 3/4」，那个比例与压缩线
-            // 无关，压完可能仍贴着线，于是每一步都压一次、缓存每步失效
-            if tail + digest + hot_tokens <= compact_line {
+        // 先记再读：读回来的占用描述的就是刚组装好的这份视图
+        let used = cm.reestimate(&composition.entries);
+        let step = decide::decide(decide::View {
+            used,
+            budget: cm.context_budget(),
+            policy: cm.policy(),
+            messages: cm.messages(),
+            progress,
+            summary_gate: cm.summary_gate(),
+            provider: provider.is_some(),
+        });
+        match step {
+            CompactStep::Stop(reason) => {
+                reason.trace(used, cm.context_budget());
+                break composition;
+            }
+            // 机械摘要够小就固化它：写一条压缩消息 + 边界，视图随之折叠
+            CompactStep::Mechanical(fold) => {
                 tracing::info!(
-                    folded_bytes,
+                    folded_bytes = fold.folded_bytes,
                     replaced = fold.replaced,
+                    after_tokens = fold.after_tokens,
                     "机械压缩：丢弃工具输出与推理，保留对话正文"
                 );
-                if cm.apply_compact(fold, &persist)? {
-                    compacted = true;
-                    mechanical_applied = true;
-                    continue;
+                // 本步期间视图不会被别人折叠：后台结果只经 pending 在 ⓪ 落地
+                if !cm.apply_compact(fold.into_fold(), &persist)? {
+                    tracing::warn!("机械压缩结果已过期，本次组装放弃压缩");
+                    break composition;
                 }
+                compacted = true;
+                progress.folded = true;
+                continue;
+            }
+            // 装得下窗口：挂后台摘要，本步照发，结果下一个 step 边界接上
+            CompactStep::Summary {
+                keep_tail_messages,
+                mode: SummaryMode::Background,
+            } => {
+                cm.request_summary(summary_request(&system, keep_tail_messages));
+                break composition;
+            }
+            CompactStep::Summary {
+                keep_tail_messages,
+                mode: SummaryMode::Blocking,
+            } => {
+                let Some(provider) = provider.as_ref() else {
+                    // 决策只在有 provider 时才给同步压缩；走到这里说明状态在两次
+                    // 判断之间变了，退回后台，不拿旧视图蛮干
+                    cm.request_summary(summary_request(&system, keep_tail_messages));
+                    break composition;
+                };
+                let request = summary_request(&system, keep_tail_messages);
+                if let Err(error) = cm
+                    .compact(provider.as_ref(), &persist, Some(&request))
+                    .await
+                {
+                    // 自动压缩失败 = 本步继续用超窗上下文（下轮再试）；留痕，否则
+                    // 反复失败时上游只报「超窗」，看不出压缩一直没成功
+                    tracing::warn!(%error, "上下文压缩失败，本次组装放弃压缩");
+                    break composition;
+                }
+                compacted = true;
+                progress.previous_used = Some(used);
+                // 压缩换掉了历史：前缀允许重建——指南换成最新工具集，与当前声明面一致
+                cm.refresh_guide_tools(&latest_tools);
+                system = super::system::assemble(
+                    &latest_tools,
+                    &agent_config.working_dir,
+                    agent_config.system_prompt_override.as_deref(),
+                    &folder_doc,
+                    agent_config.is_global,
+                );
             }
         }
-        // 机械手段不够：装得下窗口就挂后台摘要（本步照发，结果下一个 step
-        // 边界接上）；只有装不下时才同步等一次。请求只挂在「不再同步压缩」
-        // 的分支——同步成功后再消费旧请求等于对刚压完的视图白跑一次模型
-        if used <= cm.context_budget() {
-            cm.request_summary(summary_request(&system, keep_tail));
-            break composition;
-        }
-        let Some(provider) = provider.as_ref() else {
-            cm.request_summary(summary_request(&system, keep_tail));
-            break composition;
-        };
-        if previous_estimate.is_some_and(|previous| estimated >= previous) {
-            cm.request_summary(summary_request(&system, keep_tail));
-            break composition;
-        }
-
-        if let Err(error) = cm
-            .compact(
-                provider.as_ref(),
-                &persist,
-                Some(&summary_request(&system, keep_tail)),
-            )
-            .await
-        {
-            // 自动压缩失败 = 本步继续用超窗上下文（下轮再试）；留痕，否则
-            // 反复失败时上游只报「超窗」，看不出压缩一直没成功
-            tracing::warn!(%error, "上下文压缩失败，本次组装放弃压缩");
-            break composition;
-        }
-        compacted = true;
-        // 压缩换掉了历史：前缀允许重建——指南换成最新工具集，与当前声明面一致
-        cm.refresh_guide_tools(&latest_tools);
-        system = super::system::assemble(
-            &latest_tools,
-            &agent_config.working_dir,
-            agent_config.system_prompt_override.as_deref(),
-            &folder_doc,
-            agent_config.is_global,
-        );
-        previous_estimate = Some(estimated);
     };
 
-    // ── ④ 计量：全量重估 + 分账；ModelContext 冻结本地估算 ─────
-    let estimated = cm.usage_state_reestimate(&composition.entries);
-    debug_assert_eq!(estimated, composition.estimated_tokens);
-    // 本次应用过压缩才记录效果：仍超压缩线 = 压不动（+1 累计），
-    // 达上限时 cm 内部置警告标记（loop 组装完这一段后取走并广播）
+    // ── ④ 压缩效果记账 ─────────────────────────────────────────
+    // 本次应用过压缩才记录：仍贴压缩线 = 压不动（+1 累计），达上限时 cm 内部
+    // 置警告标记（loop 组装完这一段后取走并广播）
     if compacted {
         cm.record_compact_effect();
         // 压缩换掉了历史：前缀里那份环境基线描述的是压缩前那份对话，
@@ -339,8 +310,12 @@ mod tests {
     use crate::agent::provider::{GenerationEventStream, Provider, ProviderError, ToolDef};
     use crate::agent::tools::{ToolRegistry, ToolRole};
 
-    /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k
+    /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k、
+    /// 摘要目标 50k。写死在这里是有意的：阈值只在 compaction 内可见，管线这边
+    /// 只能从行为上验证（越过多少会压、压完落在哪）
     const BUDGET: u32 = 100_000;
+    const COMPACT_LINE: u32 = 85_000;
+    const SUMMARY_TARGET: u32 = 50_000;
 
     /// 摘要用的 provider 替身：返回固定正文，记下被调用几次。
     /// 同步压缩每多转一圈就多一次模型调用，次数就是「循环了几圈」的证据
@@ -396,6 +371,33 @@ mod tests {
         )
     }
 
+    /// 一条带工具调用的 assistant 消息（机械压缩连同它的结果一起折掉）
+    fn tool_call(id: &str) -> Message {
+        Message::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: id.into(),
+                name: "read_file".into(),
+                input: serde_json::json!({ "path": "a.rs" }),
+            }],
+        )
+    }
+
+    /// 工具输出：机械压缩的主要弃物
+    fn tool_result(id: &str, units: usize) -> Message {
+        Message::from_parts(
+            MessageSender::new(MessageSender::TOOL),
+            MessageKind::ToolResult,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: id.into(),
+                content: vec![ContentBlock::Text { text: cjk(units) }],
+                is_error: false,
+                artifact: None,
+            }],
+        )
+    }
+
     fn policy() -> ContextPolicy {
         ContextPolicy {
             // 环境采集要跑 git、读文件：这里只关心压缩循环
@@ -442,40 +444,76 @@ mod tests {
         (compacts, cm.take_summary_request().is_some())
     }
 
-    /// 不变式：同一个 Step 里机械压缩至多一次。
+    /// 不变式：同一步的机械压缩至多是「折一次」，而且折到窗口一半以下就收工。
     ///
-    /// 触线后机械折叠把长历史换成一条摘要，可「用户可见占用」在折叠那一刻
-    /// 还挂在折叠前的估算上（锚点随折叠清掉，重估要等组装末尾），下一圈看
-    /// 起来仍然超线。没有这道闸门，它会拿刚写好的摘要再折一次、再落一条
-    /// 压缩记录——每一步重建一次前缀，缓存永远暖不回来
+    /// 折叠一落账，占用立刻跟着新视图走（apply_compact 里重估）。所以这一折
+    /// 压够了就该停：再折一次只会把刚写好的摘要又折一遍，每一步重建一次前缀，
+    /// 缓存永远暖不回来；再多挂一次摘要也是白付一次模型调用
     #[tokio::test]
-    async fn mechanical_compaction_runs_at_most_once_per_step() {
+    async fn mechanical_fold_below_half_the_window_stops_without_a_summary() {
         let mut cm = ContextManager::with_max(policy(), BUDGET);
         // 80k 推理草稿（折得掉）+ 16k 正文尾部（落在热区里，保留）
         let mut messages: Vec<Message> = (0..4).map(|_| reasoning(20_000)).collect();
         messages.push(Message::user(cjk(8_000)));
         messages.push(Message::assistant(cjk(8_000)));
         cm.set_messages(messages);
-        // 前提：估算越过压缩线、又没到窗口上限——第一圈会真的折叠一次，
-        // 折完仍超线（占用还挂在折叠前的数上），第二圈正是闸门该起作用的地方
-        assert!(cm.context_used() > compact_line_tokens(BUDGET, 0.85));
-        assert!(cm.context_used() <= cm.context_budget());
-        assert_eq!(hot_window_tokens(BUDGET, 0.85), 15_000, "热区由压缩线推导");
+        // 前提：占用越过压缩线、又没到窗口上限
+        assert!(cm.snapshot().used > COMPACT_LINE);
+        assert!(cm.snapshot().used <= cm.context_budget());
 
         let (compacts, summary_requested) = assemble_step(&mut cm, None).await;
 
         assert_eq!(compacts, 1, "同一步只该折叠一次");
         assert!(
+            cm.snapshot().used < SUMMARY_TARGET,
+            "推理草稿被丢光后占用该落到窗口一半以下，实际 {}",
+            cm.snapshot().used
+        );
+        assert!(!summary_requested, "已经压够了，不该再挂摘要请求");
+    }
+
+    /// 不变式：正文占大头时，机械折叠压不到窗口一半，摘要必须接上。
+    ///
+    /// 机械折叠只丢过程，正文一条不删。正文占大头的历史折完可能停在压缩线以下、
+    /// 窗口一半以上——那时这条视图对下一步没有任何余量，必须把这一段正文交给
+    /// 摘要。范围与机械折叠是同一段，所以它不能取决于「机械算不算得出成品」：
+    /// 折完之后热区边上只剩一条上一版摘要，按旧的边界算法那一段会被判成「全在
+    /// 热区里」，摘要永远发不出去，占用就钉在七成左右不动
+    #[tokio::test]
+    async fn prose_heavy_fold_hands_the_range_to_the_summary() {
+        let mut cm = ContextManager::with_max(policy(), BUDGET);
+        // 上一版压缩摘要（正文 57k）+ 新跑的一轮工具（输出 20k，折得掉）
+        // + 最近一段正文（10k，落在热区里，保留）
+        let mut digest = Message::user(cjk(57_000));
+        digest.kind = MessageKind::Compact;
+        let messages = vec![
+            digest,
+            tool_call("t1"),
+            tool_result("t1", 20_000),
+            Message::user(cjk(10_000)),
+        ];
+        cm.set_messages(messages);
+        assert!(cm.snapshot().used > COMPACT_LINE, "前提：越过压缩线");
+
+        let (compacts, summary_requested) = assemble_step(&mut cm, None).await;
+
+        assert_eq!(compacts, 1, "工具输出折得掉：机械压缩该做一次");
+        assert!(
+            cm.snapshot().used > SUMMARY_TARGET,
+            "前提：折完仍在窗口一半以上，占用 {}",
+            cm.snapshot().used
+        );
+        assert!(
             summary_requested,
-            "折叠后仍超线：余量交给后台摘要，而不是再折一次"
+            "压完仍高于窗口一半：这一段正文该交给摘要，不能停在七成"
         );
     }
 
-    /// 不变式：估算不下降就停手（同一步不再付第二次摘要调用）。
+    /// 不变式：占用不下降就停手（同一步不再付第二次摘要调用）。
     ///
     /// 摘要由模型二次生成，可能比被压掉的历史还长；这时再压一次只多付一次
-    /// 模型调用、多重建一次前缀，体积还可能更大。判据只能是比较——本圈估算
-    /// 比上一圈小才算有进展，估算是这条链路上唯一的进展证据
+    /// 模型调用、多重建一次前缀，体积还可能更大。判据只能是比较——本圈占用
+    /// 比上一圈小才算有进展，占用是这条链路上唯一的进展证据
     #[tokio::test]
     async fn sync_compaction_stops_when_the_estimate_does_not_shrink() {
         let mut cm = ContextManager::with_max(policy(), BUDGET);
@@ -487,7 +525,7 @@ mod tests {
         messages.push(Message::user(cjk(8_000)));
         messages.push(Message::assistant(cjk(8_000)));
         cm.set_messages(messages);
-        assert!(cm.context_used() > cm.context_budget(), "前提：窗口装不下");
+        assert!(cm.snapshot().used > cm.context_budget(), "前提：窗口装不下");
         let provider = Arc::new(MockProvider {
             calls: AtomicUsize::new(0),
             // 摘要比原文还长：压完体积反而变大，第二圈必须收手

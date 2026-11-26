@@ -15,16 +15,6 @@
 pub mod methods {
     //! 方法名常量（唯一来源；两侧都引用）
 
-    /// 分组前缀：只给本文件的用例用来钉住「每个方法都归属某个已知前缀」。
-    /// 路由不靠它——daemon 按方法名逐个 match，一处漏接由它自己的完备性测试报出来。
-    pub const SESSIONS_PREFIX: &str = "sessions.";
-    pub const SESSION_PREFIX: &str = "session.";
-    pub const AGENT_PREFIX: &str = "agent.";
-    pub const DOCUMENTS_PREFIX: &str = "documents.";
-    pub const BLOCKS_PREFIX: &str = "blocks.";
-    pub const ASSETS_PREFIX: &str = "assets.";
-    pub const WORKSPACES_PREFIX: &str = "workspaces.";
-
     // ─── 会话生命周期（sessions.*）────────────────────────────────
 
     pub const SESSIONS_CREATE: &str = "sessions.create";
@@ -102,8 +92,6 @@ pub mod methods {
 
     // ─── 设置与语音（settings.* / audio.*）──────────────────────
 
-    pub const SETTINGS_PREFIX: &str = "settings.";
-    pub const AUDIO_PREFIX: &str = "audio.";
     pub const SETTINGS_GET: &str = "settings.get";
     pub const SETTINGS_SET: &str = "settings.set";
     pub const AUDIO_STATUS: &str = "audio.status";
@@ -223,6 +211,18 @@ pub mod notifications {
 #[cfg(test)]
 mod tests {
     use super::methods::*;
+
+    /// 分组前缀：只给本文件的用例用来钉住「每个方法都归属某个已知前缀」。
+    /// 路由不靠它——daemon 按方法名逐个 match，一处漏接由它自己的完备性测试报出来。
+    const SESSIONS_PREFIX: &str = "sessions.";
+    const SESSION_PREFIX: &str = "session.";
+    const AGENT_PREFIX: &str = "agent.";
+    const DOCUMENTS_PREFIX: &str = "documents.";
+    const BLOCKS_PREFIX: &str = "blocks.";
+    const ASSETS_PREFIX: &str = "assets.";
+    const WORKSPACES_PREFIX: &str = "workspaces.";
+    const SETTINGS_PREFIX: &str = "settings.";
+    const AUDIO_PREFIX: &str = "audio.";
 
     /// 方法名不重复；前缀归类互不包含（session. 是 sessions. 的前缀？
     /// 不是——但 session. 会匹配 session.send，sessions. 只匹配复数组，

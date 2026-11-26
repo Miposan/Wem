@@ -11,9 +11,7 @@ use rusqlite::{Connection, OptionalExtension};
 use wem_db::{DbInitError, apply};
 
 /// 索引表结构的版本。改了下面的建表语句就加一。
-///
-/// 2：全文表的 block_id 和 doc_id 不再参与索引，按词搜索不再命中 ID。
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// 版本号存在 index_meta 表里用的键。
 const VERSION_KEY: &str = "schema_version";
@@ -28,8 +26,7 @@ CREATE TABLE IF NOT EXISTS index_docs (
     title       TEXT NOT NULL DEFAULT '',
     entry_hash  TEXT NOT NULL,
     mtime_ms    INTEGER NOT NULL,
-    size        INTEGER NOT NULL,
-    block_count INTEGER NOT NULL
+    size        INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_index_docs_path ON index_docs(path);
 "#;
@@ -198,7 +195,7 @@ mod tests {
             let conn = wem_db::lock_db(&db);
             ensure(&conn).unwrap();
             conn.execute(
-                "INSERT INTO index_docs VALUES ('d1', 'a.wemd', '', 'h', 0, 0, 0)",
+                "INSERT INTO index_docs VALUES ('d1', 'a.wemd', '', 'h', 0, 0)",
                 [],
             )
             .unwrap();

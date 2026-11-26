@@ -16,6 +16,7 @@ use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
 use crate::agent::context::message_view::MessageFold;
 use crate::agent::context::metering::usage::estimate_tokens;
+use crate::agent::estimate::estimate_text_tokens;
 
 /// 一次机械压缩的产物
 pub(crate) struct FoldPlan {
@@ -27,6 +28,9 @@ pub(crate) struct FoldPlan {
     pub(crate) snapshot_len: usize,
     /// 丢弃的正文总字节（日志与统计用）
     pub(crate) folded_bytes: usize,
+    /// 折完还剩多少（保留下来的尾部 + 这条摘要的估算）：压缩决策据此判断
+    /// 「这次折叠够不够小」——计划自己说得清结果，决策方不必回头再算一遍
+    pub(crate) after_tokens: u32,
 }
 
 impl FoldPlan {
@@ -37,29 +41,17 @@ impl FoldPlan {
     }
 }
 
-/// 热区起点：从尾部往回累计 token，超过 hot_tokens 的位置。
-/// 它之前的消息就是这次压缩的范围；整段历史都在热区里时返回 None
-fn hot_window_start(messages: &[Message], hot_tokens: u32) -> Option<usize> {
-    let mut used = 0u32;
-    for index in (0..messages.len()).rev() {
-        used += estimate_tokens(&messages[index..index + 1]);
-        if used > hot_tokens {
-            return Some(index);
-        }
-    }
-    None
-}
-
-/// 把热区之前的对话压成一条摘要。
+/// 把热区之前的对话（messages[..cutoff]）压成一条机械摘要。
 ///
-/// 范围边界不切开工具调用与其结果：边界落在结果上时向前让位，把整轮一起压掉。
-/// 返回 None 表示这一段没有任何值得保留或需要交代的内容。
-pub(crate) fn plan(messages: &[Message], hot_tokens: u32) -> Option<FoldPlan> {
-    let mut cutoff = hot_window_start(messages, hot_tokens)?;
-    while cutoff < messages.len() && messages[cutoff].kind == MessageKind::ToolResult {
-        cutoff += 1;
-    }
-    if cutoff == 0 {
+/// 范围由 unit::hot_boundary 给出，与「机械压不压得动」无关：两种手段压的是同一
+/// 段，机械算不出成品不该连范围一起没有。
+///
+/// 返回 None 有两种：这段没有可丢的过程（工具输出与推理都没有），或者干脆没有
+/// 可压范围。前者不给机械压缩做——正文一条不删，重新打包不会变小，只会把整段
+/// 前缀换一遍（下一次请求的缓存全废、账本多一条「取代」记录），那种历史只有摘要
+/// 压得下去。
+pub(crate) fn plan(messages: &[Message], cutoff: usize) -> Option<FoldPlan> {
+    if cutoff == 0 || cutoff >= messages.len() {
         return None;
     }
 
@@ -95,7 +87,7 @@ pub(crate) fn plan(messages: &[Message], hot_tokens: u32) -> Option<FoldPlan> {
     // 正文一条不删、一条不截：压缩的「缩小」来自丢弃工具输出与推理草稿
     // （它们占窗口的大头），不来自对正文做取舍——正文就是「谈了什么、
     // 得出了什么」，按预算截断等于压缩时替用户挑重点，挑错了没法补救。
-    // 留不下的情形由下一道闸门处理：尾部 + 摘要仍超过原来的 3/4，就转 LLM 摘要
+    // 留不下的情形由下一道闸门处理：尾部 + 摘要仍超过压缩线，就转 LLM 摘要
     let mut digest = String::from(
         "更早的对话已压缩：工具调用、工具输出与推理草稿已移除，以下保留对话正文（按来源标注）。\
          原文可用 history_search 检索。\n",
@@ -123,14 +115,16 @@ pub(crate) fn plan(messages: &[Message], hot_tokens: u32) -> Option<FoldPlan> {
     digest.push_str(&format!("；保留 {kept} 条对话正文"));
     digest.push('。');
 
-    if kept == 0 && dropped_results == 0 && dropped_reasoning == 0 {
+    if dropped_results == 0 && dropped_reasoning == 0 {
         return None;
     }
+    let after_tokens = estimate_text_tokens(&digest) + estimate_tokens(&messages[cutoff..]);
     Some(FoldPlan {
         digest,
         replaced: cutoff,
         snapshot_len: messages.len(),
         folded_bytes: dropped_bytes,
+        after_tokens,
     })
 }
 
@@ -207,7 +201,7 @@ mod tests {
             Message::user("继续"),
         ];
         // 热区只留最后一条 → 前面四条进入压缩
-        let plan = plan(&messages, 1).expect("应产出摘要");
+        let plan = plan(&messages, 4).expect("应产出摘要");
 
         assert_eq!(plan.replaced, 4);
         assert!(
@@ -237,7 +231,7 @@ mod tests {
             tool_result("t1", &"x".repeat(3_000), false),
             Message::user("继续"),
         ];
-        let plan = plan(&messages, 1).expect("应产出摘要");
+        let plan = plan(&messages, 2).expect("应产出摘要");
         assert!(
             !plan.digest.contains("xxxx"),
             "工具输出正文不进摘要: {}",
@@ -258,7 +252,7 @@ mod tests {
             tool_result("t1", "error: boom", true),
             Message::user("继续"),
         ];
-        let plan = plan(&messages, 1).expect("应产出摘要");
+        let plan = plan(&messages, 2).expect("应产出摘要");
         assert!(!plan.digest.contains("boom"), "{}", plan.digest);
         assert!(plan.digest.contains("1 条是错误输出"), "{}", plan.digest);
     }
@@ -280,22 +274,17 @@ mod tests {
         assert!(plan.digest.contains("1 段推理草稿"), "{}", plan.digest);
     }
 
-    /// 边界落在结果上时向前让位：工具调用与结果整轮一起压
+    /// 没有可丢的过程就不给机械压缩做：正文一条不删，重新打包不会变小，只会把
+    /// 整段前缀换一遍（缓存全废、账本多一条记录）。这种历史只有摘要压得下去
     #[test]
-    fn plan_does_not_split_tool_pairs() {
-        let messages = vec![
-            read_call("t1", "a.rs"),
-            tool_result("t1", &"x".repeat(1_000), false),
-            Message::user("继续"),
-        ];
-        let replaced = plan(&messages, 1_500).map(|plan| plan.replaced);
-        assert_ne!(replaced, Some(1), "边界不能落在结果上");
-    }
+    fn plan_returns_none_when_nothing_can_be_dropped() {
+        let mut digest = Message::user("字".repeat(60_000));
+        digest.kind = MessageKind::Compact;
+        let messages = vec![digest, Message::user("字".repeat(10_000))];
 
-    /// 整段历史都在热区里：没有可压的
-    #[test]
-    fn plan_returns_none_when_everything_is_hot() {
-        let messages = vec![Message::user("只有一句")];
-        assert!(plan(&messages, 100_000).is_none());
+        assert!(
+            plan(&messages, 1).is_none(),
+            "只有正文：机械压缩无从下手，交给摘要"
+        );
     }
 }

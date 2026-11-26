@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use wem_protocol::agent::provider::WireApi;
 
-use super::types::{Provider, ProviderConfig};
+use super::{Provider, ProviderConfig};
 use super::{anthropic_client, chat_client, responses_client};
 
 /// 按 wire 协议构造 Provider 实例（模块唯一的构造入口）

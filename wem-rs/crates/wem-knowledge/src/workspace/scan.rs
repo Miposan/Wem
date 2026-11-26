@@ -17,8 +17,6 @@ pub struct Scan {
     pub indexed: Vec<String>,
     /// 换了路径、正文没变的文档。
     pub relocated: Vec<String>,
-    /// 时间或大小变了、正文没变的文档。
-    pub touched: Vec<String>,
     /// 从工作空间里消失的文档。
     pub removed: Vec<String>,
     /// 同一篇文档出现在两个文件里。记下没被采用的那个文件的路径，它不进索引。
@@ -87,7 +85,6 @@ impl Workspace {
             {
                 // 还在原来的路径上，只是被重新存了一次，内容没变
                 self.index.relocate(&doc_id, &path, facts)?;
-                scan.touched.push(doc_id.clone());
             } else if registered_elsewhere
                 .as_ref()
                 .is_some_and(|known| self.root.join(&known.path).exists())

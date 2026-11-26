@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::editing::OpError;
-use crate::index::rows;
-use crate::index::{DocEntry, DocRows};
+use crate::index::DocEntry;
+use crate::index::rows::{self, DocRows};
 use crate::wemd::{Asset, AssetId, DocTree, Package, PackageError};
 use wem_protocol::knowledge::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 

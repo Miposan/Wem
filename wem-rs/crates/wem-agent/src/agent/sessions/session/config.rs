@@ -3,9 +3,8 @@
 //! 变化的理由：可调的旋钮会变（模型、思考档位、可选来源）；落库纪律不变——
 //! 运行时锁只包住「读旧值 + 写新值」，持久层 IO 在锁外，失败再取锁回滚。
 
-use wem_protocol::agent::config::{AgentConfig, AgentKind, main_agent_key};
+use wem_protocol::agent::config::{AgentConfig, AgentKind, MAIN_AGENT_ID, main_agent_key};
 
-use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::tools::ToolRole;
 
 use super::state::Session;
@@ -27,14 +26,14 @@ impl Session {
             .await
             .ok_or_else(|| "会话正在关闭，不能切换模型".to_string())?;
         let target = match agent_id.map(str::trim).filter(|id| !id.is_empty()) {
-            None => MAIN_ACTOR.to_string(),
+            None => MAIN_AGENT_ID.to_string(),
             Some(needle) => self
                 .resolve_agent(needle)
                 .await
                 .ok_or_else(|| format!("agent {needle} 不存在"))?,
         };
         let model = self.registered_model(model)?;
-        if target == MAIN_ACTOR {
+        if target == MAIN_AGENT_ID {
             self.set_main_model(model).await?;
         } else {
             self.set_sub_model(&target, model).await?;
@@ -47,11 +46,7 @@ impl Session {
     /// 路由不了的名字，之后每轮都只是「模型未注册」的失败轮）
     fn registered_model(&self, model: String) -> Result<String, String> {
         let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
-        let model = if model.is_empty() {
-            registry.default_model().to_string()
-        } else {
-            model
-        };
+        let model = registry.resolve_window(&model).0.to_string();
         if registry.resolve(&model).is_none() {
             return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
         }
@@ -147,7 +142,7 @@ impl Session {
             .work_lease()
             .await
             .ok_or_else(|| "会话正在关闭，不能调整来源".to_string())?;
-        let runtime = if agent_id == MAIN_ACTOR {
+        let runtime = if agent_id == MAIN_AGENT_ID {
             self.runtime()
         } else {
             let entry = self
@@ -259,7 +254,7 @@ impl Session {
         let Some(db) = self.deps.db.as_ref() else {
             return Ok(());
         };
-        let key = if agent_id == MAIN_ACTOR {
+        let key = if agent_id == MAIN_AGENT_ID {
             main_agent_key(&self.id)
         } else {
             agent_id.to_string()

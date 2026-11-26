@@ -53,8 +53,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-# WS 集成验证 client
-tokio-tungstenite = "0.26"
-futures-util = "0.3"
 # 知识库接口的用例用临时目录当空间
 tempfile = "3"

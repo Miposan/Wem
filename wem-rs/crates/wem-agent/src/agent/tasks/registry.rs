@@ -498,7 +498,7 @@ impl TaskRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|r| matches!(r.status, TaskStatus::Running))
+            .filter(|r| !r.status.is_terminal())
             .cloned()
             .collect()
     }
@@ -507,7 +507,7 @@ impl TaskRegistry {
     pub fn list(&self) -> Vec<Arc<TaskRecord>> {
         let mut all = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).clone();
         all.sort_by(|a, b| {
-            let running = |r: &TaskRecord| matches!(r.status, TaskStatus::Running);
+            let running = |r: &TaskRecord| !r.status.is_terminal();
             running(b)
                 .cmp(&running(a))
                 .then_with(|| b.started_at.cmp(&a.started_at))

@@ -16,7 +16,7 @@
 
 use crate::app::App;
 use crate::app::input::wrap_rows;
-use crate::ui::base::text::{fill_bg, truncate_width};
+use crate::ui::base::text::{fill_bg, fmt_elapsed, truncate_width};
 use crate::ui::base::theme;
 use ratatui::{
     Frame,
@@ -456,14 +456,11 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
     }
 }
 
-/// 倒计时短格式：35s / 1m05s
+/// 倒计时：剩余时间向上取整到秒（不足 1 秒也要说「1s」，不能说「0s 后继续」），
+/// 取整后交给工具卡同一份短格式——同一个量只有一种写法
 fn fmt_countdown(d: std::time::Duration) -> String {
-    let s = d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0));
-    if s < 60 {
-        format!("{s}s")
-    } else {
-        format!("{}m{:02}s", s / 60, s % 60)
-    }
+    let secs = d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0));
+    fmt_elapsed(std::time::Duration::from_secs(secs))
 }
 
 #[cfg(test)]

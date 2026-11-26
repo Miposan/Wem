@@ -1,13 +1,9 @@
 //! 工具展示语义 —— 工具在界面上长什么样，只在这里定义
 //!
-//! 工具的「展示语义」（是改动类还是命令类、动词怎么随时态变、哪个参数是关键）
-//! 此前散在四处硬编码：动词表、shell 特判、编辑类判定、参数键优先级，加上
-//! 两份重叠的参数键列表。新增一个工具要人肉对齐四处，漏一处的表现是卡片
-//! 样子不一致；而没进动词表的工具连名字都丢了——屏幕上是「Ran (x)」，
-//! 看不出是哪个工具。
-//!
-//! 现在收成一张表：新工具加一行，类别、动词、关键参数随之派生。**表外工具
-//! 走回退：显示工具名本身 + 通用动词**——宁可朴素，不可丢信息。
+//! 一张表定一件事：工具名 → 展示定义（改动类还是命令类、动词的两种时态、
+//! 关键参数键）。卡片标题、卡片摘要、审批卡都从这张表派生，同一个工具的样子
+//! 只有一处定义。新增工具在 display_of 里加一行；表外工具走回退：显示工具名
+//! 本身 + 通用动词——宁可朴素，不可丢信息。
 //!
 //! 表在 app 侧（app 不依赖 ui；ui 与 app 都从这里取，方向单一）。
 
@@ -55,12 +51,6 @@ const GLOB: ToolDisplay = ToolDisplay {
     shell: false,
     verb: ("Listing", "Listed"),
     key_args: &["pattern"],
-};
-const WEB_FETCH: ToolDisplay = ToolDisplay {
-    edit: false,
-    shell: false,
-    verb: ("Fetching", "Fetched"),
-    key_args: &["url"],
 };
 const SHELL_EXEC: ToolDisplay = ToolDisplay {
     edit: false,
@@ -140,7 +130,6 @@ pub fn display_of(name: &str) -> Option<&'static ToolDisplay> {
         "apply_patch" => Some(&APPLY_PATCH),
         "grep" => Some(&GREP),
         "glob" => Some(&GLOB),
-        "web_fetch" => Some(&WEB_FETCH),
         "shell_exec" => Some(&SHELL_EXEC),
         "current_time" => Some(&CURRENT_TIME),
         "timer" => Some(&TIMER),
@@ -226,7 +215,6 @@ pub fn key_arg_label(key: &str) -> &'static str {
         "patch" => "补丁",
         "query" => "查询",
         "pattern" => "模式",
-        "url" => "地址",
         "task_id" | "task_ids" => "任务",
         _ => "参数",
     }
@@ -252,7 +240,7 @@ mod tests {
         assert!(!is_known("some_new_tool"));
         assert_eq!(tool_verb("some_new_tool", true), "Running");
         assert_eq!(tool_verb("some_new_tool", false), "Ran");
-        assert!(is_known("web_fetch"), "真实存在的工具在表里");
+        assert!(is_known("shell_exec"), "真实存在的工具在表里");
     }
 
     /// 关键参数按表序取第一个命中；两份列表合一后审批卡与摘要口径一致

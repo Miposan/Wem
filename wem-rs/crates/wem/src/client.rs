@@ -44,8 +44,7 @@ pub async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Erro
         );
     }
 
-    // 默认模型：从 daemon 配置读（header / 欢迎卡 / /model 的显示源——
-    // 此前传空串，模型芯片与「当前」标记整个会话是空的）
+    // 默认模型：从 daemon 配置读（header / 欢迎卡 / /model 的显示源）
     let model = client
         .read_agent_settings()
         .await

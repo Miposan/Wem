@@ -26,6 +26,4 @@ pub use config::{
     home_dir,
 };
 pub use engine::{PermissionEngine, ToolFacts};
-pub use rule::{command_matches, parse_rule, path_matches, rule_to_string};
-pub use safety::{check_path_safety, contains_path_traversal};
 pub use verdict::ToolVerdict;

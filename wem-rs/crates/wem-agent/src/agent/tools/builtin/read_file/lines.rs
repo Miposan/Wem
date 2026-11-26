@@ -1,11 +1,14 @@
-//! read_file 的行号视图：分页、超长行截断、续读提示，读完记指纹。
+//! read_file 的文本通道：落盘产物交给 artifact 续读，其余走行号视图
+//! （分页、超长行截断、续读提示），读完记指纹。
 
 use std::path::Path;
 
 use wem_protocol::agent::message::ContentBlock;
 
 use crate::agent::tools::ToolContext;
+use crate::agent::tools::result::is_session_artifact;
 
+use super::artifact::read_artifact;
 use super::image::read_image;
 use super::tool::{DEFAULT_MAX_LINES, MAX_LINE_CHARS};
 
@@ -33,6 +36,11 @@ pub(super) async fn read_one(
             text: result.content,
             images: result.images,
         });
+    }
+    // 落盘产物按字符范围读（见 artifact.rs）：它是工具结果里超长的那些，行号视图
+    // 从第 1 行起一趟趟翻要很多次往返。图片先分派——二进制产物也存在同一个目录里
+    if is_session_artifact(&ctx.ident.session_id, path) {
+        return read_artifact(ctx, path, offset, limit).await;
     }
     let content = tokio::fs::read_to_string(path)
         .await
@@ -81,20 +89,25 @@ pub(super) async fn read_one(
             end + 1
         ));
     }
-    // 记录 mtime + 内容指纹，供 apply_patch 做修改检测（指纹用读到的
-    // 真实内容算，不是格式化后的行号视图——续读页也算「读过此文件」，
-    // 后续校验比对的是整份文件）
+    // 指纹用读到的真实内容算，不是格式化后的行号视图——续读页也算「读过此文件」，
+    // 后续校验比对的是整份文件
     if let Ok(meta) = tokio::fs::metadata(path).await {
-        ctx.resources.file_tracker.touch(
-            &ctx.ident.agent_id,
-            path,
-            &ctx.env.working_dir,
-            meta.len(),
-            crate::agent::tools::file_tracker::content_hash(content.as_bytes()),
-        );
+        record_read(ctx, path, meta.len(), &content);
     }
     Ok(FileSection {
         text: out,
         images: Vec::new(),
     })
+}
+
+/// 读到的内容记入 file_tracker（mtime + 内容指纹），供 apply_patch 做修改检测。
+/// 落盘产物的续读也走这里：读过就算读过，判据是整份文件
+pub(super) fn record_read(ctx: &ToolContext, path: &Path, len: u64, content: &str) {
+    ctx.resources.file_tracker.touch(
+        &ctx.ident.agent_id,
+        path,
+        &ctx.env.working_dir,
+        len,
+        crate::agent::tools::file_tracker::content_hash(content.as_bytes()),
+    );
 }

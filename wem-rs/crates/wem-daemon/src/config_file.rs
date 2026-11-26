@@ -1,8 +1,7 @@
 //! 配置文件执行层 — wem.json 的查找、解析、快照、原子写
 //!
-//! 从 wem-protocol 下沉（2026-08-27）：配置文件是 daemon 的资产，客户端不读它
-//! （TUI 的连接端口走 DEFAULT_PORT 常量，主题走自己的 tui-state.json）。
-//! protocol 层只留类型定义和打码契约。
+//! 配置文件是 daemon 的资产，客户端不读它（TUI 的连接端口走 DEFAULT_PORT 常量，
+//! 主题走自己的 tui-state.json）。protocol 层只留类型定义和打码契约。
 
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -21,12 +20,7 @@ pub(crate) fn load() -> Arc<Config> {
 /// 热更新构建阶段：重读配置文件并解析（不动进程内快照）。
 /// 两阶段提交：read_config 成功 + reload_config 构建成功后 commit_config。
 pub(crate) fn read_config() -> Result<Arc<Config>, String> {
-    let config_path = wem_protocol::paths::config_path();
-    let content = std::fs::read_to_string(&config_path)
-        .map_err(|e| format!("读取 {} 失败: {e}", config_path.display()))?;
-    serde_json::from_str::<Config>(&content)
-        .map(finalize)
-        .map_err(|e| format!("解析 {} 失败: {e}", config_path.display()))
+    build_config(&read_config_value()?)
 }
 
 /// 配置原文 → 可用快照（解析 + 环境变量覆盖）。写盘路径也走这里做校验：
@@ -72,8 +66,8 @@ pub(crate) fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
     write_json_atomic(&path, v)
 }
 
-/// 临时文件 + rename 原子落盘（daemon 唯一的 JSON 写盘实现；wem.json 与
-/// settings.json 共用）。编辑器式原子保存的读端也依赖这套语义
+/// 临时文件 + rename 原子落盘（daemon 唯一的 JSON 写盘实现；wem.json、
+/// settings.json 与工作空间清单共用）。编辑器式原子保存的读端也依赖这套语义
 pub(crate) fn write_json_atomic(
     path: &std::path::Path,
     value: &serde_json::Value,
@@ -91,7 +85,7 @@ pub(crate) fn commit_config(cfg: Arc<Config>) {
 }
 
 /// 两阶段提交的落定阶段：reload_config 先构建（构建全成才换运行时），成功后才
-/// 一起换音频配置与进程内配置快照。
+/// 换进程内配置快照。
 /// 配置热重载（config_watcher）与 RPC 写配置（agent.config.write）共用这一份，
 /// 两条路径的提交语义不会各写一遍而漂移。
 ///
@@ -104,11 +98,6 @@ pub(crate) fn apply(
 ) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
     let summary = state.session_manager.reload_config(&cfg)?;
     state.mcp_align.request(&cfg.agent.mcp_servers);
-    state
-        .audio
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone_from(&cfg.audio);
     commit_config(cfg);
     Ok(summary)
 }
@@ -198,22 +187,11 @@ fn load_initial() -> Config {
 
 /// 环境变量覆盖（优先级最高）
 fn apply_env_overrides(config: &mut Config) {
-    if let Ok(host) = std::env::var("WEM_HOST") {
-        config.server.host = host;
-    }
-    if let Ok(origin) = std::env::var("WEM_CORS_ORIGIN") {
-        config.server.cors_origin = origin;
-    }
     if let Ok(path) = std::env::var("WEM_DB_PATH") {
         config.database.path = path;
     }
     if let Ok(model) = std::env::var("WEM_DEFAULT_MODEL") {
         config.agent.default_model = model;
-    }
-    if let Ok(port) = std::env::var("WEM_PORT")
-        && let Ok(p) = port.parse::<u16>()
-    {
-        config.server.port = p;
     }
 }
 

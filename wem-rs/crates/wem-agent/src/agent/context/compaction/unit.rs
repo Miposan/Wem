@@ -6,6 +6,8 @@
 
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
+use crate::agent::context::metering::usage::estimate_tokens;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ContextUnit {
     pub(crate) start: usize,
@@ -48,34 +50,78 @@ fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
 
 /// 选择压缩边界：返回 (进入摘要的旧前缀, 保留的热尾部)。
 ///
-/// min_units 是保留的尾部单元数：0 = 全量压缩（空尾合法，手动压缩用）。
+/// keep_tail_messages 是保留的尾部**消息条数**（0 = 全量压缩，空尾合法，手动
+/// 压缩用）。条数从尾部数，边界只能落在单元边界上：数够条数后向前让位到最近的
+/// 单元起点，工具调用不会与它的结果被切开。
+///
+/// 单位是消息条数而不是单元数：范围由热区按消息算出（hot_boundary），两个调用
+/// 方传进来的也都是条数。此前这里当单元数用，工具密集的历史尾部被多留一截，
+/// 压得比算的少，压完仍贴着压缩线（更糟时 retained >= 单元总数，直接报「工作
+/// 单元太少，无需压缩」）
 pub(crate) fn select_compact_split(
     messages: &[Message],
-    min_units: usize,
+    keep_tail_messages: usize,
 ) -> Option<(&[Message], &[Message])> {
     let units = segment_messages(messages);
     if units.is_empty() {
         return None;
     }
 
-    let retained_units = min_units.min(units.len());
-    // 保留 0 个单元 = 明确的全量压缩（空尾合法）；
-    // 不提前返回的话 units[len - 0] 会越界
-    if retained_units == 0 {
+    let retained = keep_tail_messages.min(messages.len());
+    // 保留 0 条 = 明确的全量压缩（空尾合法）
+    if retained == 0 {
         return Some((messages, &[]));
     }
 
-    if retained_units >= units.len() {
+    if retained >= messages.len() {
         return None;
     }
 
-    let split_point = units[units.len() - retained_units].start;
+    let split = messages.len() - retained;
+    // 向前让位到最近的单元起点：宁可多留一条，不把调用与结果切开
+    let split_point = units
+        .iter()
+        .rev()
+        .find(|unit| unit.start <= split)
+        .map_or(0, |unit| unit.start);
     Some((&messages[..split_point], &messages[split_point..]))
 }
 
+/// 压缩范围的上界：cutoff 之前的内容进入压缩，cutoff 起是保留的尾部。
+///
+/// 从尾部往回累计 token，越过热区的那条消息进范围。范围只有这一处定义——机械
+/// 折叠与 LLM 摘要压的是同一段，它不能取决于哪一方能不能成。
+///
+/// 两条约束：范围不从工具结果中间开始（边界落在结果上时向前让位，整轮调用一起
+/// 压）；尾部至少留最新一条（全量压缩是手动 /compact 的事，自动压缩不许把刚
+/// 发生的事折掉）。整段历史都在热区里、或只剩一条可压时返回 None。
+pub(super) fn hot_boundary(messages: &[Message], hot_tokens: u32) -> Option<usize> {
+    let mut used = 0u32;
+    let mut crossing = None;
+    for index in (0..messages.len()).rev() {
+        used += estimate_tokens(&messages[index..index + 1]);
+        if used > hot_tokens {
+            crossing = Some(index);
+            break;
+        }
+    }
+    // 越过热区的是第 0 条：说明它之外的历史本就装得进热区，它才是要压的对象
+    //（通常就是上一版压缩摘要）。不让位的话，折叠一次之后边界永远落回 0，于是
+    // 再也算不出范围——正文占大头的历史折完就卡在七成不动，摘要永远发不出去
+    let mut cutoff = match crossing? {
+        0 if messages.len() > 1 => 1,
+        index => index,
+    };
+    while cutoff < messages.len() && messages[cutoff].kind == MessageKind::ToolResult {
+        cutoff += 1;
+    }
+    (cutoff > 0 && cutoff < messages.len()).then_some(cutoff)
+}
+
 /// 压缩线：用量越过它就开始压缩（窗口 × 阈值）。唯一定义处——热区由它
-/// 相减得到，两处各写一遍公式迟早漂移（浮点截断就已经让 200k 算出 29999）
-pub(crate) fn compact_line_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
+/// 相减得到，两处各写一遍公式迟早漂移（浮点截断就已经让 200k 算出 29999）。
+/// 只给 decide 用：阈值不出 compaction，管线就写不出第二个判据
+pub(super) fn compact_line_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
     (context_budget as f32 * compact_threshold) as u32
 }
 
@@ -84,7 +130,7 @@ pub(crate) fn compact_line_tokens(context_budget: u32, compact_threshold: f32) -
 /// 「压够了」，压完仍高于这里就该把正文交给摘要去压。留一半的道理：热区就是
 /// 压完剩下的那一段，它还要接着长；压完仍占着半个窗口以上，下一步很快就会
 /// 又贴到线上，等于每步压一次、缓存每步失效。
-pub(crate) fn summary_target_tokens(context_budget: u32) -> u32 {
+pub(super) fn summary_target_tokens(context_budget: u32) -> u32 {
     context_budget / 2
 }
 
@@ -94,7 +140,7 @@ pub(crate) fn summary_target_tokens(context_budget: u32) -> u32 {
 /// 它不是独立参数：压缩线之上的工作空间就是热区，这样「压完剩下的正好是
 /// 热区」，两个数说的是同一件事，不给第二个旋钮。夹取只为极端窗口兜底：
 /// 小窗口不能让热区细到一屏都装不下，大窗口也不必让「最近不可压」比缓存块大
-pub(crate) fn hot_window_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
+pub(super) fn hot_window_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
     context_budget
         .saturating_sub(compact_line_tokens(context_budget, compact_threshold))
         .clamp(8_000, 32_000)
@@ -179,7 +225,7 @@ mod tests {
         assert_eq!(units[1].end, 3);
     }
 
-    /// 切分只落在单元边界上：保留 1 个单元时，尾部从完整的一轮工具调用开始
+    /// 切分只落在单元边界上：留 1 条时，尾部让位到完整的一轮工具调用
     #[test]
     fn compact_split_breaks_only_on_unit_boundaries() {
         let messages = vec![
@@ -198,9 +244,80 @@ mod tests {
         assert_eq!(tail[0].kind, MessageKind::Assistant);
     }
 
+    /// keep_tail 按消息条数算：数够条数再向前让位到单元起点。
+    /// 按单元数算的话，工具密集的尾部会被多留一截——压得比算的少
     #[test]
-    fn insufficient_units_do_not_compress() {
+    fn compact_split_keep_tail_counts_messages() {
+        let messages = vec![
+            Message::user("read"),
+            assistant_tool_call("a"),
+            tool_result("a"),
+            Message::user("next"),
+            assistant_tool_call("b"),
+            tool_result("b"),
+        ];
+
+        let (old, tail) = select_compact_split(&messages, 3).unwrap();
+
+        assert_eq!(old.len(), 3);
+        assert_eq!(tail.len(), 3, "尾部从 next 起：一条正文 + 完整的一轮调用");
+    }
+
+    #[test]
+    fn keeping_everything_does_not_compress() {
         let messages = vec![Message::user("one"), Message::user("two")];
         assert!(select_compact_split(&messages, 4).is_none());
+    }
+
+    /// 越过热区的是第 0 条（上一版摘要那种巨物）：范围让给它，尾部照留。
+    /// 不让位的话折叠一次之后边界永远落回 0——正文占大头的历史折完就卡住，
+    /// 摘要永远发不出去
+    #[test]
+    fn hot_boundary_takes_a_giant_first_message_into_the_range() {
+        let mut digest = Message::user("字".repeat(60_000));
+        digest.kind = MessageKind::Compact;
+        let messages = vec![digest, Message::user("字".repeat(10_000))];
+
+        assert_eq!(hot_boundary(&messages, 15_000), Some(1));
+    }
+
+    /// 整段历史都在热区里：没有范围
+    #[test]
+    fn hot_boundary_is_none_when_everything_fits() {
+        let messages = vec![Message::user("只有一句")];
+        assert_eq!(hot_boundary(&messages, 100_000), None);
+    }
+
+    /// 尾部至少留最新一条：全量压缩是手动 /compact 的事，自动压缩不许把刚发生
+    /// 的事折掉（只剩一条可压时等于全量，干脆不给范围）
+    #[test]
+    fn hot_boundary_never_folds_the_newest_message() {
+        let messages = vec![Message::user("字".repeat(100_000))];
+        assert_eq!(hot_boundary(&messages, 15_000), None, "只有一条：没得压");
+
+        let mut result = Message::user("字".repeat(100_000));
+        result.kind = MessageKind::ToolResult;
+        let messages = vec![Message::user("字".repeat(100_000)), result];
+        assert_eq!(
+            hot_boundary(&messages, 15_000),
+            None,
+            "边界让到工具结果上就只剩全量压缩，不许"
+        );
+    }
+
+    /// 边界落在工具结果上时向前让位：调用与结果整轮一起压，不留孤儿结果
+    #[test]
+    fn hot_boundary_does_not_split_tool_pairs() {
+        let mut result = Message::user("字".repeat(20_000));
+        result.kind = MessageKind::ToolResult;
+        let messages = vec![
+            Message::user("字".repeat(20_000)),
+            assistant_tool_call("a"),
+            result,
+            Message::user("字".repeat(5_000)),
+        ];
+
+        // 越过点是那条工具结果：它进范围，尾部从它之后那条正文起
+        assert_eq!(hot_boundary(&messages, 8_000), Some(3));
     }
 }

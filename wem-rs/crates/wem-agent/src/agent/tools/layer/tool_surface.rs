@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::agent::estimate::estimate_tool;
 use crate::agent::provider::ToolDef;
+use crate::agent::source_id::SourceId;
 
 use super::registry::{ToolEntry, ToolRegistry};
 
@@ -45,21 +46,17 @@ pub(crate) const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
     "ask_user",
 ];
 
-/// 直接进入模型声明面的核心来源。它们是 coding agent 的基础能力，
+/// 核心来源 = 内置来源：coding agent 的基础能力，直接进模型声明面，
 /// 不需要 source_set_enabled。
-pub(crate) const CORE_SOURCE_IDS: &[&str] = &[
-    "builtin:filesystem",
-    "builtin:search",
-    "builtin:shell",
-    "builtin:tasks",
-    "builtin:source-control",
-    "builtin:interaction",
-    "builtin:system",
-    "builtin:history",
-];
-
+///
+/// 判据只有前缀一处。来源名的家是注册处的 SourceId::builtin("filesystem")——
+/// 这里曾另存一份 "builtin:xxx" 清单，是同一批名字的第三份拷贝（注册处、
+/// 清单、前缀拼接各一份）：注册处改名而忘改清单，那个来源的工具就静默从模型
+/// 声明面消失，要 source_set_enabled 才回来。今天 8 个内置来源恰好全在核心
+/// 集合里，两种判法本来就等价。将来真有「内置但可选」的来源，那时再加一个显式
+/// 标记，且只加在有需要的那一处
 pub fn is_core_source(source: &str) -> bool {
-    CORE_SOURCE_IDS.contains(&source)
+    source.starts_with(SourceId::BUILTIN_PREFIX)
 }
 
 /// 算出这个 agent 能看到的工具名集合。

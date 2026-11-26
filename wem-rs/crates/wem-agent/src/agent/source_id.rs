@@ -7,8 +7,12 @@ use serde::{Deserialize, Serialize};
 pub struct SourceId(String);
 
 impl SourceId {
+    /// 内置来源的前缀。来源名只有一个家（注册处的 SourceId::builtin），
+    /// 判断「是不是内置」也从这里取，不许别处再抄一份名字清单
+    pub(crate) const BUILTIN_PREFIX: &str = "builtin:";
+
     pub fn builtin(name: impl Into<String>) -> Self {
-        Self(format!("builtin:{}", name.into()))
+        Self(format!("{}{}", Self::BUILTIN_PREFIX, name.into()))
     }
 
     pub fn mcp(server: impl Into<String>) -> Self {

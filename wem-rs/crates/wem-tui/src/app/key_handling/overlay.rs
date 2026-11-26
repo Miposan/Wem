@@ -190,7 +190,7 @@ impl App {
             }
             KeyCode::Char('a') => {
                 // 没有可固化的规则时 a 键不动作：卡片本身就不显示这个键
-                //（ui/approval.rs 按 has_always 过滤），静默降级成「允许一次」
+                //（ui/overlay/approval.rs 按 has_always 过滤），静默降级成「允许一次」
                 // 等于让用户按了个不存在的键却批准了高危操作
                 let Some(rule) = self
                     .agent

@@ -14,6 +14,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
+use crate::app::input::INPUT_FRAME_ROWS;
 
 pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 输入框只取决于「此刻能不能打字」（App::input_editable——浮层与审批、
@@ -124,7 +125,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     let rows = app.input.visual_rows();
     let text = app.input.text.as_str();
     let cursor = app.input.cursor.min(text.len());
-    let visible_rows = area.height.saturating_sub(2).max(1) as usize;
+    let visible_rows = area.height.saturating_sub(INPUT_FRAME_ROWS).max(1) as usize;
     // 光标所在视觉行：起始字节 ≤ cursor 的最后一行。跨逻辑行处（两行字节不相邻，
     // 隔着那个 \n）自然落到上一行行尾；同一逻辑行内的折行处（字节相邻）落到下
     // 一行行首——这正是「填满一行后光标挪到下一行」的正确表现

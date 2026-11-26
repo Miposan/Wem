@@ -117,7 +117,6 @@ fn build_daemon_state(
     Arc::new(DaemonState {
         session_manager,
         mcp_align,
-        audio: std::sync::Arc::new(std::sync::RwLock::new(cfg.audio.clone())),
         agent_defaults: std::sync::Arc::new(std::sync::RwLock::new(crate::state::AgentDefaults {
             fallback_model: cfg.agent.fallback_model.clone(),
             budget_tokens: cfg.agent.budget_tokens,

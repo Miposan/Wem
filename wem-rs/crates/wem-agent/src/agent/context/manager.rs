@@ -17,10 +17,10 @@ use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
 use super::assembly::environment::EnvironmentSnapshot;
 use super::assembly::{folder_doc, pipeline};
-use super::compaction::{compact, unit::compact_line_tokens};
+use super::compaction::{compact, decide};
 use super::entry::ContextEntry;
 use super::message_view::{MessageFold, MessageView};
-use super::metering::usage::{UsageSnapshot, UsageState};
+use super::metering::usage::{ContextUsage, UsageSnapshot};
 use super::metering::validate;
 use super::projection;
 
@@ -56,13 +56,12 @@ pub(crate) struct ContextPreview {
     pub(crate) usage: UsageSnapshot,
 }
 
-/// 一次模型调用的完整上下文。有序环境项、消息和本地估算在构造后不再变化；
-/// 计量快照与压缩警告由 ContextManager 单独提供。
+/// 一次模型调用的完整上下文。有序环境项与消息在构造后不再变化；占用（含本地
+/// 估算）不挂在这里——它只有一个出口（ContextUsage::used），产物本身不携带
+/// 第二个数字供人比较。
 #[derive(Clone)]
 pub(crate) struct ModelContext {
     pub(crate) entries: Vec<ContextEntry>,
-    /// 本 Step 冻结时的本地估算；provider 返回真实用量后再校准。
-    pub(crate) estimated_tokens: u32,
 }
 
 impl ModelContext {
@@ -201,7 +200,7 @@ pub(crate) struct ContextManager {
     /// 当前生效策略（会话 override 或全局默认）。
     policy: ContextPolicy,
     context_budget: u32,
-    usage_state: UsageState,
+    usage: ContextUsage,
     compact_state: CompactState,
     /// 内存工作视图：由事件流恢复，后续接收追加与压缩折叠。
     message_view: MessageView,
@@ -255,7 +254,7 @@ impl ContextManager {
             default_policy: policy.clone(),
             policy,
             context_budget,
-            usage_state: UsageState::default(),
+            usage: ContextUsage::default(),
             compact_state: CompactState::default(),
             message_view: MessageView::new(),
             last_environment: None,
@@ -304,9 +303,8 @@ impl ContextManager {
     /// 恢复时整表替换（effective_messages 的重放产物喂进来）
     pub(crate) fn set_messages(&mut self, messages: Vec<Message>) {
         self.message_view.set(messages);
-        self.usage_state.reset_anchor();
-        self.usage_state
-            .reestimate_messages(self.message_view.as_slice());
+        self.usage.reset_anchor();
+        self.usage.reestimate_view(self.message_view.as_slice());
     }
 
     /// 有效消息列表（pipeline 组装读；消息全程带来源）
@@ -351,7 +349,11 @@ impl ContextManager {
             replaced_messages: fold.replaced,
         })?;
         self.message_view.fold(fold);
-        self.usage_state.reset_anchor();
+        // 视图换了：锚点作废，并立刻按新视图重算。只作废不重算是错的——「占了多少」
+        // 会继续返回折叠前的估算，直到下一次组装（手动 /compact 之后没人补这一步，
+        // 界面上就永远不降，压缩看起来白做了）
+        self.usage.reset_anchor();
+        self.usage.reestimate_view(self.message_view.as_slice());
         Ok(true)
     }
 
@@ -367,7 +369,7 @@ impl ContextManager {
 
     /// 计量校准：provider 返回真实 usage 时对账（估算漂移纠正）
     pub(crate) fn calibrate(&mut self, usage: TokenUsage) {
-        self.usage_state.calibrate(
+        self.usage.calibrate(
             usage.input_tokens,
             usage.output_tokens,
             usage.cached_input_tokens,
@@ -378,7 +380,7 @@ impl ContextManager {
 
     /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
     pub(crate) fn snapshot(&self) -> UsageSnapshot {
-        self.usage_state.snapshot(
+        self.usage.snapshot(
             self.context_budget,
             self.compact_status(),
             self.usage_tools_over_budget(),
@@ -387,13 +389,14 @@ impl ContextManager {
 
     /// 记账填满（超窗兜底：provider 报告超长后由 loop 调用，见 usage.rs 的同名方法）
     pub(crate) fn usage_fill_to_max(&mut self) {
-        self.usage_state.fill_to_max(self.context_budget);
+        self.usage.fill_to_max(self.context_budget);
     }
 
-    /// 当前占用的「用户可见值」（校准锚点 + 估算漂移）：压缩触发与状态栏
-    /// 必须同源，否则会出现「显示 91% 却不压缩」
-    pub(crate) fn context_used(&self) -> u32 {
-        self.usage_state.used()
+    /// 把一份组装产物记进计量，返回「占了多少」——压缩决策、状态栏、/status
+    /// 读的都是这一个数。先记再读，读回来的才不会落后于刚组装好的视图
+    pub(crate) fn reestimate(&mut self, entries: &[ContextEntry]) -> u32 {
+        self.usage.reestimate_entries(entries);
+        self.usage.used()
     }
 
     // ─── 后台压缩（后台预备 + Step 边界替换）────────────────────
@@ -404,13 +407,21 @@ impl ContextManager {
         self.compact_state.summary_request = Some(request);
     }
 
-    /// 取走「需要后台摘要」请求：进行中 / 待应用 / 压不动达上限时一律拒绝
+    /// 后台摘要此刻能不能起。判据住在这里（状态在 cm 手上），由压缩决策消费——
+    /// 此前是「先请求、取走时再悄悄丢掉」：管线以为挂上了，实际没起任务
+    pub(crate) fn summary_gate(&self) -> decide::SummaryGate {
+        if self.compact_state.in_flight.is_some() || self.compact_state.pending.is_some() {
+            return decide::SummaryGate::Busy;
+        }
+        if self.compact_state.no_progress >= self.policy.compact_max_retries {
+            return decide::SummaryGate::Exhausted;
+        }
+        decide::SummaryGate::Allowed
+    }
+
+    /// 取走「需要后台摘要」请求（能不能起已由 summary_gate 判过，这里只做交接）
     pub(crate) fn take_summary_request(&mut self) -> Option<compact::SummaryRequest> {
-        let request = self.compact_state.summary_request.take()?;
-        let allowed = self.compact_state.in_flight.is_none()
-            && self.compact_state.pending.is_none()
-            && self.compact_state.no_progress < self.policy.compact_max_retries;
-        allowed.then_some(request)
+        self.compact_state.summary_request.take()
     }
 
     /// 后台任务起跑（spawn 前置位；完成或失败都会复位 in_flight）。
@@ -460,14 +471,11 @@ impl ContextManager {
 
     /// 记录一次压缩应用后的效果（应用发生的那个 assemble 末尾、reestimate 之后调用）：
     /// 仍超压缩线 = 压不动（+1），低于则清零。达上限时置警告标记
-    /// （此后 take_summary_request 拒绝再触发，标记由 loop 取走广播）
+    /// （此后 summary_gate 给 Exhausted，标记由 loop 取走广播）
     pub(crate) fn record_compact_effect(&mut self) {
-        let used = self
-            .usage_state
-            .snapshot(self.context_budget, CompactStatus::Idle, false)
-            .used;
-        let line = compact_line_tokens(self.context_budget, self.policy.compact_threshold);
-        if used >= line {
+        // 占用从唯一出口读：这里判的是「压完还超线吗」，与 decide 用同一个数
+        let used = self.usage.used();
+        if decide::over_line(used, self.context_budget, &self.policy) {
             self.compact_state.no_progress += 1;
             if self.compact_state.no_progress >= self.policy.compact_max_retries {
                 self.compact_state.stalled = true;
@@ -557,7 +565,7 @@ impl ContextManager {
     /// 第一次组装又把环境快照拼进 system 尾部
     pub(crate) fn clear_conversation(&mut self) {
         self.message_view.clear();
-        self.usage_state = UsageState::default();
+        self.usage = ContextUsage::default();
         let next_generation = self.compact_state.generation + 1;
         self.compact_state = CompactState {
             generation: next_generation,
@@ -580,12 +588,21 @@ impl ContextManager {
             self.env_rebaseline_pending = false;
             return EnvironmentDelta::First;
         }
-        let delta = match &self.last_environment {
-            Some(prev) if prev != next => EnvironmentDelta::Changed(next.update_section()),
-            _ => return EnvironmentDelta::Unchanged,
-        };
-        self.last_environment = Some(next.clone());
+        let delta = self.environment_delta(next);
+        if matches!(delta, EnvironmentDelta::Changed(_)) {
+            self.last_environment = Some(next.clone());
+        }
         delta
+    }
+
+    /// 与基线的比对：变了给注入文本，没变什么都不做。基线的存在与时效由
+    /// environment_baseline_due 判——真实组装与预览共用这一份比对，两处各写
+    /// 一遍迟早分叉（预览那份的 None 分支就已经是另一个答案）
+    fn environment_delta(&self, next: &EnvironmentSnapshot) -> EnvironmentDelta {
+        match &self.last_environment {
+            Some(prev) if prev != next => EnvironmentDelta::Changed(next.update_section()),
+            _ => EnvironmentDelta::Unchanged,
+        }
     }
 
     /// 强制下次组装重建环境基线（压缩后调用：前缀里那份快照描述的是
@@ -625,18 +642,14 @@ impl ContextManager {
         compact::compact(self, provider, persist, prefix).await
     }
 
-    /// 计量全量重估（pipeline 组装末尾调用；按来源分账）
-    pub(crate) fn usage_state_reestimate(&mut self, entries: &[ContextEntry]) -> u32 {
-        self.usage_state.reestimate_entries(entries)
-    }
-
     pub(crate) fn preview_usage(
         &self,
         entries: &[ContextEntry],
         context_budget: u32,
         tool_schema_budget: u32,
     ) -> UsageSnapshot {
-        let mut state = self.usage_state.clone();
+        // 同一出口的克隆：预览问的是「下一步会占多少」，不能改真实状态
+        let mut state = self.usage.clone();
         state.reset_anchor();
         state.reestimate_entries(entries);
         state.snapshot(
@@ -647,8 +660,7 @@ impl ContextManager {
     }
 
     fn usage_tools_over_budget(&self) -> bool {
-        self.usage_state
-            .tools_over_budget(self.policy.tool_schema_budget)
+        self.usage.tools_over_budget(self.policy.tool_schema_budget)
     }
 
     pub(crate) fn environment_delta_for_preview(
@@ -658,11 +670,7 @@ impl ContextManager {
         if self.environment_baseline_due() {
             return EnvironmentDelta::First;
         }
-        match &self.last_environment {
-            Some(prev) if prev != next => EnvironmentDelta::Changed(next.update_section()),
-            Some(_) => EnvironmentDelta::Unchanged,
-            None => EnvironmentDelta::First,
-        }
+        self.environment_delta(next)
     }
 
     pub(crate) fn policy_for(&self, agent_config: &AgentConfig) -> ContextPolicy {
@@ -755,15 +763,6 @@ mod tests {
         ContextManager::with_max(policy, 1000)
     }
 
-    /// 一份空的摘要请求（测试只关心「有没有请求」，不关心前缀内容）
-    fn request() -> compact::SummaryRequest {
-        compact::SummaryRequest {
-            system: String::new(),
-            tools: Vec::new(),
-            keep_tail: 0,
-        }
-    }
-
     /// 环境比对的状态机：首次建基线（调用方把快照拼进 system），之后只有
     /// 变化才给注入文本。
     ///
@@ -803,28 +802,32 @@ mod tests {
         ));
     }
 
-    /// 后台摘要的起跑门槛：assemble 请求 + 没有在途/待应用 + 压不动未达上限
+    /// 后台摘要的起跑门槛：没有在途、没有待应用、压不动未达上限。
+    /// 判据是 summary_gate（决策读它），取走请求本身不再带闸门
     #[test]
-    fn summary_request_gates_and_dedup() {
+    fn summary_gate_follows_in_flight_pending_and_stall() {
         let mut cm = cm_with(ContextPolicy::default());
-        // 没有请求：不起任务（取走即清）
-        assert!(cm.take_summary_request().is_none());
-        // 机械压不住 → 请求 → 可以起
-        cm.request_summary(request());
-        assert!(cm.take_summary_request().is_some());
-        // 进行中：去重
-        cm.request_summary(request());
+        assert_eq!(cm.summary_gate(), decide::SummaryGate::Allowed);
+
         let job_id = cm.mark_compact_started();
-        assert!(cm.take_summary_request().is_none());
+        assert_eq!(
+            cm.summary_gate(),
+            decide::SummaryGate::Busy,
+            "在途：不重复起"
+        );
         assert_eq!(cm.compact_status(), CompactStatus::Running);
-        // 待应用槽非空：同样不调度
-        cm.request_summary(request());
+
         assert!(cm.mark_compact_done(job_id, MessageFold::new("s".into(), 10, 10)));
-        assert!(cm.take_summary_request().is_none());
+        assert_eq!(
+            cm.summary_gate(),
+            decide::SummaryGate::Busy,
+            "待应用：不重复起"
+        );
         assert_eq!(cm.compact_status(), CompactStatus::Pending);
-        // 取出即消费（状态回 Idle）
+
+        // 取出即消费（状态回 Idle），闸门重新打开
         assert!(cm.take_pending_compact().is_some());
-        assert_eq!(cm.compact_status(), CompactStatus::Idle);
+        assert_eq!(cm.summary_gate(), decide::SummaryGate::Allowed);
     }
 
     #[test]
@@ -886,7 +889,6 @@ mod tests {
                 },
                 ContextEntry::Message(Message::user("next")),
             ],
-            estimated_tokens: 0,
         };
 
         assert!(context.validate().is_ok());
@@ -903,7 +905,6 @@ mod tests {
                     0,
                 )),
             ],
-            estimated_tokens: 0,
         };
         assert!(invalid.validate().is_err());
     }
@@ -922,20 +923,19 @@ mod tests {
         cm.record_compact_effect();
         assert!(cm.take_compact_stalled(), "达上限置位，取走即清");
         assert!(!cm.take_compact_stalled(), "已取走");
-        // 达上限后拒绝再起任务
-        cm.request_summary(request());
-        assert!(cm.take_summary_request().is_none());
+        // 达上限后不再起任务（决策读到 Exhausted 就停手，不再「请求了再丢掉」）
+        assert_eq!(cm.summary_gate(), decide::SummaryGate::Exhausted);
         // 用量降回线下：清零；用量已低，也不该再调度
         cm.calibrate(crate::agent::provider::TokenUsage {
             input_tokens: 100,
             output_tokens: 10,
             ..Default::default()
         });
-        cm.usage_state_reestimate(&[]);
+        cm.reestimate(&[]);
         cm.record_compact_effect();
-        cm.request_summary(request());
-        assert!(
-            cm.take_summary_request().is_some(),
+        assert_eq!(
+            cm.summary_gate(),
+            decide::SummaryGate::Allowed,
             "用量降回线下后应重新允许压缩"
         );
     }
@@ -1039,6 +1039,40 @@ mod tests {
             *ledger.lock().unwrap_or_else(|e| e.into_inner()),
             vec![4],
             "过期结果不得写账本：判据落在写之前，才没有「账本已写、视图拒收」"
+        );
+    }
+
+    /// 折叠一落账，「占了多少」立刻降到新视图的估算。
+    /// 只清锚点不重算是错的：它会继续返回折叠前那个数，直到下一次组装——
+    /// 手动 /compact 之后没人补这一步，界面上就永远不降
+    #[test]
+    fn fold_resets_usage_to_the_new_view() {
+        let mut cm = cm_with(ContextPolicy::default());
+        cm.set_messages(vec![
+            Message::user("字".repeat(400)),
+            Message::user("字".repeat(400)),
+            Message::user("字".repeat(200)),
+        ]);
+        assert_eq!(cm.snapshot().used, 1_000);
+        // provider 报得比估算多：锚点把占用抬到窗口上限
+        cm.calibrate(crate::agent::provider::TokenUsage {
+            input_tokens: 1_200,
+            output_tokens: 10,
+            ..Default::default()
+        });
+        assert_eq!(cm.snapshot().used, 1_200);
+
+        // 前两条折成一条 10 token 的摘要，保留最后一条 200
+        let (persist, _ledger) = compact_ledger();
+        assert!(
+            cm.apply_compact(MessageFold::new("字".repeat(10), 2, 3), &persist)
+                .unwrap()
+        );
+
+        assert_eq!(
+            cm.snapshot().used,
+            210,
+            "折叠后立刻按新视图重估：摘要 10 + 尾部 200，锚点作废"
         );
     }
 }

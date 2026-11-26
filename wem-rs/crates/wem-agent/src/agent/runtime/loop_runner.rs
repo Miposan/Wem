@@ -63,7 +63,10 @@ use wem_protocol::agent::event::{AgentEvent, AgentRunState, Phase};
 
 use super::agent::RuntimeDeps;
 use super::tool_executor::ToolCallOutcome;
-use crate::agent::tools::{ToolResult, ToolRole, result::SPILL_PREVIEW_CHARS};
+use crate::agent::tools::{
+    ToolResult, ToolRole,
+    result::{SPILL_PREVIEW_CHARS, tool_message_budget},
+};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
@@ -848,8 +851,10 @@ impl AgentLoop {
         // 正文已经是本会话落盘产物的结果不能再落盘（见 ToolResult::from_artifact），
         // 其余结果加起来超出预算时落盘
         let spillable: Vec<bool> = results.iter().map(|o| !o.result.from_artifact).collect();
+        let context_budget = self.context_manager.lock().await.context_budget();
         let names = call_names(&results, &output.tool_calls);
-        let results = Self::enforce_batch_budget(results, &self.session_id, &spillable).await;
+        let results =
+            Self::enforce_batch_budget(results, &self.session_id, &spillable, context_budget).await;
         let stats: Vec<(&str, bool)> = results
             .iter()
             .zip(&names)
@@ -1335,20 +1340,22 @@ impl AgentLoop {
         .await;
     }
 
-    /// 单条消息的聚合预算：所有可落盘结果加总不超过 20 万字符。
-    /// 超出项改为短预览 + 全文路径；已是落盘产物的结果和短结果保留正文。
-    const BATCH_RESULT_BUDGET: usize = 200_000;
-
+    /// 一批结果加总超出批预算时，超出项改为短预览 + 全文路径；
+    /// 已是落盘产物的结果和短结果保留正文
     async fn enforce_batch_budget(
         mut results: Vec<ToolCallOutcome>,
         session_id: &str,
         spillable: &[bool],
+        context_budget: u32,
     ) -> Vec<ToolCallOutcome> {
         let lengths = results
             .iter()
             .map(|outcome| outcome.result.content.chars().count())
             .collect::<Vec<_>>();
-        let plan = batch_spill_plan(&lengths, spillable, Self::BATCH_RESULT_BUDGET);
+        // 额度按批宽（并发上限）算：出口侧按消息里实际条数算同一个式子，批宽是
+        // 一封消息里可能出现的条数上限，两者不会互相切对方的正文
+        let budget = tool_message_budget(context_budget, MAX_TOOL_CONCURRENCY);
+        let plan = batch_spill_plan(&lengths, spillable, budget);
         for (outcome, preview) in results.iter_mut().zip(plan) {
             if let Some(preview_chars) = preview {
                 outcome
@@ -1506,6 +1513,34 @@ mod tests {
         assert_eq!(
             batch_spill_plan(&[150_000, 100_000], &[true, false], 200_000),
             vec![None, None]
+        );
+    }
+
+    /// 批闸门与出口闸门同一个式子（tool_message_budget）：一批各自正好贴着单条
+    /// 阈值的结果，批闸门一个都不落盘——出口按消息里实际条数算出同一个额度，
+    /// 也就不会把它们切开（见 metering/validate 的
+    /// a_batch_at_the_single_result_limit_ships_whole）
+    #[test]
+    fn batch_keeps_a_full_width_batch_of_threshold_sized_results() {
+        assert_eq!(
+            tool_message_budget(200_000, MAX_TOOL_CONCURRENCY),
+            40_000 * MAX_TOOL_CONCURRENCY
+        );
+        // 小窗口按落盘阈值的下限折算（32k 窗口的比例值比下限还小）
+        assert_eq!(
+            tool_message_budget(32_000, MAX_TOOL_CONCURRENCY),
+            20_000 * MAX_TOOL_CONCURRENCY
+        );
+
+        let lengths =
+            vec![crate::agent::tools::result::spill_limit_chars(200_000); MAX_TOOL_CONCURRENCY];
+        assert_eq!(
+            batch_spill_plan(
+                &lengths,
+                &[true; MAX_TOOL_CONCURRENCY],
+                tool_message_budget(200_000, MAX_TOOL_CONCURRENCY)
+            ),
+            vec![None; MAX_TOOL_CONCURRENCY]
         );
     }
 

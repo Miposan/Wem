@@ -2,7 +2,7 @@
 //!
 //! 两条渲染路径共用这一份投影，同一条消息无论从哪条路径来都长一个样：
 //! - 实时：handle_agent_event 收到 InputClaimed，按服务端落库的同一形态
-//!   构造消息后投影（agent_events.rs）
+//!   构造消息后投影（app::agent_events）
 //! - 重建：rebuild_entries 读历史逐条投影（session::ops，恢复会话与
 //!   子 agent 观察视图的存档装载都走它）
 //!
