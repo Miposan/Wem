@@ -95,6 +95,7 @@ pub(crate) async fn config_write(params: &Value, state: &DaemonState) -> Result<
         if let Some(d) = p.audio.get("default") {
             new["default"] = d.clone();
         }
+        Ok(())
     })
     .await
     .map_err(AppError::BadRequest)?;

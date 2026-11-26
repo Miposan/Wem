@@ -585,7 +585,9 @@ agent 改过的东西可以退回去：先用 `session.snapshots` 拿到快照�
 
 ### `agent.config.write` — 写模型配置
 
-写全局的模型配置。它是**合并式**的：只覆盖 `providers`、`default_model`、`max_tokens` 三个字段，配置文件里其它内容（用户手写的 hooks、mcp_servers 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
+写全局的模型配置。它是**合并式**的：只覆盖它管的字段（`providers`、`default_model`、`max_tokens`，以及 `mcp_servers`），配置文件里其它内容（用户手写的 hooks 等）原样保留；写盘是原子的（先写临时文件再改名），不会出现半个文件。
+
+`mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）。通过之后热重载自己连上，不需要重启。
 
 API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内核按 provider 的 id 找回旧的真 key；传**空串** = 清掉明文，改用 `env_key`；传**其它值** = 当作新 key。判断「是不是打码值」只有 `wem-protocol/src/config.rs` 的 `is_masked_key` 一处实现，前缀格式改了只动一个地方。
 
@@ -596,6 +598,14 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 ```
 
 **返回体**：`{ "ok": true, "default_model": "deepseek-chat", "provider_count": 2 }`
+
+### `agent.mcp.status` — 哪些 MCP server 现在不可用、为什么
+
+只读。返回配置里每个连不上的 server 及其最近一次失败原因（缺环境变量、端口拒绝、握手失败等）。连上的、以及这次连上之后又恢复的，不出现在里面。
+
+**请求参数**：`{}` · **返回体**：`{ "failures": { "github": "缺环境变量 GITHUB_TOKEN" } }`
+
+配置文件里的内容走 `agent.config.read`（`agent.mcp_servers` 就在里面），运行时状态只在这里，两者不混。
 
 ### `agent.provider.models` — 从模型服务商（如 DeepSeek、Anthropic）拉模型列表
 

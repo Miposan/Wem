@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use serde::Deserialize;
+use ts_rs::TS;
 
 use crate::agent::hooks::HookConfig;
 use crate::agent::provider::ProviderInfo;
@@ -55,7 +56,7 @@ pub struct DatabaseConfig {
 }
 
 /// 单个 MCP server 的启动配置
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
 pub struct McpServerConfig {
     pub name: String,
     /// stdio 形态的命令（url 为空时必填）
@@ -63,11 +64,101 @@ pub struct McpServerConfig {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// stdio 形态的子进程环境变量。值支持 ${VAR} 取环境变量，连接时才展开
     #[serde(default)]
     pub env: HashMap<String, String>,
     /// HTTP 形态：Streamable HTTP 端点（Some 时忽略 command/args/env）
     #[serde(default)]
     pub url: Option<String>,
+    /// HTTP 形态的额外请求头（托管型 server 的鉴权头等）；stdio 形态忽略。
+    /// 值支持 ${VAR} 取环境变量，同样只在建立连接时展开——明文 token 不必落盘
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+}
+
+/// MCP server 列表的合法性。写配置前调用：非法输入在落盘之前退回表单，
+/// 而不是写进文件后连接时才炸（那时用户只看得到「连不上」）。
+///
+/// 四条规则各有它挡的东西：名字空 → 工具名拼不出归属；名字含 __ → 工具名是
+/// mcp__{server}__{tool}，分隔符出现在 server 名里就反推不了是哪个 server；
+/// 既没 url 也没 command → 两种形态都建不了连接；header 名不合 token 规则 →
+/// HTTP 客户端会拒收整条请求
+pub fn validate_mcp_servers(servers: &[McpServerConfig]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for server in servers {
+        let name = server.name.trim();
+        if name.is_empty() {
+            return Err("MCP server 的名字不能为空".to_string());
+        }
+        if server.name.contains("__") {
+            return Err(format!(
+                "MCP server 名字不能含 __（工具名按 mcp__{{server}}__{{tool}} 拼）: {}",
+                server.name
+            ));
+        }
+        if !seen.insert(name) {
+            return Err(format!("MCP server 重名: {name}"));
+        }
+        match &server.url {
+            Some(url) if !is_http_url(url) => {
+                return Err(format!(
+                    "MCP server '{name}' 的 url 必须是 http:// 或 https:// 地址: {url}"
+                ));
+            }
+            None if server.command.trim().is_empty() => {
+                return Err(format!(
+                    "MCP server '{name}' 既没有 url（HTTP 形态）也没有 command（stdio 形态）"
+                ));
+            }
+            _ => {}
+        }
+        for key in server.headers.keys() {
+            if !is_header_name(key) {
+                return Err(format!(
+                    "MCP server '{name}' 的 headers 键不是合法头名: {key}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// http(s) 且带主机名——只认 scheme 不够，"https://" 后面空着照样连不上
+fn is_http_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme, "http" | "https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+}
+
+/// 合法头名 = RFC 9110 的 token（字母数字与 !#$%&'*+-.^_`|~）。
+/// 参数名与取值分开管：这里只管名字，值在连接时按展开后的结果校验
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
 }
 
 /// web_search 工具配置（Tavily）。未配置或环境变量缺 key 时 web_search 不注册
@@ -206,7 +297,7 @@ pub fn is_masked_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, McpServerConfig, validate_mcp_servers};
 
     #[test]
     fn context_limits_are_optional_and_role_specific() {
@@ -235,5 +326,101 @@ mod tests {
 
         assert_eq!(config.agent.context_limits.main_max_tokens, None);
         assert_eq!(config.agent.context_limits.sub_agent_max_tokens, None);
+    }
+
+    #[test]
+    fn mcp_http_headers_are_optional_and_parsed() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "agent": {
+                    "mcp_servers": [
+                        {
+                            "name": "hosted",
+                            "url": "https://mcp.example.com/mcp",
+                            "headers": { "Authorization": "Bearer ${MCP_TOKEN}" }
+                        },
+                        { "name": "local", "command": "npx" }
+                    ]
+                }
+            }"#,
+        )
+        .expect("parse mcp servers");
+
+        let servers = &config.agent.mcp_servers;
+        assert_eq!(
+            servers[0].headers,
+            [(
+                "Authorization".to_string(),
+                "Bearer ${MCP_TOKEN}".to_string()
+            )]
+            .into_iter()
+            .collect()
+        );
+        // 没写 headers 的老配置照旧解析
+        assert!(servers[1].headers.is_empty());
+    }
+
+    fn server(json: serde_json::Value) -> McpServerConfig {
+        serde_json::from_value(json).expect("parse one mcp server")
+    }
+
+    #[test]
+    fn validate_accepts_both_forms() {
+        let servers = vec![
+            server(serde_json::json!({ "name": "local", "command": "npx", "args": ["-y", "x"] })),
+            server(serde_json::json!({
+                "name": "hosted",
+                "url": "https://mcp.example.com/mcp",
+                "headers": { "Authorization": "Bearer t", "X-Api-Key": "k" }
+            })),
+        ];
+        assert_eq!(validate_mcp_servers(&servers), Ok(()));
+    }
+
+    /// 每条规则都要能单独报错：错误文案指名是哪个 server、哪一条不成立
+    #[test]
+    fn validate_rejects_illegal_servers() {
+        let cases = [
+            (
+                serde_json::json!({ "name": "  ", "command": "npx" }),
+                "名字不能为空",
+            ),
+            (
+                serde_json::json!({ "name": "my__server", "command": "npx" }),
+                "不能含 __",
+            ),
+            (serde_json::json!({ "name": "empty" }), "既没有 url"),
+            (
+                serde_json::json!({ "name": "ftp", "url": "ftp://example.com/mcp" }),
+                "必须是 http:// 或 https://",
+            ),
+            (
+                serde_json::json!({ "name": "nohost", "url": "https://" }),
+                "必须是 http:// 或 https://",
+            ),
+            (
+                serde_json::json!({
+                    "name": "bad-header",
+                    "url": "https://example.com/mcp",
+                    "headers": { "Bad Header": "v" }
+                }),
+                "不是合法头名: Bad Header",
+            ),
+        ];
+        for (json, expected) in cases {
+            let error =
+                validate_mcp_servers(&[server(json.clone())]).expect_err("非法 server 必须被拒");
+            assert!(error.contains(expected), "{json} → {error}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_duplicated_names() {
+        let duplicated = vec![
+            server(serde_json::json!({ "name": "dup", "command": "npx" })),
+            server(serde_json::json!({ "name": "dup", "url": "https://example.com/mcp" })),
+        ];
+        let error = validate_mcp_servers(&duplicated).expect_err("同名必须被拒");
+        assert!(error.contains("重名: dup"), "{error}");
     }
 }

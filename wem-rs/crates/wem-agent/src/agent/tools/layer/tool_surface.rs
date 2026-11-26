@@ -161,6 +161,14 @@ impl AgentToolSet {
                 }
             }
         }
+        // 没装成的来源没有工具条目，但目录查询要能问到它为什么不可用：
+        // 可发现 = 有工具条目，或安装方交代过它没装成
+        discoverable_sources.extend(
+            registry
+                .source_failures()
+                .into_keys()
+                .map(|source| source.as_str().to_string()),
+        );
 
         let mut used_tokens = selected
             .values()

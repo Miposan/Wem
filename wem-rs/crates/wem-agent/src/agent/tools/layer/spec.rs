@@ -21,7 +21,7 @@ impl SourceStatus {
 }
 
 /// operation 在目录中的小投影，不包含完整 schema。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOperationView {
     pub name: String,
     pub overview: String,
@@ -30,7 +30,7 @@ pub struct ToolOperationView {
 }
 
 /// 给 Agent / 客户端查询的来源投影。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceView {
     pub id: SourceId,
     pub title: String,

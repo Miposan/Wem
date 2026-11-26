@@ -15,6 +15,7 @@ import type {
   SessionSummary,
 } from './types'
 import type { AgentSnapshot } from './generated/AgentSnapshot'
+import type { McpServerConfig } from './generated/McpServerConfig'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
 import { adoptSnapshot, cursorOf } from './resume'
@@ -64,6 +65,8 @@ export interface AgentSettingsForm {
   default_model?: string
   max_tokens?: number
   providers: ProviderConfig[]
+  /** MCP server 列表（设置 → MCP 表单管理；这里只为读回时带上） */
+  mcp_servers?: McpServerConfig[]
 }
 
 /** 读模型配置（api_key 已打码） */
@@ -76,9 +79,43 @@ export async function readAgentSettings(): Promise<AgentSettingsForm> {
  * 保存模型配置（合并语义：只写 providers / default_model / max_tokens，
  * wem.json 里其他内容不动）。保存即热重载，下一轮对话生效；
  * 配置错误在这里直接抛出（表单当场显示）。
+ *
+ * 只发这三个字段：readAgentSettings 读回来的整段里还有 mcp_servers、hooks
+ * 等别的东西，原样回传会让「保存模型配置」顺带改写别的段的管理权
  */
 export async function writeAgentSettings(agent: AgentSettingsForm): Promise<void> {
-  await wsClient.rpc('agent.config.write', { agent })
+  await wsClient.rpc('agent.config.write', {
+    agent: {
+      providers: agent.providers,
+      default_model: agent.default_model,
+      max_tokens: agent.max_tokens,
+    },
+  })
+}
+
+// ─── MCP server 配置（设置 → MCP）──────────────────────────────
+
+/** 读 MCP server 列表（agent.config.read 的 mcp_servers 一节） */
+export async function readMcpServers(): Promise<McpServerConfig[]> {
+  const agent = await readAgentSettings()
+  return agent.mcp_servers ?? []
+}
+
+/**
+ * 保存 MCP server 列表：只写 agent.mcp_servers 这一节，wem.json 其余内容不动。
+ * 保存即热重载（新加的连上、删掉的断开、改了配置的重连），不用重启；
+ * 名字/形态/url/头名不合法时 daemon 在落盘前就拒，错误在这里抛给表单
+ */
+export async function writeMcpServers(servers: McpServerConfig[]): Promise<void> {
+  await wsClient.rpc(rpcMethods.agent_config_write, { agent: { mcp_servers: servers } })
+}
+
+/** MCP server 最近一次连不上的原因（键是 server 名；没有条目 = 这个 server 正常） */
+export async function readMcpStatus(): Promise<Record<string, string>> {
+  const r = await wsClient.rpc<{ failures: Record<string, string> }>(
+    rpcMethods.agent_mcp_status,
+  )
+  return r.failures ?? {}
 }
 
 export async function listModels(): Promise<string[]> {

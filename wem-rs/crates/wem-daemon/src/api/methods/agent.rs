@@ -1,5 +1,7 @@
 //! agent.*：模型清单与统计、模型配置读写、服务商探测、历史与上下文、取消子 agent。
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -146,7 +148,8 @@ pub(crate) fn config_read() -> Result<Value, AppError> {
 }
 
 /// agent.config.write：表单语义，只覆盖 providers / default_model / max_tokens
-/// 三个字段，文件里其余内容（hooks、mcp_servers 等手写配置）原样保留。
+/// 与 mcp_servers 四个字段，文件里其余内容（hooks、手写注释等）原样保留。
+/// mcp_servers 先按契约校验（名字、形态、url、头名），非法输入在落盘前退回。
 /// 顺序是先构建 + 应用、再落盘：构建失败时磁盘和运行时都还是旧的，
 /// 不会出现「文件已改、内核没换」的分叉；配置错误当场回报给表单
 pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Value, AppError> {
@@ -169,6 +172,10 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
         if let Some(t) = p.agent.get("max_tokens") {
             new["max_tokens"] = t.clone();
         }
+        if let Some(servers) = p.agent.get("mcp_servers") {
+            crate::config_file::set_mcp_servers(new, servers)?;
+        }
+        Ok(())
     })
     .await
     .map_err(AppError::BadRequest)?;
@@ -177,6 +184,21 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
         "default_model": summary.default_model,
         "provider_count": summary.provider_count,
     }))
+}
+
+/// agent.mcp.status：MCP 来源最近一次没连上的原因（键是 server 名，不是来源 id）。
+/// 设置界面用它说明「这个源为什么不可用」；source_get 读的是同一份事实，
+/// 只是那里按来源 id 列目录
+pub(crate) fn mcp_status(state: &WsState) -> Result<Value, AppError> {
+    let failures = state
+        .daemon
+        .session_manager
+        .tool_registry()
+        .source_failures()
+        .into_iter()
+        .map(|(source, reason)| (source.local_name().to_string(), reason))
+        .collect::<BTreeMap<_, _>>();
+    to_value(json!({ "failures": failures }))
 }
 
 /// agent.provider.models：从服务商拉取模型列表（配置界面的「拉取」按钮）。用表单

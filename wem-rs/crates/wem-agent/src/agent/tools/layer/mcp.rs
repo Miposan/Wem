@@ -13,7 +13,7 @@
 //! 5. server 推来 tools/list_changed 时，按 server 把整组工具原子替换进注册表
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -23,6 +23,8 @@ use rmcp::service::{NotificationContext, RoleClient};
 use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::{Mutex, mpsc};
 use wem_protocol::config::McpServerConfig;
+
+use crate::agent::source_id::SourceId;
 
 use super::{context::ToolContext, interface::Tool, result::ToolResult};
 
@@ -38,6 +40,66 @@ struct DiscoveredTool {
     /// MCP readOnlyHint 注解：为真则该工具可并发（只读在并发批里跑，
     /// 不再一轮里逐个串行等待）
     read_only: bool,
+}
+
+// ─── 连接前的取值展开 ──────────────────────────────────────────────
+
+/// 配置里的 ${VAR} 展开。lookup 返回 None = 变量没设。
+///
+/// 缺变量返回错误而不是空串：空串会静默变成 "Bearer " 这样的废值打到远端，
+/// 拿回来的是 401，而不是「你没配 MCP_TOKEN」——排查要绕一大圈。
+/// ${} 不算占位符，原样保留
+fn expand_env(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let Some(offset) = rest[start..].find('}') else {
+            break;
+        };
+        let name = &rest[start + 2..start + offset];
+        if name.is_empty() {
+            out.push_str(&rest[..start + 2]);
+            rest = &rest[start + 2..];
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        let Some(found) = lookup(name) else {
+            return Err(format!("缺环境变量 {name}"));
+        };
+        out.push_str(&found);
+        rest = &rest[start + offset + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// 按配置建 HTTP 客户端。自定义头挂在客户端上：rmcp 的 Streamable HTTP
+/// transport 每次请求（握手、调用、删会话）都用这个客户端，default_headers
+/// 因而对全部请求生效——transport 自己的 config 只认一个 bearer 的
+/// auth_header，装不下任意头。
+///
+/// 不复用 web 工具共用的那个客户端：它拦私网/环回地址（防 SSRF），而 MCP
+/// server 常常就跑在本机
+fn http_client(headers: &HashMap<String, String>) -> Result<reqwest::Client, String> {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    let mut map = HeaderMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        let header = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| format!("headers 的键不是合法头名: {name}"))?;
+        let value =
+            expand_env(value, process_env).map_err(|error| format!("headers[{name}]: {error}"))?;
+        let value = HeaderValue::from_str(&value)
+            .map_err(|_| format!("headers[{name}] 的值不能出现在请求头里（含换行等控制字符？）"))?;
+        map.insert(header, value);
+    }
+    reqwest::Client::builder()
+        .default_headers(map)
+        .build()
+        .map_err(|error| format!("构建 MCP HTTP 客户端失败: {error}"))
 }
 
 // ─── McpTool — Tool wrapper for an MCP remote tool ─────────────────
@@ -109,13 +171,19 @@ struct McpServiceHandle {
 
 impl McpServiceHandle {
     /// 建立连接（重连与首次连接共用）。两种形态（url 优先）：
-    /// HTTP（Streamable HTTP 端点）或 stdio（spawn 子进程）
+    /// HTTP（Streamable HTTP 端点）或 stdio（spawn 子进程）。
+    /// env / headers 的值在这里才展开 ${VAR}——配置里保持占位符原文
     async fn connect(
         cfg: &McpServerConfig,
         handler: McpChangeHandler,
     ) -> Result<RunningMcp, String> {
         if let Some(url) = &cfg.url {
-            let transport = rmcp::transport::StreamableHttpClientTransport::from_uri(url.clone());
+            let transport = rmcp::transport::StreamableHttpClientTransport::with_client(
+                http_client(&cfg.headers)?,
+                rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
+                    url.clone(),
+                ),
+            );
             return handler.serve(transport).await.map_err(|e| {
                 format!(
                     "initialize MCP connection to '{}' ({url}) failed: {}",
@@ -129,6 +197,7 @@ impl McpServiceHandle {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::inherit());
         for (k, v) in &cfg.env {
+            let v = expand_env(v, process_env).map_err(|error| format!("env[{k}]: {error}"))?;
             cmd.env(k, v);
         }
         let transport = rmcp::transport::child_process::TokioChildProcess::new(cmd)
@@ -404,14 +473,34 @@ impl McpManager {
         for name in &plan.remove {
             self.remove_server(name, registry).await;
         }
+        // 目录（source_get / 来源列表）要能说出这个源为什么不可用——模型没有
+        // 界面，看不到 daemon 日志。逐源更新：只动这一次对齐碰过的 server
+        for (server, reason) in &plan.failures {
+            registry.set_source_failure(&SourceId::mcp(server.as_str()), Some(reason.clone()));
+        }
         let mut failures = plan.failures;
         for config in &plan.connect {
-            if let Err(error) = self.install_server(config, registry).await {
-                tracing::warn!(
-                    "MCP server '{}' connection failed, skipped: {error}",
-                    config.name
-                );
-                failures.push((config.name.clone(), error));
+            let reason = match self.install_server(config, registry).await {
+                Ok(()) => None,
+                Err(error) => {
+                    tracing::warn!(
+                        "MCP server '{}' connection failed, skipped: {error}",
+                        config.name
+                    );
+                    failures.push((config.name.clone(), error.clone()));
+                    Some(error)
+                }
+            };
+            registry.set_source_failure(&SourceId::mcp(config.name.as_str()), reason);
+        }
+        // 配置里不再有的 server：原因跟着走。它可能从没装成过（不在已连接的
+        // 清单里），走不到上面那条移除路径
+        for source in registry.source_failures().into_keys() {
+            if !desired
+                .iter()
+                .any(|config| SourceId::mcp(config.name.as_str()) == source)
+            {
+                registry.set_source_failure(&source, None);
             }
         }
         failures
@@ -591,6 +680,7 @@ mod tests {
             args: args.iter().map(|arg| arg.to_string()).collect(),
             env: HashMap::new(),
             url: None,
+            headers: HashMap::new(),
         }
     }
 
@@ -635,6 +725,111 @@ mod tests {
         );
     }
 
+    fn fake_env(name: &str) -> Option<String> {
+        match name {
+            "TOKEN" => Some("s3cret".to_string()),
+            "EMPTY" => Some(String::new()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn expand_env_substitutes_placeholders() {
+        assert_eq!(
+            expand_env("Bearer ${TOKEN}", fake_env),
+            Ok("Bearer s3cret".to_string())
+        );
+        assert_eq!(
+            expand_env("${TOKEN}:${TOKEN}", fake_env),
+            Ok("s3cret:s3cret".to_string())
+        );
+        assert_eq!(
+            expand_env("no-placeholder", fake_env),
+            Ok("no-placeholder".to_string())
+        );
+        // 变量设成空串是事实，照实展开
+        assert_eq!(expand_env("${EMPTY}tail", fake_env), Ok("tail".to_string()));
+        // 没闭合的 ${ 与空名字都不是占位符，原样保留
+        assert_eq!(expand_env("a${TOKEN", fake_env), Ok("a${TOKEN".to_string()));
+        assert_eq!(expand_env("${}", fake_env), Ok("${}".to_string()));
+    }
+
+    /// 缺变量不能静默变空串：报出缺的是哪个，server 就此连不上
+    #[test]
+    fn expand_env_reports_missing_variable() {
+        assert_eq!(
+            expand_env("Bearer ${MCP_TOKEN}", fake_env),
+            Err("缺环境变量 MCP_TOKEN".to_string())
+        );
+    }
+
+    /// 缺变量的 server 连不上，原因写明缺哪个变量；同一个原因在目录里查得到
+    #[tokio::test]
+    async fn missing_env_variable_fails_the_server_with_its_name() {
+        let registry = super::super::registry::ToolRegistry::new();
+        let manager = McpManager::new();
+        let mut needs_token = config("needs-token", &[]);
+        needs_token.env.insert(
+            "MCP_TOKEN".to_string(),
+            "${WEM_TEST_ABSENT_VAR}".to_string(),
+        );
+
+        let failures = manager.sync(&[needs_token], &registry).await;
+
+        assert_eq!(
+            failures,
+            vec![(
+                "needs-token".to_string(),
+                "env[MCP_TOKEN]: 缺环境变量 WEM_TEST_ABSENT_VAR".to_string()
+            )]
+        );
+        let view = registry
+            .source_view(&SourceId::mcp("needs-token"))
+            .expect("连不上的来源要出现在目录里");
+        assert_eq!(view.status, crate::agent::tools::SourceStatus::NeedsConfig);
+        assert_eq!(
+            view.detail,
+            Some("env[MCP_TOKEN]: 缺环境变量 WEM_TEST_ABSENT_VAR".to_string())
+        );
+    }
+
+    /// 连不上的 server 没进已连接清单，每次对齐都会重试一次，原因随最新结果刷新；
+    /// 配置里删掉之后原因也跟着走——它从没装成过，走不到「断开并移除」那条路
+    #[tokio::test]
+    async fn failed_server_is_retried_and_its_reason_follows_the_config() {
+        let registry = super::super::registry::ToolRegistry::new();
+        let manager = McpManager::new();
+        let mut needs_token = config("needs-token", &[]);
+        needs_token.env.insert(
+            "MCP_TOKEN".to_string(),
+            "${WEM_TEST_ABSENT_VAR}".to_string(),
+        );
+
+        let first = manager
+            .sync(std::slice::from_ref(&needs_token), &registry)
+            .await;
+        assert_eq!(first.len(), 1, "{first:?}");
+        let second = manager
+            .sync(std::slice::from_ref(&needs_token), &registry)
+            .await;
+        assert_eq!(second, first, "同一份配置每次对齐都重试，原因不变");
+        assert_eq!(
+            registry
+                .source_view(&SourceId::mcp("needs-token"))
+                .and_then(|view| view.detail),
+            Some("env[MCP_TOKEN]: 缺环境变量 WEM_TEST_ABSENT_VAR".to_string())
+        );
+
+        // 配置里删掉：目录里不再提它
+        manager.sync(&[], &registry).await;
+        assert!(
+            registry
+                .source_view(&SourceId::mcp("needs-token"))
+                .is_none(),
+            "配置里没有它了，目录里也不该提"
+        );
+    }
+
     /// 测试用的回话 server：真实子进程、真实握手。参数不同就算配置不同
     fn echo_server(name: &str, extra_args: &[&str]) -> McpServerConfig {
         let mut args =
@@ -646,6 +841,7 @@ mod tests {
             args,
             env: HashMap::new(),
             url: None,
+            headers: HashMap::new(),
         }
     }
 
@@ -739,10 +935,25 @@ mod tests {
         assert_eq!(failures[0].0, "three");
         assert!(registry.get("mcp__two__echo").is_some());
         assert!(!registry.get("mcp__three__echo").is_some());
+        // 失败原因进了目录：source_get 能报出这个源为什么不可用
+        let view = registry
+            .source_view(&SourceId::mcp("three"))
+            .expect("连不上的 server 要在目录里");
+        assert_eq!(view.status, crate::agent::tools::SourceStatus::NeedsConfig);
+        assert!(
+            view.detail
+                .unwrap_or_default()
+                .contains("definitely-not-a-command-xyz"),
+            "原因要指向起不来的命令"
+        );
 
         // 收尾：全部移除，子进程随之退出
         let failures = manager.sync(&[], &registry).await;
         assert!(failures.is_empty(), "移除全部不应报失败: {failures:?}");
         assert!(!registry.get("mcp__two__echo").is_some());
+        assert!(
+            registry.source_failures().is_empty(),
+            "没有 server 就没有失败清单"
+        );
     }
 }

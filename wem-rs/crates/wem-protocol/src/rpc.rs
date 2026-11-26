@@ -69,6 +69,8 @@ pub mod methods {
     pub const AGENT_CONFIG_READ: &str = "agent.config.read";
     pub const AGENT_CONFIG_WRITE: &str = "agent.config.write";
     pub const AGENT_PROVIDER_MODELS: &str = "agent.provider.models";
+    /// MCP 来源最近一次没连上的原因（设置界面用它显示「这个源为什么不可用」）
+    pub const AGENT_MCP_STATUS: &str = "agent.mcp.status";
 
     // ─── 知识库（workspaces.* / documents.* / blocks.* / assets.*）──────
     // 工作空间是一个文件夹加它的 .wem，和 git 仓库同一个形状。先打开一个文件夹成为工作空间，
@@ -157,6 +159,7 @@ pub mod methods {
         AGENT_CONFIG_READ,
         AGENT_CONFIG_WRITE,
         AGENT_PROVIDER_MODELS,
+        AGENT_MCP_STATUS,
         WORKSPACES_OPEN,
         WORKSPACES_INIT,
         WORKSPACES_LIST,

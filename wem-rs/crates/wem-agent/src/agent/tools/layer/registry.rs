@@ -230,6 +230,38 @@ mod tests {
         }));
     }
 
+    /// 没装成的来源（今天只有 MCP）没有工具条目：目录要能报出原因，
+    /// 状态是待配置，operation 清单为空；清掉原因后它就从目录里消失
+    #[test]
+    fn failed_source_is_listed_with_its_reason() {
+        let registry = ToolRegistry::new();
+        let github = SourceId::mcp("github");
+        // 没人交代过它没装成时，它不在目录里
+        assert!(registry.source_view(&github).is_none());
+
+        registry.set_source_failure(&github, Some("缺环境变量 GITHUB_TOKEN".to_string()));
+
+        assert_eq!(
+            registry.source_view(&github),
+            Some(SourceView {
+                id: github.clone(),
+                title: "Github".to_string(),
+                overview: "0 operations".to_string(),
+                status: SourceStatus::NeedsConfig,
+                detail: Some("缺环境变量 GITHUB_TOKEN".to_string()),
+                operations: Vec::new(),
+            })
+        );
+        assert!(
+            registry.source_views().iter().any(|view| view.id == github),
+            "失败来源要出现在目录里"
+        );
+
+        // 装成了就清掉原因，目录里随之消失
+        registry.set_source_failure(&github, None);
+        assert!(registry.source_view(&github).is_none());
+    }
+
     #[test]
     fn handler_shape_follows_registration_entry() {
         let registry = ToolRegistry::new();
@@ -352,6 +384,9 @@ struct RegistryState {
 
 pub struct ToolRegistry {
     state: RwLock<RegistryState>,
+    /// 每个来源最近一次没装成的原因。与 state 分开管：它不参与工具面计算
+    /// （声明面、来源归组和 generation 都不受影响），只在目录投影里露面
+    failures: RwLock<BTreeMap<SourceId, String>>,
     /// 每次工具集合变化递增。Step 组装时捕获该值，下一步才允许消费新集合。
     generation: AtomicU64,
     changes: tokio::sync::broadcast::Sender<u64>,
@@ -371,6 +406,7 @@ impl ToolRegistry {
                 tools: HashMap::new(),
                 origins: BTreeMap::from([("builtin".to_string(), ToolOrigin::BuiltIn)]),
             }),
+            failures: RwLock::new(BTreeMap::new()),
             generation: AtomicU64::new(0),
             changes,
         };
@@ -607,7 +643,16 @@ impl ToolRegistry {
 
     /// 来源的控制面投影（有序）。状态从注册表和配置派生，不新增存储。
     pub fn source_views(&self) -> Vec<SourceView> {
-        self.source_ids()
+        let mut sources = self.source_ids();
+        // 没装成的来源也要在目录里出现：它没有工具条目，但模型得能查到
+        // 这个源为什么不可用
+        for source in self.source_failures().into_keys() {
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+        sources.sort();
+        sources
             .iter()
             .filter_map(|source| self.source_view(source))
             .collect()
@@ -616,10 +661,6 @@ impl ToolRegistry {
     /// 查询单个来源的状态与 operation 目录。
     pub fn source_view(&self, source: &SourceId) -> Option<SourceView> {
         let specs = self.source_specs(source);
-        if specs.is_empty() {
-            return None;
-        }
-        let local = source.local_name();
         let mut operations = specs
             .iter()
             .map(|spec| ToolOperationView {
@@ -630,7 +671,8 @@ impl ToolRegistry {
             })
             .collect::<Vec<_>>();
         // web_search 未配置时补一行占位 operation：目录里看得到、状态为待配置
-        let missing_web_search = local == "web" && self.get("web_search").is_none();
+        let missing_web_search =
+            source.as_str() == "builtin:web" && self.get("web_search").is_none();
         if missing_web_search {
             operations.push(ToolOperationView {
                 name: "web_search".into(),
@@ -639,15 +681,22 @@ impl ToolRegistry {
                 unavailable_reason: Some(WEB_SEARCH_MISSING.into()),
             });
         }
-        let detail = missing_web_search.then(|| WEB_SEARCH_MISSING.to_string());
+        // 一个 operation 都没有的来源只有一种：配置里有、没装成。原因由安装方
+        // 交上来（失败清单），查不到凭据就不把它列进目录
+        let unavailable = operations.is_empty();
+        let detail = if unavailable {
+            Some(self.source_failures().get(source).cloned()?)
+        } else {
+            missing_web_search.then(|| WEB_SEARCH_MISSING.to_string())
+        };
         // 条数从 operations 这份清单算：目录列几行，overview 就报几个。
         // 另立口径（只数已安装的）会让 NeedsConfig 的来源报 2 个、列 3 行
         let overview = format!("{} operations", operations.len());
         Some(SourceView {
             id: source.clone(),
-            title: title_from_local_name(local),
+            title: title_from_local_name(source.local_name()),
             overview,
-            status: if missing_web_search {
+            status: if unavailable || missing_web_search {
                 SourceStatus::NeedsConfig
             } else {
                 SourceStatus::Ready
@@ -655,6 +704,28 @@ impl ToolRegistry {
             detail,
             operations,
         })
+    }
+
+    /// 记下一个来源最近一次的失败原因（None = 这次装成了，原因清掉）。
+    /// 安装方逐源更新：只写自己这次真试过的来源，别的来源的原因不该被顺手带走
+    pub fn set_source_failure(&self, source: &SourceId, reason: Option<String>) {
+        let mut failures = self.failures.write().unwrap_or_else(|e| e.into_inner());
+        match reason {
+            Some(reason) => {
+                failures.insert(source.clone(), reason);
+            }
+            None => {
+                failures.remove(source);
+            }
+        }
+    }
+
+    /// 每个来源最近一次的失败原因（键是来源 id，如 mcp:github）
+    pub fn source_failures(&self) -> BTreeMap<SourceId, String> {
+        self.failures
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// 一个应用提供的 operation 名称（有序）。

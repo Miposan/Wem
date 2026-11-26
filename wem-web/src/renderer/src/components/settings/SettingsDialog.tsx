@@ -4,19 +4,20 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Settings, Paintbrush, Bot, Puzzle, Mic, Info } from 'lucide-react'
+import { Settings, Paintbrush, Bot, Puzzle, Mic, Info, Server } from 'lucide-react'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useTheme, type ThemeMode } from '@/theme'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { ModelSettings } from './ModelSettings'
+import { McpSettings } from './McpSettings'
 import { PluginSettings } from './PluginSettings'
 import { AudioSettings } from './AudioSettings'
 
 // ─── 分类定义 ───
 
-type Category = 'editor' | 'agent' | 'audio' | 'appearance' | 'plugins' | 'about'
+type Category = 'editor' | 'agent' | 'mcp' | 'audio' | 'appearance' | 'plugins' | 'about'
 
 interface CategoryDef {
   id: Category
@@ -27,6 +28,7 @@ interface CategoryDef {
 const CATEGORIES: CategoryDef[] = [
   { id: 'editor', label: '编辑器', icon: Settings },
   { id: 'agent', label: 'Agent', icon: Bot },
+  { id: 'mcp', label: 'MCP', icon: Server },
   { id: 'audio', label: '语音', icon: Mic },
   { id: 'appearance', label: '外观', icon: Paintbrush },
   { id: 'plugins', label: '插件', icon: Puzzle },
@@ -98,6 +100,11 @@ function EditorPanel() {
  *  旧的温度/步数/系统提示表单没有消费方（存了没人读），已撤。 */
 function AgentPanel() {
   return <ModelSettings />
+}
+
+/** MCP 分类 = MCP server 列表（读写 wem.json 的 agent.mcp_servers）。 */
+function McpPanel() {
+  return <McpSettings />
 }
 
 function AppearancePanel() {
@@ -201,6 +208,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const panel = {
     editor: <EditorPanel />,
     agent: <AgentPanel />,
+    mcp: <McpPanel />,
     audio: <AudioSettings />,
     appearance: <AppearancePanel />,
     plugins: <PluginSettings />,
