@@ -479,9 +479,9 @@ impl SessionManager {
 
     async fn destroy_loaded_session(&self, session: Arc<Session>) -> bool {
         let id = session.id.clone();
-        if !session.begin_closing() && !session.is_closing() {
-            return false;
-        }
+        // 已经进入关闭流程的会话也照样往下销毁：并发的销毁已被会话门排掉，
+        // 这里要的是把持久事实删干净，不是抢「谁先关」
+        let _ = session.begin_closing();
         let mut agent_ids = session.member_ids();
         session.shutdown().await;
         // 任务登记行由 Session 资源一起释放。

@@ -5,10 +5,13 @@
 //!
 //! 模块组织（一个概念一个文件，打开文件名即知内容）：
 //! - agent_message_log — AgentMessageLog：一个 agent 的 Message 历史（追加/重放/检索）
+//! - agent_tools — 子 agent 的模型侧工具（spawn / 列表 / 派发 / 回收 / 来源披露）
 //! - session — Session：会话（定义 + AgentEntry 成员行 + 全部方法，分栏组织）
 //! - manager — SessionManager：会话表与生命周期 + 装配 + 全局操作
 //! - commands — 会话命令面：按需装载策略 + RPC/直连的会话级入口
 //! - control — SessionControl：AgentControl 的实现（工具回调按 id 路由到会话）
+//! - catalog — SessionCatalog：活跃会话的内存目录（只读写集合与原子移除）
+//! - history — HistoryAction：不属于 Message 的历史控制记录（清空/压缩/回退/收尾）
 //! - watchers — 两个独立的监听循环（后台任务回流 / 子 agent 空闲休眠）
 //! - session_deps — SessionDeps：装配时注入的会话依赖；与 Session 私有执行资源分开
 //! - types — 对外接口的数据形状（错误类型 + 响应摘要）

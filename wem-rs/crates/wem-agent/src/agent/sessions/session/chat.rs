@@ -284,7 +284,7 @@ mod tests {
 
     use crate::agent::sessions::manager::SessionManager;
 
-    /// 排队投递：忙时 start_chat 入队（不拒绝）；abort **一条都不清**（打断
+    /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 一条都不清（打断
     /// 只是让这一轮别跑了，排的话下一轮照发）；终止判定把两档一次取尽且保序
     #[tokio::test]
     async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
