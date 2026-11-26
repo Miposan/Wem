@@ -182,24 +182,27 @@ wem-rs/crates/wem-protocol/src/
 ```
 wem-rs/crates/wem-agent/src/
 ├── agent/
-│   ├── sessions/     应用层。session/ 是一个会话自己的事；manager 管会话集合与装载；
-│   │                 history 是账本；snapshots 是回退点；input_commands 是排队的输入
+│   ├── sessions/     应用层。session/ 是一个会话自己的事；manager 管会话集合与生命周期；
+│   │                 commands 是会话级命令的落点；catalog 是活跃会话的内存目录；
+│   │                 history 是不属于消息的账本记录（清空/压缩/回退/收尾）
 │   ├── runtime/      执行。agent 是执行体，loop_runner 是循环，tool_executor 跑工具，
 │   │                 stream 是事件流，checkpoint 是分身用的快照
 │   ├── context/      每一步发给模型什么。pipeline 组装，manager 管状态，
 │   │                 compact 和 masking 是两种压缩，usage 计量，validate 校验
-│   ├── tools/        工具。interface、spec、registry、tool_surface 是接口和登记；
-│   │                 每个工具一个目录（read_file、write_file、glob、grep、
-│   │                 shell_exec、apply_patch 等），paths / source_disclosure /
-│   │                 web_http 是被多个工具共用的概念；mcp 是外部来源
+│   ├── tools/        工具，分三块：layer 是接口与登记（声明面、参数、调用环境与结果、
+│   │                 规格、登记表、可见性、编辑守卫、外部来源）；shared 是被多个工具
+│   │                 共用的概念（paths / source_disclosure / web_http）；builtin 是每个
+│   │                 工具一个文件（有多面的工具加同名目录，入口只放声明与转出）
 │   ├── provider/     三家模型协议各一个客户端
 │   ├── permission/   权限引擎
-│   ├── tasks/        后台任务和通知
+│   ├── tasks/        后台任务。background/ 按四份外部状态分开：进程句柄、DB 行、
+│   │                 通知节拍、落盘输出
 │   ├── shell.rs      起进程：平台差异与命令拼装
+│   ├── snapshots.rs  编辑快照的存储：回退与撤销的数据层，几层共用
 │   ├── hooks.rs      钩子的执行
 │   ├── endpoints.rs  端点装配：产品配置变成模型注册表
 │   ├── plugins.rs    会话内插件实例的存活状态
-│   └── …             消息索引、统计各一个文件
+│   └── …             文本估算、账本指令、来源标识、消息索引、统计各一个文件
 ├── repo/             会话库的表和读写
 ├── audio/            语音输入
 ├── util/             文本、时间这两样谁都要用的函数
