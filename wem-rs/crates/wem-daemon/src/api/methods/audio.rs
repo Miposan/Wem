@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use wem_protocol::agent::audio::{AudioError, TranscribeParams, TranscribeResponse};
 
-use super::api_key::{mask_api_key, restore_api_keys};
+use super::secrets::{mask_provider_keys, restore_api_keys};
 use crate::DaemonState;
 use crate::api::error::AppError;
 use crate::api::wire::reply::{decode, decode_base64, to_value};
@@ -60,16 +60,8 @@ fn audio_error(e: AudioError) -> AppError {
 /// audio.config.read：语音配置表单数据源（api_key 打码成 ***尾4，原文不外泄）
 pub(crate) fn config_read() -> Result<Value, AppError> {
     let mut full = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
-    if let Some(providers) = full
-        .get_mut("audio")
-        .and_then(|a| a.get_mut("providers"))
-        .and_then(|p| p.as_array_mut())
-    {
-        for p in providers.iter_mut() {
-            if let Some(k) = p.get_mut("api_key") {
-                mask_api_key(k);
-            }
-        }
+    if let Some(audio) = full.get_mut("audio") {
+        mask_provider_keys(audio);
     }
     to_value(json!({ "audio": full.get("audio").cloned().unwrap_or(json!({})) }))
 }
@@ -97,7 +89,6 @@ pub(crate) async fn config_write(params: &Value, state: &DaemonState) -> Result<
         }
         Ok(())
     })
-    .await
     .map_err(AppError::BadRequest)?;
     let count = cfg.audio.providers.len();
     let active = cfg.audio.active().map(|p| p.id.clone());

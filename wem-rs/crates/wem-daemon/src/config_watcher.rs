@@ -83,10 +83,11 @@ pub(crate) fn spawn(state: Arc<DaemonState>) {
                 }
                 // 窗口期内还有事件：继续等（防抖重置）
             }
-            // 与 RPC 写配置走同一个提交函数：agent、MCP 连接与 audio 同属一次
-            // 两阶段提交，构建全成后才一起换，失败时都保留旧态
+            // 与 RPC 写配置走同一个提交函数：agent、audio 与进程内配置快照同属
+            // 一次两阶段提交，构建全成后才一起换，失败时都保留旧态。MCP 对齐在
+            // 这一步只是投递，不等它连上
             let reload_result = match crate::config_file::read_config() {
-                Ok(cfg) => crate::config_file::apply(&state, cfg).await,
+                Ok(cfg) => crate::config_file::apply(&state, cfg),
                 Err(e) => Err(e),
             };
             match reload_result {

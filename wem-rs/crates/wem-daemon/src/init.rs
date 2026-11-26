@@ -37,15 +37,17 @@ pub(crate) async fn init() -> DaemonContext {
     let hub = build_runtime(&cfg, db.clone(), model_registry.clone(), tools);
     // 启动与配置热重载走同一个对齐入口：连不上的 server 记 warn 跳过
     let mcp = Arc::new(McpManager::new());
-    crate::config_file::sync_mcp(&mcp, &cfg, &hub.tool_registry()).await;
+    crate::mcp_align::align_once(&mcp, &cfg.agent.mcp_servers, &hub.tool_registry()).await;
     mcp.clone().spawn_refresh(hub.tool_registry());
+    // 热重载引起的对齐交给后台的一条循环：保存配置的人不等连接
+    let mcp_align = crate::mcp_align::McpAligner::spawn(mcp, hub.tool_registry());
     // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
     wem_agent::agent::sessions::watchers::MaintenanceScheduler::new(
         hub.sessions_map(),
         hub.sub_agent_idle_timeout(),
     )
     .spawn();
-    let daemon_state = build_daemon_state(hub, &cfg, mcp);
+    let daemon_state = build_daemon_state(hub, &cfg, mcp_align);
 
     let asset_data_root = derive_asset_root(&cfg.database.path);
     let knowledge = open_knowledge(&asset_data_root);
@@ -114,11 +116,11 @@ fn build_runtime(
 fn build_daemon_state(
     session_manager: Arc<SessionManager>,
     cfg: &Config,
-    mcp: Arc<McpManager>,
+    mcp_align: crate::mcp_align::McpAligner,
 ) -> Arc<DaemonState> {
     Arc::new(DaemonState {
         session_manager,
-        mcp,
+        mcp_align,
         audio: std::sync::Arc::new(std::sync::RwLock::new(cfg.audio.clone())),
         agent_defaults: std::sync::Arc::new(std::sync::RwLock::new(crate::state::AgentDefaults {
             fallback_model: cfg.agent.fallback_model.clone(),

@@ -137,7 +137,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use wem_agent::agent::SessionManager;
-    use wem_agent::agent::tools::McpManager;
+    use wem_agent::agent::tools::{McpManager, ToolRegistry};
     use wem_protocol::agent::audio::AudioConfig;
     use wem_protocol::jsonrpc::{Id, METHOD_NOT_FOUND, Request};
 
@@ -152,7 +152,10 @@ mod tests {
         WsState {
             daemon: Arc::new(crate::DaemonState {
                 session_manager: Arc::new(SessionManager::new()),
-                mcp: Arc::new(McpManager::new()),
+                mcp_align: crate::mcp_align::McpAligner::spawn(
+                    Arc::new(McpManager::new()),
+                    Arc::new(ToolRegistry::new()),
+                ),
                 audio: Arc::new(RwLock::new(AudioConfig::default())),
                 agent_defaults: Arc::new(RwLock::new(AgentDefaults::default())),
             }),

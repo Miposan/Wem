@@ -79,10 +79,12 @@ pub struct McpServerConfig {
 /// MCP server 列表的合法性。写配置前调用：非法输入在落盘之前退回表单，
 /// 而不是写进文件后连接时才炸（那时用户只看得到「连不上」）。
 ///
-/// 四条规则各有它挡的东西：名字空 → 工具名拼不出归属；名字含 __ → 工具名是
-/// mcp__{server}__{tool}，分隔符出现在 server 名里就反推不了是哪个 server；
-/// 既没 url 也没 command → 两种形态都建不了连接；header 名不合 token 规则 →
-/// HTTP 客户端会拒收整条请求
+/// 每条规则各有它挡的东西：名字空 → 工具名拼不出归属；名字含 __ 或 : → 工具名
+/// 是 mcp__{server}__{tool}、来源标识是 mcp:{server}，分隔符出现在 server 名里
+/// 就反推不了是哪个 server（agent.mcp.status 的失败原因会挂到别人的键上）；
+/// 既没 url 也没 command → 两种形态都建不了连接；头名不合 token 规则 → HTTP
+/// 客户端会拒收整条请求；env 名不合同一条规则 → 表单的 KEY=VALUE 行切不出键名，
+/// 子进程也未必收得下
 pub fn validate_mcp_servers(servers: &[McpServerConfig]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for server in servers {
@@ -93,6 +95,12 @@ pub fn validate_mcp_servers(servers: &[McpServerConfig]) -> Result<(), String> {
         if server.name.contains("__") {
             return Err(format!(
                 "MCP server 名字不能含 __（工具名按 mcp__{{server}}__{{tool}} 拼）: {}",
+                server.name
+            ));
+        }
+        if server.name.contains(':') {
+            return Err(format!(
+                "MCP server 名字不能含 :（来源标识按 mcp:{{server}} 拼，冒号会让失败原因挂到别人的键上）: {}",
                 server.name
             ));
         }
@@ -113,9 +121,16 @@ pub fn validate_mcp_servers(servers: &[McpServerConfig]) -> Result<(), String> {
             _ => {}
         }
         for key in server.headers.keys() {
-            if !is_header_name(key) {
+            if !is_token_name(key) {
                 return Err(format!(
                     "MCP server '{name}' 的 headers 键不是合法头名: {key}"
+                ));
+            }
+        }
+        for key in server.env.keys() {
+            if !is_token_name(key) {
+                return Err(format!(
+                    "MCP server '{name}' 的 env 键名不合法（不能为空、不能含空格或 =）: {key}"
                 ));
             }
         }
@@ -135,9 +150,10 @@ fn is_http_url(url: &str) -> bool {
     !authority.is_empty()
 }
 
-/// 合法头名 = RFC 9110 的 token（字母数字与 !#$%&'*+-.^_`|~）。
-/// 参数名与取值分开管：这里只管名字，值在连接时按展开后的结果校验
-fn is_header_name(name: &str) -> bool {
+/// 合法名字 = RFC 9110 的 token（字母数字与 !#$%&'*+-.^_`|~）。header 名与
+/// env 名共用这一条：两者都是 KEY=VALUE 里的键，空格与 = 在表单里切不开；
+/// 名字与取值分开管，值在连接时按展开后的结果校验
+fn is_token_name(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|b| {
             b.is_ascii_alphanumeric()
@@ -286,8 +302,9 @@ impl Default for AgentSettings {
 
 // ─── API key 打码契约 ─────────────────────────────────────────
 
-/// 打码 key 的前缀标记。配置读出时 api_key 被换成 *** + 尾 4 位（原文不出
-/// daemon）；表单原样传回 = 未修改，daemon 按此还原旧值
+/// 打码 key 的前缀标记。配置读出时被换成 *** + 尾 4 位（原文不出 daemon）；
+/// 表单原样传回 = 未修改，daemon 按此还原旧值。provider 的 api_key 与 MCP
+/// server 的 env / headers 值共用这一套
 pub const MASKED_KEY_PREFIX: &str = "***";
 
 /// 是否为打码值（未修改的回传形态）
@@ -367,7 +384,12 @@ mod tests {
     #[test]
     fn validate_accepts_both_forms() {
         let servers = vec![
-            server(serde_json::json!({ "name": "local", "command": "npx", "args": ["-y", "x"] })),
+            server(serde_json::json!({
+                "name": "local",
+                "command": "npx",
+                "args": ["-y", "x"],
+                "env": { "GITHUB_TOKEN": "${T}", "LOG_LEVEL": "debug" }
+            })),
             server(serde_json::json!({
                 "name": "hosted",
                 "url": "https://mcp.example.com/mcp",
@@ -389,6 +411,11 @@ mod tests {
                 serde_json::json!({ "name": "my__server", "command": "npx" }),
                 "不能含 __",
             ),
+            // 带冒号的名字会让 mcp:{server} 反推不出 server，失败原因挂到别人的键上
+            (
+                serde_json::json!({ "name": "my:server", "command": "npx" }),
+                "不能含 :",
+            ),
             (serde_json::json!({ "name": "empty" }), "既没有 url"),
             (
                 serde_json::json!({ "name": "ftp", "url": "ftp://example.com/mcp" }),
@@ -405,6 +432,30 @@ mod tests {
                     "headers": { "Bad Header": "v" }
                 }),
                 "不是合法头名: Bad Header",
+            ),
+            (
+                serde_json::json!({
+                    "name": "bad-env",
+                    "command": "npx",
+                    "env": { "TO KEN": "v" }
+                }),
+                "env 键名不合法（不能为空、不能含空格或 =）: TO KEN",
+            ),
+            (
+                serde_json::json!({
+                    "name": "bad-env",
+                    "command": "npx",
+                    "env": { "TOKEN=": "v" }
+                }),
+                "env 键名不合法",
+            ),
+            (
+                serde_json::json!({
+                    "name": "bad-env",
+                    "command": "npx",
+                    "env": { "": "v" }
+                }),
+                "env 键名不合法",
             ),
         ];
         for (json, expected) in cases {

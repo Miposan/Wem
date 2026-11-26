@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::api_key::{mask_api_key, restore_api_keys};
+use super::secrets::{mask_mcp_secrets, mask_provider_keys, restore_api_keys, restore_mcp_secrets};
 use crate::api::error::{AppError, map_snapshot_error};
 use crate::api::wire::connection::WsState;
 use crate::api::wire::reply::{decode, to_value};
@@ -130,27 +130,22 @@ pub(crate) fn stats(state: &WsState) -> Result<Value, AppError> {
     to_value(state.daemon.session_manager.stats())
 }
 
-/// agent.config.read：模型配置表单数据源（api_key 打码成 ***尾4，原文不外泄）
+/// agent.config.read：模型配置表单数据源。密钥（provider 的 api_key 与 MCP 的
+/// env / headers 值）一律打码成 ***尾4，原文不外泄
 pub(crate) fn config_read() -> Result<Value, AppError> {
     let mut value = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
-    if let Some(providers) = value
-        .get_mut("agent")
-        .and_then(|a| a.get_mut("providers"))
-        .and_then(|p| p.as_array_mut())
-    {
-        for p in providers.iter_mut() {
-            if let Some(k) = p.get_mut("api_key") {
-                mask_api_key(k);
-            }
-        }
+    if let Some(agent) = value.get_mut("agent") {
+        mask_provider_keys(agent);
+        mask_mcp_secrets(agent);
     }
     to_value(json!({ "agent": value.get("agent").cloned().unwrap_or(json!({})) }))
 }
 
 /// agent.config.write：表单语义，只覆盖 providers / default_model / max_tokens
 /// 与 mcp_servers 四个字段，文件里其余内容（hooks、手写注释等）原样保留。
-/// mcp_servers 先按契约校验（名字、形态、url、头名），非法输入在落盘前退回。
-/// 顺序是先构建 + 应用、再落盘：构建失败时磁盘和运行时都还是旧的，
+/// 打码值一律先还原成旧真值（provider 按 id、MCP 按 server 名 + 键名）；
+/// mcp_servers 再按契约校验（名字、形态、url、头名、env 名），非法输入在落盘
+/// 前退回。顺序是先构建 + 应用、再落盘：构建失败时磁盘和运行时都还是旧的，
 /// 不会出现「文件已改、内核没换」的分叉；配置错误当场回报给表单
 pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Value, AppError> {
     #[derive(Deserialize)]
@@ -173,11 +168,12 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
             new["max_tokens"] = t.clone();
         }
         if let Some(servers) = p.agent.get("mcp_servers") {
-            crate::config_file::set_mcp_servers(new, servers)?;
+            let mut servers = servers.clone();
+            restore_mcp_secrets(&mut servers, old)?;
+            crate::config_file::set_mcp_servers(new, &servers)?;
         }
         Ok(())
     })
-    .await
     .map_err(AppError::BadRequest)?;
     to_value(json!({
         "ok": true,
