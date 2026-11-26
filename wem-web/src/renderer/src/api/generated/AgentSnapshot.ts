@@ -14,7 +14,7 @@ import type { RunEnded } from "./RunEnded";
 export type AgentSnapshot = { session_id: string, agent_id: string, kind: AgentKind, parent: string | null, name: string, summary: string,
 /**
  * 这个成员的运行状态；None = 休眠（运行时已释放，无状态可读）。
- * 客户端据此判断「能不能直接派活」：`is_some()` 即可以，`None` 要先唤醒
+ * 客户端据此判断「能不能直接派活」：is_some() 即可以，None 要先唤醒
  */
 run_state: AgentRunState | null, config: AgentConfig, history: AgentHistoryPage, stream_epoch: string, last_seq: number,
 /**

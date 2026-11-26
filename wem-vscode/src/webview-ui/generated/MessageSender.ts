@@ -4,6 +4,6 @@
  * 消息发出者。
  *
  * 标准发送者使用稳定短名；来源、工具、子 Agent 和插件使用带命名空间的
- * 自定义 id，例如 `source:shell`、`tool:mcp/github`、`agent:sub-123`。
+ * 自定义 id，例如 source:shell、tool:mcp/github、agent:sub-123。
  */
 export type MessageSender = string;

@@ -29,7 +29,7 @@ source: InboundSource,
 delivery: DeliveryMode, } | { "type": "input_claimed", id: string,
 /**
  * 来源：被消费的条目是什么。客户端据此选渲染样式——
- * 机器事件（任务完成 / 定时唤醒）进上下文但**不进对话流**
+ * 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流
  */
 source: InboundSource, } | { "type": "thinking_delta", text: string, } | { "type": "tool_call_begin", id: string, name: string, args: JsonValue, } | { "type": "tool_progress", call_id: string, text: string, } | { "type": "tool_call_end", id: string, result_summary: string,
 /**

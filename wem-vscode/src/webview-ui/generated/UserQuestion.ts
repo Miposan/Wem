@@ -23,7 +23,7 @@ question: string,
  */
 detail: string | null,
 /**
- * 2-4 个选项（**不含「其它」**——客户端自动追加一个自由文本项）
+ * 2-4 个选项（不含「其它」——客户端自动追加一个自由文本项）
  */
 options: Array<QuestionOption>,
 /**
