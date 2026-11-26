@@ -19,7 +19,14 @@ use super::append::append_in_transaction;
 
 // ─── 登记行（列表索引）──────────────────────────────────────────
 
-/// 物化会话：从 Agent 当前配置取 folder，建立列表索引行。
+/// 建会话索引行：缺行才建（ON CONFLICT DO NOTHING），已有行一个字节都不动。
+///
+/// 自我幂等，调用方不需要先查 exists——首条用户消息（append.rs）与孤儿会话
+/// 恢复（SessionManager::load_session）都直接调用它。
+///
+/// 这是 sessions.folder 唯一的建行处：folder 只在建行那一刻从 Agent 配置推
+/// 一次（推法只有 Session::derive_folder 一处）。写进 sessions 之后那一行就是
+/// 权威——同一会话的归属在建会话时定下，配置后来改了也不回填。
 pub fn materialize(
     conn: &Connection,
     agent_id: &str,
@@ -30,7 +37,8 @@ pub fn materialize(
     let folder = crate::agent::sessions::session::Session::derive_folder(&config);
     conn.execute(
         "INSERT INTO sessions (id, folder, title, message_count, created_at, updated_at)
-         VALUES (?1, ?2, '', 0, ?3, ?3)",
+         VALUES (?1, ?2, '', 0, ?3, ?3)
+         ON CONFLICT(id) DO NOTHING",
         params![session_id, folder.as_deref().unwrap_or(""), now],
     )?;
     Ok(())
@@ -238,5 +246,52 @@ mod tests {
 
         let cfg2 = crate::repo::agent_repo::get_config_conn(&conn, "room-1").unwrap();
         assert_eq!(cfg2.model, "m1");
+    }
+
+    /// 物化自身幂等：重复调用不撞 sessions 的 UNIQUE(id)，也不改写已有的行。
+    /// 建行处不止一个调用方（首条用户消息 / 孤儿恢复），谁先到都算数
+    #[test]
+    fn materialize_is_idempotent_and_the_row_stays_authoritative() {
+        let db = crate::repo::init_memory_db();
+        let cfg = AgentConfig {
+            model: "m1".into(),
+            working_dir: "L:\\proj".into(),
+            ..Default::default()
+        };
+        crate::repo::agent_repo::insert_main(&db, "room-1", "room-1", &cfg).unwrap();
+        {
+            let conn = crate::repo::init::lock_db(&db);
+            materialize(&conn, "room-1", "room-1", "t1").unwrap();
+            materialize(&conn, "room-1", "room-1", "t2").unwrap();
+            assert_eq!(
+                session_row(&conn, "room-1"),
+                ("L:\\proj".to_string(), "t1".to_string()),
+                "重复物化不撞 UNIQUE，也不改写已有行"
+            );
+        }
+
+        // 配置换了工作目录之后再物化：sessions.folder 是权威，不回填
+        let moved = AgentConfig {
+            working_dir: "L:\\other".into(),
+            ..cfg
+        };
+        crate::repo::agent_repo::set_config(&db, "room-1", &moved).unwrap();
+        let conn = crate::repo::init::lock_db(&db);
+        materialize(&conn, "room-1", "room-1", "t3").unwrap();
+        assert_eq!(
+            session_row(&conn, "room-1"),
+            ("L:\\proj".to_string(), "t1".to_string()),
+            "归属在建会话时定下，配置改了也不回填"
+        );
+    }
+
+    /// 索引行的 folder 与创建时刻——物化幂等用例的对账口径。
+    fn session_row(conn: &Connection, session_id: &str) -> (String, String) {
+        conn.query_row(
+            "SELECT folder, created_at FROM sessions WHERE id = ?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("sessions 行可读")
     }
 }

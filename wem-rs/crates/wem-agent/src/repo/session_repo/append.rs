@@ -10,6 +10,9 @@
 //! 子 agent 出生事务（repo/agent_repo.rs 的 start_sub_agent）与认领事务
 //! （recovery.rs 的 claim_pending_queued_inputs）靠这条约定把消息写进自己那笔
 //! 事务里。
+//!
+//! 索引行缺了要建时走 recovery.rs 的 materialize（幂等 INSERT）：folder 的
+//! 推导只住在那里一处，这里不再按同一套规则推第二份。
 
 use rusqlite::{Connection, params};
 
@@ -18,7 +21,8 @@ use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 use crate::agent::ledger::HistoryWrite;
 use crate::agent::sessions::history::HistoryAction;
 
-use super::projection::{fold_entries, load_actions, load_messages};
+use super::projection::{exists, fold_entries, load_actions, load_messages};
+use super::recovery::materialize;
 
 // ─── 事件追加（唯一写入路径）───────────────────────────────────
 
@@ -60,26 +64,15 @@ pub(crate) fn append_in_transaction(
         |row| row.get(0),
     )?;
     if let Some(session_id) = session_id {
-        let session_exists = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
-            [session_id],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !session_exists && message.kind == MessageKind::User {
-            let config =
-                crate::repo::agent_repo::get_config_conn(conn, agent_id).unwrap_or_default();
-            let folder = crate::agent::sessions::session::Session::derive_folder(&config);
-            conn.execute(
-                "INSERT INTO sessions (id, folder, title, message_count, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
-                params![
-                    session_id,
-                    folder.as_deref().unwrap_or(""),
-                    first_text(message),
-                    now
-                ],
-            )?;
-        } else if session_exists {
+        // 首条用户消息即物化索引行（materialize 缺行才建，folder 从配置取一次）；
+        // 其余消息只在索引行已存在时计入
+        let indexed = if message.kind == MessageKind::User {
+            materialize(conn, agent_id, session_id, now)?;
+            true
+        } else {
+            exists(conn, session_id)?
+        };
+        if indexed {
             if message.kind.is_history_visible() {
                 let title = first_text(message);
                 conn.execute(

@@ -1,8 +1,9 @@
 //! 读投影不变量
 //!
 //! 磁盘上的消息日志与历史操作只追加不改写；当前有效的对话、界面历史、回退点、
-//! 会话列表都是从这里现算出来的投影。投影一行都不写：读失败按空视图处理并
-//! 打日志，因为失败与「本来就没有历史」在结果上无从区分。
+//! 会话列表都是从这里现算出来的投影。投影一行都不写；读失败交回调用方，不
+//! 拿空视图顶替——「读不出来」和「本来就没有历史」是两件事，界面按前者报错、
+//! 按后者显示空会话。
 //!
 //! 各视图共用同一条重放规则：消息按 seq 升序，操作在自己的 at_seq 处生效。
 //! 压缩让旧摘要消隐、清空清掉全部、回退把视图截到目标处，但磁盘行一条都不删
@@ -327,26 +328,15 @@ fn apply_action_to_display(out: &mut Vec<&MessageRow>, action: &HistoryActionRow
 
 /// UI 历史分页：保留原始消息和压缩/清空/回退/RunEnded 边界。
 /// `cursor` 为空时取最新一页；返回的 `next_cursor` 用于继续向前翻旧记录。
+/// 读失败返回 Err——空页与读失败在结果上不是一回事。
 pub fn history_page(
     conn: &Connection,
     agent_id: &str,
     cursor: Option<&str>,
     limit: usize,
-) -> AgentHistoryPage {
-    let rows = match load_messages(conn, agent_id) {
-        Ok(events) => events,
-        Err(error) => {
-            tracing::warn!("历史读取失败: {error}");
-            return AgentHistoryPage::default();
-        }
-    };
-    let actions = match load_actions(conn, agent_id) {
-        Ok(actions) => actions,
-        Err(error) => {
-            tracing::warn!("历史操作读取失败: {error}");
-            return AgentHistoryPage::default();
-        }
-    };
+) -> Result<AgentHistoryPage, rusqlite::Error> {
+    let rows = load_messages(conn, agent_id)?;
+    let actions = load_actions(conn, agent_id)?;
     let summaries = rows
         .iter()
         .filter(|row| row.message.kind == MessageKind::Compact)
@@ -400,10 +390,10 @@ pub fn history_page(
         start -= 1;
     }
     let page = entries[start..end].to_vec();
-    AgentHistoryPage {
+    Ok(AgentHistoryPage {
         entries: page,
         next_cursor: (start > 0).then(|| start.to_string()),
-    }
+    })
 }
 
 /// 该条目是否是工具结果（分页边界让位用：结果必须跟它的调用同页）
@@ -834,7 +824,7 @@ mod tests {
         )
         .unwrap();
 
-        let page = history_page(&conn, "s1", None, 100);
+        let page = history_page(&conn, "s1", None, 100).unwrap();
         let texts: Vec<&str> = page
             .entries
             .iter()
@@ -894,7 +884,7 @@ mod tests {
             .unwrap();
         }
 
-        let page = history_page(&conn, "s1", None, 3);
+        let page = history_page(&conn, "s1", None, 3).unwrap();
         let texts: Vec<String> = page
             .entries
             .iter()
@@ -909,6 +899,23 @@ mod tests {
             texts,
             ["m2".to_string(), "m3".to_string(), "m4".to_string()],
             "最新一页要带满 3 条消息（标记不占预算）: {texts:?}"
+        );
+    }
+
+    /// 读失败必须交回调用方：返回一页空白会让界面把「读不出来」显示成
+    /// 「这个会话没有历史」，用户无从知道自己的记录还在不在
+    #[test]
+    fn history_page_reports_read_failures_instead_of_an_empty_page() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        append(&conn, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
+        conn.execute("DROP TABLE agent_messages", []).unwrap();
+
+        let error = history_page(&conn, "s1", None, 100)
+            .expect_err("消息日志读不出来时必须报错，不能返回空页");
+        assert!(
+            error.to_string().contains("agent_messages"),
+            "错误要指向读失败的那张表: {error}"
         );
     }
 

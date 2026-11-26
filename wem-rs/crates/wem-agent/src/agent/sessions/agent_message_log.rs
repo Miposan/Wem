@@ -178,12 +178,8 @@ impl AgentMessageLog {
             });
         };
         let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::history_page(
-            &conn,
-            &self.agent_id,
-            cursor,
-            limit,
-        ))
+        crate::repo::session_repo::history_page(&conn, &self.agent_id, cursor, limit)
+            .map_err(|error| error.to_string())
     }
 
     pub fn search_timeline(&self, query: &str, limit: usize) -> Result<Vec<Message>, String> {

@@ -270,7 +270,11 @@ impl Session {
     // ─── 配置派生 ───────────────────────────────
 
     /// 从配置派生文件夹归属：全局助手不归文件夹（None），
-    /// 其余取规范化后的 working_dir（空串视为无归属）
+    /// 其余取规范化后的 working_dir（空串视为无归属）。
+    ///
+    /// 这是本条规则唯一的推导处。写进 sessions.folder 之后那一行才是权威
+    /// （建行处见 repo/session_repo/recovery.rs 的 materialize），内存里的
+    /// Session.folder 是同一规则的投影，供快照展示。
     pub(crate) fn derive_folder(config: &AgentConfig) -> Option<String> {
         if config.is_global {
             return None;
