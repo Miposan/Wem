@@ -497,7 +497,7 @@ sequenceDiagram
 3. `crates/wem-daemon/src/ws/handler.rs`：一个请求进来，怎么按方法名找到处理它的人。
 4. `crates/wem-agent/src/agent/sessions/session/chat.rs` 的 `inject_and_start`：一句话怎么进入一轮。
 5. `crates/wem-agent/src/agent/runtime/loop_runner.rs` 的 `run_inner`：一轮怎么一步一步走。
-6. `crates/wem-agent/src/agent/context/pipeline.rs` 的 `assemble`：每一步发给模型的到底是什么。
+6. `crates/wem-agent/src/agent/context/assembly/pipeline.rs` 的 `assemble`：每一步发给模型的到底是什么。
 7. `crates/wem-agent/src/agent/runtime/tool_executor.rs` 的 `execute_tools`：一次工具调用怎么被校验、放行、执行。
 8. `crates/wem-knowledge/src/workspace/`：一篇文档怎么被初始化、打开、修改、存盘。初始化和打开看 `open.rs`，改一篇看 `documents.rs`。
 

@@ -76,7 +76,7 @@
 
 **动作。** 把规则段重写成分节的行为准则：Progress（长任务中间报进度）、Ambiguity（不确定就问）、Verification（改完自检）、Final answer（收尾结构，以及 file:line 引用格式）；子 agent 拿一份精简版（读之前先写、最小改动、破坏性操作先说明）。
 
-**落点。** context/prompt.rs、context/system.rs。
+**落点。** context/assembly/prompt.rs、context/assembly/system.rs。
 
 **验收。** 新会话里让模型做一次跨 5 个文件的小重构：观察它过程中有进度、改完跑验证、答复里带可点击的 file:line。
 
@@ -112,7 +112,7 @@
 
 **动作。** 把时间戳移出 system 静态段（改由 current_time 工具，或者每轮一条不参与缓存的提醒消息来承担）；Anthropic 客户端加 cache_control（在 system、tools、最后一条 user 消息这三处打断点），Chat / Responses 客户端保持前缀字节稳定（做完时间戳这件事之后自然成立）。
 
-**落点。** context/prompt.rs、context/system.rs、provider 三家客户端。
+**落点。** context/assembly/prompt.rs、context/assembly/system.rs、provider 三家客户端。
 
 **验收。** 单测断言「连续两次 assemble 出来的 system 字符串逐字节相等」；Anthropic 的请求体里带缓存断点字段。
 
@@ -122,7 +122,7 @@
 
 **动作。** 在两处 section 接上 ide_context 渲染（复用或对齐 injection.rs 既有的形状）；初始快照进 system，之后的变化走环境更新注入（按环境注入区既有的规则，不落流）。
 
-**落点。** context/environment.rs。
+**落点。** context/assembly/environment.rs。
 
 **验收。** 在 TUI 里（装了 Codex 扩展，或者经 WEM_IDE_IPC_PATH 注入测试路径）发一条消息：组装出的上下文里含当前文件、光标、选区；没有编辑器上下文时这一段整体省略、不报错。
 
