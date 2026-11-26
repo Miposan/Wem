@@ -20,7 +20,7 @@ pub async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Erro
     // TUI 配色：主题是客户端自己的偏好（tui-state.json），不进 wem.json
     let tui_state = wem_tui::load_theme_preference();
     if !tui_state.is_empty() {
-        wem_tui::ui::theme::set(wem_tui::ui::theme::Theme::from_name(&tui_state));
+        wem_tui::ui::base::theme::set(wem_tui::ui::base::theme::Theme::from_name(&tui_state));
     }
 
     // WS 连 daemon（多端共享同一份 agent 状态；daemon 回环绑定即访问边界）
