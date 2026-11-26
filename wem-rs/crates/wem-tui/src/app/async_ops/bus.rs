@@ -198,7 +198,8 @@ fn spawn_job(
     envelope: CommandEnvelope,
 ) {
     workers.spawn(async move {
-        if envelope.session_generation < worker.session_generation.load(Ordering::Acquire)
+        if (envelope.command.session_generation_sensitive()
+            && envelope.session_generation < worker.session_generation.load(Ordering::Acquire))
             || (envelope.cancel_sensitive
                 && envelope.cancel_epoch < worker.cancel_epoch.load(Ordering::Acquire))
         {
@@ -242,7 +243,8 @@ fn spawn_lane(
                     }
                 }
             };
-            if envelope.session_generation < worker.session_generation.load(Ordering::Acquire)
+            if (envelope.command.session_generation_sensitive()
+                && envelope.session_generation < worker.session_generation.load(Ordering::Acquire))
                 || (envelope.cancel_sensitive
                     && envelope.cancel_epoch < worker.cancel_epoch.load(Ordering::Acquire))
             {
@@ -269,4 +271,38 @@ fn spawn_lane(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn load_session_navigation_survives_generation_bump() {
+        let mut app = crate::test_support::test_app().await;
+        let session_id = app.agent.session_id.clone();
+        app.request_resume_session(session_id.clone());
+        let envelope = app
+            .drain_backend_commands()
+            .pop()
+            .expect("LoadSession 已入队");
+
+        let generation = app.session_generation_handle();
+        generation.fetch_add(1, Ordering::AcqRel);
+        let mut bus = CommandBus::spawn_with_epochs(
+            app.agent.client.clone(),
+            generation,
+            app.cancel_epoch_handle(),
+        );
+        bus.send(envelope).expect("命令总线仍存活");
+        let result = bus.test_result().await.expect("加载结果");
+
+        assert!(matches!(
+            result.outcome,
+            super::super::command::CommandOutcome::SessionLoaded {
+                session_id: loaded,
+                result: Ok(_),
+            } if loaded == session_id
+        ));
+    }
 }

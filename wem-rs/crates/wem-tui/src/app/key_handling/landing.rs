@@ -120,6 +120,33 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn enter_loads_session_through_command_bus_and_leaves_landing() {
+        let mut app = test_app().await;
+        let session_id = app.agent.session_id.clone();
+        app.landing = true;
+        app.landing_state
+            .sessions
+            .push(wem_protocol::agent::session::SessionSummary {
+                id: session_id.clone(),
+                title: "现有会话".into(),
+                updated_at: "2026-11-26".into(),
+                message_count: 1,
+                folder: Some(app.env.working_dir.to_string_lossy().into_owned()),
+            });
+
+        app.handle_key(key(KeyCode::Enter));
+        let mut bus = crate::app::async_ops::CommandBus::spawn(app.agent.client.clone());
+        for command in app.drain_backend_commands() {
+            bus.send(command).expect("命令总线仍存活");
+        }
+        let result = bus.result().await.expect("会话加载结果");
+        app.apply_backend_result(result);
+
+        assert!(!app.landing, "加载成功后必须收起启动页");
+        assert_eq!(app.agent.session_id, session_id);
+    }
+
     /// 删除两段确认：第一击只进确认态（不删），第二击才真删
     #[tokio::test]
     async fn session_delete_requires_confirmation() {

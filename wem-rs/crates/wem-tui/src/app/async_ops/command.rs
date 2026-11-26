@@ -289,6 +289,23 @@ impl BackendCommand {
         )
     }
 
+    /// 该命令是否属于「当前会话现场」。切换会话后，旧现场的命令必须作废；
+    /// 打开会话、建/列/删会话等导航与全局命令有自己的目标，不属于旧现场。
+    pub(super) fn session_generation_sensitive(&self) -> bool {
+        !matches!(
+            self,
+            Self::LoadSession { .. }
+                | Self::CreateSession { .. }
+                | Self::DestroySession { .. }
+                | Self::ListSessions { .. }
+                | Self::Stats
+                | Self::Diff { .. }
+                | Self::SetDefaultModel { .. }
+                | Self::ReadAgentConfig
+                | Self::ProviderModels { .. }
+        )
+    }
+
     pub(super) fn policy(&self) -> RequestPolicy {
         match self {
             Self::Abort { .. }
