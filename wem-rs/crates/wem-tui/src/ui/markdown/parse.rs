@@ -500,7 +500,7 @@ fn starts_block(trimmed: &str) -> bool {
     match chars.next() {
         // 无序列表项：- 、* 、+ （--- 这类分隔线不在此列）
         Some('-') | Some('*') | Some('+') => chars.next() == Some(' '),
-        // 有序列表项：1. 、12) 
+        // 有序列表项：1. 、12)
         Some(c) if c.is_ascii_digit() => {
             let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
             matches!(trimmed[digits..].chars().next(), Some('.') | Some(')'))
