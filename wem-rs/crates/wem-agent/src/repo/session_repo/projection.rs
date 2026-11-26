@@ -424,7 +424,7 @@ fn apply_action_to_entries(
                     seq: row.seq,
                     summary_preview: summary
                         .text_content()
-                        .map(|text| crate::util::truncate_chars(text.trim(), 240))
+                        .map(|text| crate::text::truncate_chars(text.trim(), 240))
                         .unwrap_or_default(),
                     replaced_through_seq: *replaced_through_seq,
                 });
@@ -564,7 +564,7 @@ pub fn rewind_candidates(
                 RewindPointKind::AssistantMessage
             },
             created_at: row.created_at.clone(),
-            label: format!("{prefix}：{}", crate::util::truncate_chars(preview, 80)),
+            label: format!("{prefix}：{}", crate::text::truncate_chars(preview, 80)),
             snapshot_point: None,
             files: Vec::new(),
         };

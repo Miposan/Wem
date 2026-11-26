@@ -57,7 +57,7 @@ pub fn settle(db: &Db, id: &str, status: &str, outcome_summary: &str, settled_at
 /// 返回恢复的行数（日志用）
 pub fn recover_interrupted(db: &Db) -> usize {
     let conn = crate::repo::init::lock_db(db);
-    let now = crate::util::now_iso();
+    let now = crate::time::now_iso();
     match conn.execute(
         "UPDATE background_tasks
          SET status = 'interrupted', outcome_summary = 'daemon 重启', settled_at = ?1

@@ -182,7 +182,7 @@ impl BackgroundTaskManager {
     ) -> ForegroundTask {
         let (completion_tx, completion_rx) = oneshot::channel();
         let handoff = Arc::new(ForegroundHandoff::new(completion_tx));
-        let started_at = crate::util::now_iso();
+        let started_at = crate::time::now_iso();
         let persisted_command = command.clone();
         let persisted_summary = summary.clone();
         let persisted_agent = agent_id.clone();
@@ -258,7 +258,7 @@ impl BackgroundTaskManager {
             )),
         });
         let out_path = output_path_for(&session_id, &owner, &guard.id);
-        let started_at = crate::util::now_iso();
+        let started_at = crate::time::now_iso();
         // 前台任务在等待期内不落库：转后台时才补登记（promote_to_background）
         if foreground.is_none() {
             insert_running(

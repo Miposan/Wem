@@ -337,7 +337,7 @@ impl SessionManager {
                 &conn,
                 &main_agent_id,
                 id,
-                &crate::util::now_iso(),
+                &crate::time::now_iso(),
             )
         {
             // 物化失败不阻断装载（会话本体可用），但索引行仍缺——留痕：

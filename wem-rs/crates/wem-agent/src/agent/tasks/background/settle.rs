@@ -283,7 +283,7 @@ pub(super) fn settle_db(db: &Option<crate::repo::Db>, id: &str, outcome: &Persis
             id,
             outcome.label(),
             &outcome.summary(),
-            &crate::util::now_iso(),
+            &crate::time::now_iso(),
         );
     }
 }

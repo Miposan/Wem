@@ -349,7 +349,7 @@ fn replace_record(row: &TaskRecord, status: TaskStatus, summary: String) -> Task
         output: row.output.clone(),
         stop: row.stop.clone(),
         started_at: row.started_at.clone(),
-        updated_at: crate::util::now_iso(),
+        updated_at: crate::time::now_iso(),
     }
 }
 /// Session 私有的统一登记表；实体行记录所属 agent。
@@ -412,8 +412,8 @@ impl TaskRegistry {
             // 输出源的定位闭包里要 id，所以先建 id 再登记
             output: spec.output.map(|f| f(&id)),
             stop: spec.stop,
-            started_at: crate::util::now_iso(),
-            updated_at: crate::util::now_iso(),
+            started_at: crate::time::now_iso(),
+            updated_at: crate::time::now_iso(),
         });
         TaskGuard {
             id,

@@ -53,7 +53,7 @@ impl AgentMessageLog {
             &self.agent_id,
             self.session_id.as_deref(),
             message,
-            &crate::util::now_iso(),
+            &crate::time::now_iso(),
         )
         .map_err(|e| e.to_string())
     }
@@ -68,7 +68,7 @@ impl AgentMessageLog {
             &self.agent_id,
             self.session_id.as_deref(),
             write,
-            &crate::util::now_iso(),
+            &crate::time::now_iso(),
         )
         .map_err(|error| error.to_string())
     }
@@ -82,7 +82,7 @@ impl AgentMessageLog {
             &conn,
             &self.agent_id,
             command,
-            &crate::util::now_iso(),
+            &crate::time::now_iso(),
         )
         .map_err(|e| e.to_string())
     }
@@ -157,7 +157,7 @@ impl AgentMessageLog {
             &conn,
             &self.agent_id,
             session_id,
-            &crate::util::now_iso(),
+            &crate::time::now_iso(),
         )
     }
 

@@ -1336,7 +1336,7 @@ impl AgentLoop {
             RunEnded {
                 outcome,
                 error: None,
-                at: crate::util::now_iso(),
+                at: crate::time::now_iso(),
             },
             AgentRunState::Settled,
             match outcome {
@@ -1482,7 +1482,7 @@ impl AgentLoop {
             RunEnded {
                 outcome: RunOutcome::Failed,
                 error: Some(message),
-                at: crate::util::now_iso(),
+                at: crate::time::now_iso(),
             },
             AgentRunState::Error,
             crate::agent::stats::AgentStats::record_error,

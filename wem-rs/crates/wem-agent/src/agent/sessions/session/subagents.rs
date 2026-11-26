@@ -246,8 +246,8 @@ impl Session {
         .await;
 
         // 登记：成员表 + agents 表
-        let summary = crate::util::truncate_chars(task.trim(), 80);
-        let started_at = crate::util::now_iso();
+        let summary = crate::text::truncate_chars(task.trim(), 80);
+        let started_at = crate::time::now_iso();
         if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::start_sub_agent(
                 db,
@@ -356,7 +356,7 @@ impl Session {
                 .rev()
                 .find(|m| m.kind == MessageKind::Assistant)
                 .and_then(|m| m.text_content().map(str::to_string))
-                .map(|t| crate::util::truncate_chars(t.trim(), 400))
+                .map(|t| crate::text::truncate_chars(t.trim(), 400))
                 .unwrap_or_else(|| "(无文本输出)".into())
         };
         // 摘要读取有 await，之后重新取运行锁并校验代数。从这里到任务表、
@@ -381,7 +381,7 @@ impl Session {
         let outcome_summary = match &result {
             Ok(()) => summary.clone(),
             Err(reason) => {
-                crate::util::truncate_chars(&format!("失败：{reason}\n{summary}"), 1_000)
+                crate::text::truncate_chars(&format!("失败：{reason}\n{summary}"), 1_000)
             }
         };
         // 持久登记更新为待机（状态列随生命周期走，不再是终态）；失败原因
@@ -577,7 +577,7 @@ impl Session {
         let session = self.clone();
         run_detached("fork 提交", async move {
             let _pool = _pool;
-            let started_at = crate::util::now_iso();
+            let started_at = crate::time::now_iso();
             if let Some(db) = session.deps.db.as_ref() {
                 crate::repo::agent_repo::start_sub_agent(
                     db,
@@ -802,7 +802,7 @@ impl Session {
             entry.run = Some(run);
         }
         if started {
-            entry.summary = crate::util::truncate_chars(summary_text.trim(), 80);
+            entry.summary = crate::text::truncate_chars(summary_text.trim(), 80);
             entry.last_active = std::time::Instant::now();
             if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_summary_and_status(
@@ -880,5 +880,5 @@ where
 /// 子 agent 名字规范化：去首尾空白；空 = 无名（空串）。上限 32 字符——
 /// 名字是单行条上的短标签，不是句子（越界的截断，不报错）
 fn normalize_agent_name(raw: Option<&str>) -> String {
-    crate::util::truncate_chars(raw.unwrap_or("").trim(), 32)
+    crate::text::truncate_chars(raw.unwrap_or("").trim(), 32)
 }

@@ -69,7 +69,7 @@ impl SnapshotStore {
         match self.write_manifest(
             &id,
             &SnapshotManifest {
-                created_at: crate::util::now_iso(),
+                created_at: crate::time::now_iso(),
                 files: Vec::new(),
             },
         ) {
@@ -95,7 +95,7 @@ impl SnapshotStore {
             Err(_) => return None,
         };
         let mut manifest = self.read_manifest(point).unwrap_or(SnapshotManifest {
-            created_at: crate::util::now_iso(),
+            created_at: crate::time::now_iso(),
             files: Vec::new(),
         });
         let stored = format!("f{}", manifest.files.len());

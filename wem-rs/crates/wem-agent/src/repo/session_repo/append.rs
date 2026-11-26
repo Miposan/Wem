@@ -113,7 +113,7 @@ fn write_history_in_transaction(
     write: &HistoryWrite,
     now: &str,
 ) -> Result<(), rusqlite::Error> {
-    let now_ms = crate::util::now_unix_ms();
+    let now_ms = crate::time::now_unix_ms();
     match write {
         HistoryWrite::Message(message) => {
             append_in_transaction(conn, agent_id, session_id, message, now)?;
@@ -247,7 +247,7 @@ fn first_text(msg: &Message) -> String {
         if let ContentBlock::Text { text } = block {
             let t = text.trim().replace('\n', " ");
             if !t.is_empty() {
-                return crate::util::truncate_chars(&t, 80);
+                return crate::text::truncate_chars(&t, 80);
             }
         }
     }

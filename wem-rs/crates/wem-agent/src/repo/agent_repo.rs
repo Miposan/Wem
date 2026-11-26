@@ -89,7 +89,7 @@ pub fn insert_main(
 ) -> Result<(), String> {
     let conn = crate::repo::init::lock_db(db);
     let config = serde_json::to_string(config).map_err(|e| e.to_string())?;
-    let now = crate::util::now_iso();
+    let now = crate::time::now_iso();
     conn.execute(
         "INSERT INTO agents (
             id, origin_session, parent, kind, name, summary, status,
@@ -112,7 +112,7 @@ pub fn set_config(db: &Db, id: &str, config: &AgentConfig) -> Result<(), String>
     let changed = conn
         .execute(
             "UPDATE agents SET config = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, config, crate::util::now_iso()],
+            params![id, config, crate::time::now_iso()],
         )
         .map_err(|e| e.to_string())?;
     if changed == 0 {
@@ -183,7 +183,7 @@ pub fn update_summary_and_status(
         "UPDATE agents
             SET summary = ?2, status = ?3, outcome_summary = ?4, updated_at = ?5
           WHERE id = ?1",
-        params![id, summary, status, outcome_summary, crate::util::now_iso()],
+        params![id, summary, status, outcome_summary, crate::time::now_iso()],
     ) {
         tracing::warn!("子 agent 任务摘要更新失败: {error}");
     }
@@ -201,7 +201,7 @@ pub fn update_status_checked(
     let sql = "UPDATE agents SET status = ?2, outcome_summary = ?3, updated_at = ?4 WHERE id = ?1";
     conn.execute(
         sql,
-        params![id, status, outcome_summary, crate::util::now_iso()],
+        params![id, status, outcome_summary, crate::time::now_iso()],
     )
     .map(|_| ())
     .map_err(|e| format!("子 agent 状态更新失败: {e}"))
@@ -222,7 +222,7 @@ pub fn release_agent(db: &Db, id: &str, summary: &str) -> Result<(), String> {
                 outcome_summary = CASE WHEN outcome_summary IS NULL OR outcome_summary = ''
                                        THEN ?3 ELSE outcome_summary END
           WHERE id = ?1 AND status != 'released'",
-        params![id, crate::util::now_iso(), summary],
+        params![id, crate::time::now_iso(), summary],
     )
     .map_err(|e| format!("更新子 agent 释放状态失败: {e}"))?;
     tx.commit()
@@ -264,7 +264,7 @@ fn map_agent_row(row: &rusqlite::Row) -> rusqlite::Result<AgentRow> {
 /// 启动恢复：残留 running → interrupted（执行随旧 daemon 已死）。返回恢复行数
 pub fn recover_interrupted(db: &Db) -> usize {
     let conn = crate::repo::init::lock_db(db);
-    let now = crate::util::now_iso();
+    let now = crate::time::now_iso();
     match conn.execute(
         "UPDATE agents SET status = 'interrupted', outcome_summary = 'daemon 重启',
                            settled_at = ?1, updated_at = ?1

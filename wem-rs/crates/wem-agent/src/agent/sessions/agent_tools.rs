@@ -251,7 +251,7 @@ impl Tool for AgentList {
                     let summary = if a.summary.is_empty() {
                         String::new()
                     } else {
-                        format!(" — {}", crate::util::truncate_chars(&a.summary, 80))
+                        format!(" — {}", crate::text::truncate_chars(&a.summary, 80))
                     };
                     // 空闲但有后台任务在跑 ≠ 真空闲：这行差别决定要不要休眠/释放它
                     let busy = if a.running_tasks > 0 {
