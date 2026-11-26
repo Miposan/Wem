@@ -247,10 +247,23 @@ wem-rs/crates/wem-daemon/src/
 ```
 wem-rs/crates/wem-tui/src/
 ├── run.rs            事件循环：按键、计时、画一帧
-├── app/              状态，一个概念一个文件：chat、input、env、units、
-│                     context_view、overlay、landing、async_ops…
-│   └── key_handling/   按键按情境分：输入框、浮层、提问、启动页、观察视图
-├── ui/               画面，一个面板一个文件；chat 和 markdown 各是一个目录
+├── app/              状态机层（持可变状态、持 async 句柄），按机器分组：
+│   ├── root/         App 本体与阶段、通信腿、环境快照、运行态判据
+│   ├── chat/         对话：投影、渲染缓存、状态机、流式泵、滚动与选区
+│   ├── units/        执行单元与观察视图：状态、视图分派、任务视图缓存
+│   ├── session/      会话：列表与恢复、启动页
+│   ├── overlay/      浮层：总状态、配置表单、上下文页
+│   ├── input/        输入：状态与宽度原语、提交前的 @图片拆分
+│   ├── key_handling/ 按键按情境分：输入框、浮层、提问、启动页、观察视图
+│   ├── agent_events/ 内核事件落成界面状态
+│   ├── async_ops/    命令总线：每条命令的 RPC 执行与结果回填
+│   └── mouse_ops.rs、tool_display.rs   指针事件入口；工具展示语义表
+├── ui/               纯函数层（&state -> Buffer），按画面面分组：
+│   ├── base/         文本、行宽测量、主题、选区
+│   ├── chat/         对话区：条目、工具卡、视图、流式正文、观察视图
+│   ├── markdown/     正文解析与渲染
+│   ├── overlay/      审批、选择器、提问、配置表单、上下文页
+│   └── shell/        整屏布局、底部区块、状态栏、输入框、单元条、排队区、键位提示
 ├── ws_client.rs      连内核
 ├── daemon_api.rs     内核接口在终端这一侧的形状
 ├── memory_daemon.rs  测试用的内存内核
