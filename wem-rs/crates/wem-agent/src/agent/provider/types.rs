@@ -281,7 +281,7 @@ pub fn api_error_with_retry_after(
     }
 }
 
-/// 429 错误的统一构造：优先读取标准 `Retry-After`，支持秒数和 HTTP 日期。
+/// 429 错误的统一构造：优先读取标准 Retry-After，支持秒数和 HTTP 日期。
 /// 缺失或无法解析时返回 None，由调用方使用指数退避。
 pub fn rate_limit_error(retry_after: Option<&str>) -> ProviderError {
     ProviderError::RateLimited {
@@ -289,7 +289,7 @@ pub fn rate_limit_error(retry_after: Option<&str>) -> ProviderError {
     }
 }
 
-/// 从响应头读取 `Retry-After`，读取本身不消费响应体。
+/// 从响应头读取 Retry-After，读取本身不消费响应体。
 pub fn response_retry_after(response: &reqwest::Response) -> Option<String> {
     response
         .headers()

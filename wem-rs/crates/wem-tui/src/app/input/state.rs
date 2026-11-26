@@ -2,12 +2,12 @@
 //!
 //! 纯输入逻辑，不依赖 chat/agent/scroll。所有方法只修改自身字段。
 //!
-//! **光标是字节偏移**（不变量：始终落在 char 边界上）。此前存 char 索引，
-//! 每次编辑与移动都要 `char_indices().nth(cursor)` 从头数一遍，纵向移动
+//! 光标是字节偏移（不变量：始终落在 char 边界上）。此前存 char 索引，
+//! 每次编辑与移动都要 char_indices().nth(cursor) 从头数一遍，纵向移动
 //! 还把整篇 collect 成 Vec<char>——文本一大，每个按键都是 O(n) 加一次
 //! 整篇分配。改成字节偏移后：插入/删除是 O(1) 边界算术（String 的搬运是
 //! memmove），左右移动只回看/前看一个字符，行内操作的成本只与「那一行」
-//! 有关（`line_bounds`、上下移动都是行内扫描），整篇扫描只剩渲染侧每帧
+//! 有关（line_bounds、上下移动都是行内扫描），整篇扫描只剩渲染侧每帧
 //! 一次的行号统计。
 //!
 //! 行 = 以 \n 分界；列 = 行内第几个字符（纵向移动保持列）。
@@ -314,7 +314,7 @@ impl InputState {
         self.cursor = self.text.len();
     }
 
-    /// 上移一个**视觉行**（保持列，钳到行尾）。已在首视觉行返回 false
+    /// 上移一个视觉行（保持列，钳到行尾）。已在首视觉行返回 false
     ///（调用方转历史/命令菜单）。软换行宽度取 wrap_width——为 0 时即逻辑行
     ///（等价旧行为）
     pub fn move_up(&mut self) -> bool {
@@ -547,7 +547,7 @@ pub fn wrap_rows(text: &str, width: usize) -> Vec<(usize, usize)> {
 // 折行都由 wrap_rows 出，这里再给「光标落在哪个视觉行 / 第几显示列 / 回到某列」
 // 三个换算，保证渲染、左右移、上下移口径一致。
 
-/// `at` 处字符的起始字节（`at` 必须是边界且 > 0 时才调用）。UTF-8 的续字节
+/// at 处字符的起始字节（at 必须是边界且 > 0 时才调用）。UTF-8 的续字节
 /// 形如 10xxxxxx——从 at-1 往前跳过它们即得字符起点
 pub fn char_start_before(text: &str, at: usize) -> usize {
     let b = text.as_bytes();
@@ -558,7 +558,7 @@ pub fn char_start_before(text: &str, at: usize) -> usize {
     i
 }
 
-/// `at` 处字符的结束字节（`at` 必须是边界且 < len 时才调用）
+/// at 处字符的结束字节（at 必须是边界且 < len 时才调用）
 pub fn char_end_at(text: &str, at: usize) -> usize {
     let b = text.as_bytes();
     let mut i = at + 1;
@@ -575,7 +575,7 @@ pub fn visual_row_of(rows: &[(usize, usize)], cursor: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// 光标在视觉行 `row` 内的显示列（自该行起点算，中文占 2 列）
+/// 光标在视觉行 row 内的显示列（自该行起点算，中文占 2 列）
 pub fn display_col(text: &str, row: (usize, usize), cursor: usize) -> usize {
     text[row.0..cursor.min(row.1)].width()
 }
@@ -783,7 +783,7 @@ mod tests {
         assert_eq!(s.cursor, 6);
         s.delete();
         assert_eq!(s.text, "中文b");
-        // 行内列按**显示宽度**算（中文占 2 列）：三行各含汉字，纵向移动保持显示列
+        // 行内列按显示宽度算（中文占 2 列）：三行各含汉字，纵向移动保持显示列
         let mut s = input("中文\nabcd\n哈哈", 0);
         s.move_end();
         assert_eq!(s.cursor, 6);

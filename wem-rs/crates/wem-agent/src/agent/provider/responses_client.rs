@@ -349,7 +349,7 @@ impl Provider for ResponsesClient {
 /// - 其余（response.created / in_progress / content_part.* 等）忽略
 #[derive(Default)]
 struct ResponseStreamState {
-    /// Responses 的 function_call 同时带 `item.id` 和 `call_id`：
+    /// Responses 的 function_call 同时带 item.id 和 call_id：
     /// 参数增量使用前者，工具结果和上层事件使用后者。
     call_id_by_item: HashMap<String, String>,
 }

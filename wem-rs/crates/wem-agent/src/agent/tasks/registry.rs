@@ -69,7 +69,7 @@ impl TaskKind {
 }
 
 /// 真正的执行失败原因。命令进程正常运行但以非零码退出仍属于
-/// `TaskStatus::Done { exit }`；这里只覆盖无法按“命令已完成”处理的情况。
+/// TaskStatus::Done { exit }；这里只覆盖无法按“命令已完成”处理的情况。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskFailureReason {
     /// 启动或等待命令进程失败，没能得到正常的进程退出结果。
@@ -515,8 +515,8 @@ impl TaskRegistry {
         all
     }
 
-    /// 当前仍有生命周期的任务。终态行留在登记表里供 `task_output` 和审计，
-    /// 但 roster / `task_list` 不再把它们当作正在运行的对象。
+    /// 当前仍有生命周期的任务。终态行留在登记表里供 task_output 和审计，
+    /// 但 roster / task_list 不再把它们当作正在运行的对象。
     pub fn list_active(&self) -> Vec<Arc<TaskRecord>> {
         self.list()
             .into_iter()

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use wem_protocol::agent::context::UserContext;
 
 /// git 状态缓存窗口。git status 是一次真实子进程（本仓库实测 100–200ms），
-/// 而采集挡在**每次模型调用的组装路径**上——不缓存就是每步白等一两百毫秒
+/// 而采集挡在每次模型调用的组装路径上——不缓存就是每步白等一两百毫秒
 /// （30 步的任务白烧 3–6 秒）。几秒的窗口足够：模型看到的是「当前有哪些未
 /// 提交变更」，不是即时真相源，稍旧的窗口对它的判断没有影响
 const GIT_STATUS_TTL: Duration = Duration::from_secs(5);
@@ -33,7 +33,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
         }
     }
 
-    /// 窗口内命中就复用；否则算一次并写下。计算在**锁外**进行——采集可能跑
+    /// 窗口内命中就复用；否则算一次并写下。计算在锁外进行——采集可能跑
     /// 子进程，别让别的键（别的文件夹目录）等它
     fn get_or_compute(&self, key: &K, compute: impl FnOnce() -> V) -> V {
         {
@@ -70,7 +70,7 @@ pub(crate) struct EnvironmentSnapshot {
     pub(crate) permission_mode: &'static str,
     /// IDE 集成上下文（客户端经 update_context 传入）
     pub(crate) ide_context: Option<String>,
-    /// 子 agent 占用摘要（如 `3/10（2 hibernated、1 idle 12m）`）。
+    /// 子 agent 占用摘要（如 3/10（2 hibernated、1 idle 12m））。
     /// 由会话在名单变化时写入：空闲待任务的成员该被释放，这件事要在模型
     /// 准备再派活时自然出现在环境里，而不是靠一条打断它的通知
     pub(crate) agents: String,

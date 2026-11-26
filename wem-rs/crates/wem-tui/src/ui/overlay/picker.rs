@@ -202,7 +202,7 @@ fn render_history(f: &mut Frame, app: &App) {
 /// 启动页：当前目录的会话列表。命令面板形态——品牌与范围一行、搜索行带下划线、
 /// 会话单行（标题左、元信息右对齐成一列）、底部键位行。
 ///
-/// 此前是三种风格的头部（`◇ Wem LOCAL`、`✦ 从一段对话开始`、`[ + 新建会话 ]`）
+/// 此前是三种风格的头部（◇ Wem LOCAL、✦ 从一段对话开始、[ + 新建会话 ]）
 /// 加每条两行的会话块：信息分散在三处，时间/条数也左对齐成长句，扫读不成列
 fn render_startup_landing(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -537,7 +537,7 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
         return;
     }
 
-    // 列宽一律按**显示宽度**算（CJK 一个字两列）：此前名字用字节数、描述用
+    // 列宽一律按显示宽度算（CJK 一个字两列）：此前名字用字节数、描述用
     // 字符数，再拿显示宽度函数补齐——中文描述与宽字符列参差
     let name_w = cands
         .iter()

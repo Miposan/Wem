@@ -37,7 +37,7 @@ pub(crate) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
         .map_err(|err| err.to_string())
 }
 
-/// apply_patch 的守卫：**只有「从未读过」才拒**。内容变了（格式化工具重写、
+/// apply_patch 的守卫：只有「从未读过」才拒。内容变了（格式化工具重写、
 /// 别的 agent 动过）只刷新指纹后放行——补丁按上下文匹配，上下文对不上它
 /// 自己会失败；一律拒绝只是纯摩擦（实测这条占补丁失败的大头）。
 /// 返回 true = 刷新过指纹，调用方在结果里提一句，让模型知道文件被别人动过

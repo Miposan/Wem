@@ -1,6 +1,6 @@
 //! 工具展示：单张工具卡 + 工具批组头，折叠摘要与结果区（diff 着色、行数上限）。
 //!
-//! 两条减噪规则贯穿本文件：**默认态（完成）不抢注意力，异常才跳出来**——
+//! 两条减噪规则贯穿本文件：默认态（完成）不抢注意力，异常才跳出来——
 //! 成功的工具调用是背景（灰点、不报耗时、折进组头计数），失败 / 运行中才
 //! 用亮色和红字占屏。
 
@@ -49,7 +49,7 @@ const EXPANDED_MAX_ROWS: usize = 20;
 /// 「0.3s 读了个文件」不是信息——写出来只是给屏幕添小字
 const SLOW_CALL: Duration = Duration::from_secs(5);
 
-/// 带前缀的行入列：首行用 first_prefix（`  ⎿ ` 结果 / `  $ ` 命令），折行
+/// 带前缀的行入列：首行用 first_prefix（  ⎿  结果 /   $  命令），折行
 /// 续行缩进四空格。底色只认 style 自带的（diff 的增/删行有红/绿底，
 /// 铺满整行；普通行无底）——工具卡不再整卡上一个状态色块
 fn push_prefixed(
@@ -71,7 +71,7 @@ fn push_prefixed(
     lines.push(line);
 }
 
-/// 结果行入列：首行 `  ⎿ ` 打头，折行续行缩进四空格
+/// 结果行入列：首行   ⎿  打头，折行续行缩进四空格
 fn push_result_line(
     lines: &mut Vec<Line<'static>>,
     text: &str,
@@ -82,7 +82,7 @@ fn push_result_line(
     push_prefixed(lines, text, style, width, first, "  ⎿ ");
 }
 
-/// shell 卡的命令行：`  $ <command>` 首行、折行续行四空格。命令是「跑了什么」，
+/// shell 卡的命令行：  $ <command> 首行、折行续行四空格。命令是「跑了什么」，
 /// 用正文色（比摘要亮一档），与结果区一眼分开。完成态的卡由调用方压暗一档
 /// （inactive）——落定后它只是记录，不再是「正在跑」的现场
 fn push_command_line(lines: &mut Vec<Line<'static>>, cmd: &str, width: usize, style: Style) {
@@ -142,7 +142,7 @@ pub(super) fn line_sink<'a>(
 
 // ─── 工具批的聚合态（组头一行要说的三件事）────────────────────
 
-/// 一批相邻工具卡的聚合：**几次 / 出没出事 / 多久**。组头只说这三件事，
+/// 一批相邻工具卡的聚合：几次 / 出没出事 / 多久。组头只说这三件事，
 /// 逐卡明细留给展开态——一屏十几次调用是常态，全摊开等于没有对话
 struct BatchStat {
     /// 批里还有卡在跑（组头据此显示「运行中」而不是「全部完成」）
@@ -187,13 +187,13 @@ fn batch_stat(chat: &ChatState, start: usize, len: usize) -> BatchStat {
 }
 
 impl LineSink<'_> {
-    /// 一批工具卡的组头：`▸ 🛠 7 次工具 · 全部完成 · 12s`。
+    /// 一批工具卡的组头：▸ 🛠 7 次工具 · 全部完成 · 12s。
     /// 点击组行 toggle 整批（target 在调用处登记）
     ///
     /// 该安静的地方就要安静：一次回复里十几次工具调用逐张成卡，屏幕全是
     /// 结构相同的行。组头只说三件事——几次、出没出事、多久；明细在展开态。
     /// 失败计数是唯一必须用红的地方（用户看到红字就知道该展开），运行中
-    /// 报「运行中」+ 已跑时长；**全部完成不报绿点也不逐张报耗时**——成功
+    /// 报「运行中」+ 已跑时长；全部完成不报绿点也不逐张报耗时——成功
     /// 是常态，异常才该跳出来
     pub(super) fn group_header(&mut self, chat: &ChatState, start: usize, len: usize, open: bool) {
         let st = batch_stat(chat, start, len);
@@ -217,7 +217,7 @@ impl LineSink<'_> {
                     .add_modifier(Modifier::BOLD),
             ));
         } else if st.errors > 0 {
-            // 含失败的批**默认仍折叠**（一屏安静优先），但红字计数给出入口线索
+            // 含失败的批默认仍折叠（一屏安静优先），但红字计数给出入口线索
             spans.push(Span::styled(
                 format!(" · {} 失败", st.errors),
                 Style::default()
@@ -281,7 +281,7 @@ impl LineSink<'_> {
         else {
             return;
         };
-        // 状态点（2 列，对齐助手 ● gutter）。**完成态降级**：成功是常态，
+        // 状态点（2 列，对齐助手 ● gutter）。完成态降级：成功是常态，
         // 每张卡都用绿点 + 耗时喊一遍，屏幕就成了噪声墙；失败才是要跳出来
         // 的异常——红点 + 工具名一起标红。运行中一律 accent——与单元条
         // status_glyph、观察视图标题同一个色号，「运行中」全屏一个说法
@@ -338,10 +338,10 @@ impl LineSink<'_> {
         } else {
             "▸ "
         };
-        // 标题行：**动词打头**（进行时 Running / 完成时 Ran——一眼分得出跑没跑完），
+        // 标题行：动词打头（进行时 Running / 完成时 Ran——一眼分得出跑没跑完），
         // 后面跟「做了什么」：shell 卡跟模型给的一句话摘要——运行中即显示
-        //（`⠋ Running 跑一遍测试`，来自 description 参数），完成时换成「完成：…」；
-        // 命令始终另有 `$ 命令` 行。其余卡跟关键参数（`● ▸ Read (a.md)`）。
+        //（⠋ Running 跑一遍测试，来自 description 参数），完成时换成「完成：…」；
+        // 命令始终另有 $ 命令 行。其余卡跟关键参数（● ▸ Read (a.md)）。
         // 工具名不再冗余出现（动词本身区分了工具）
         let is_shell = is_shell_tool(name);
         let verb = crate::app::tool_display::tool_verb_for(name, status.clone());
@@ -364,8 +364,8 @@ impl LineSink<'_> {
                 Style::default().fg(name_color),
             ));
         }
-        // shell 卡：标题 = 动词 + 模型给的一句话说明，命令紧随其后写在**同一行**
-        //（`● Ran 跑一遍测试 · cargo test`）——放不下才另起 `  $ 命令` 行。
+        // shell 卡：标题 = 动词 + 模型给的一句话说明，命令紧随其后写在同一行
+        //（● Ran 跑一遍测试 · cargo test）——放不下才另起   $ 命令 行。
         // 命令永远当场可见（运行中也看得见在跑什么），且不再固定白占一行
         let cmd_inline = is_shell
             && !args_summary.is_empty()
@@ -431,7 +431,7 @@ impl LineSink<'_> {
                 ),
             ]));
         }
-        // 命令放不进标题时另起 `  $ <命令>` 行。与标题行同为一处开合入口
+        // 命令放不进标题时另起   $ <命令> 行。与标题行同为一处开合入口
         //（有结果时点击它也能展开/收起）
         if let Some(cmd) = (is_shell && !cmd_inline)
             .then_some(args_summary.as_str())
@@ -451,7 +451,7 @@ impl LineSink<'_> {
         if result.is_some() {
             let clean = clean.as_deref().unwrap_or_default();
             if !expanded {
-                // 非 shell：折叠给 `  ⎿ <摘要>` 一行；shell 的摘要已在标题、命令已在
+                // 非 shell：折叠给   ⎿ <摘要> 一行；shell 的摘要已在标题、命令已在
                 // 上方，不再重复
                 if !is_shell {
                     tool_targets.push((lines.len(), entry_idx));
@@ -464,7 +464,7 @@ impl LineSink<'_> {
                     );
                 }
             } else {
-                // 展开：完整结果，但**受行数上限约束**——几百行的读取结果展开后
+                // 展开：完整结果，但受行数上限约束——几百行的读取结果展开后
                 // 把整屏对话顶走，是这个视图此前最烦人的地方。现在统一：单卡最多
                 // 铺 EXPANDED_MAX_ROWS 行，编辑类不设限。截的是头尾各半：
                 // 只保头部会把结论（测试失败在最后几行、错误在行尾）永远藏掉，
@@ -494,7 +494,7 @@ impl LineSink<'_> {
                         Style::default().fg(theme::inactive()),
                     ));
                 }
-                // 每行按可用宽度切成若干视觉行（悬挂缩进：首行 `  ⎿ `、续行四
+                // 每行按可用宽度切成若干视觉行（悬挂缩进：首行   ⎿ 、续行四
                 // 空格）。整行交给 Paragraph 兜底折行时续行会掉到第 1 列
                 let chunk_w = width.saturating_sub(4).max(1);
                 // 头部预算 + 尾部预算（编辑类不设限：diff 全文就是它的信息）
@@ -794,7 +794,7 @@ mod tests {
         assert!(!lines[first + 1].starts_with("  ⎿"), "续行不重复连接符");
     }
 
-    /// 折叠态的摘要行优先用**工具自报的 summary**（模型给的一句话说明由它带
+    /// 折叠态的摘要行优先用工具自报的 summary（模型给的一句话说明由它带
     /// 上来），拿不到才退回按工具名算——这是「自然语言说明」在卡片上显形的
     /// 那条路径，它一断，用户看到的就是裸命令
     #[tokio::test]
@@ -826,7 +826,7 @@ mod tests {
         );
     }
 
-    /// shell 卡：标题 = 模型给的人类可读摘要（`完成：…`）+ 命令同行（`· 命令`）；
+    /// shell 卡：标题 = 模型给的人类可读摘要（完成：…）+ 命令同行（· 命令）；
     /// 展开 = 标题 + 完整输出。摘要是「为什么跑」，命令是「跑了什么」，一行给全
     #[tokio::test]
     async fn shell_card_shows_summary_and_command_then_output() {
@@ -879,7 +879,7 @@ mod tests {
         );
     }
 
-    /// 运行中的 shell 卡：标题是动词 `Running` + 摘要 + 命令，**命令当场可见**
+    /// 运行中的 shell 卡：标题是动词 Running + 摘要 + 命令，命令当场可见
     ///——此前只给一个光秃秃的动词，看不出在跑什么
     #[tokio::test]
     async fn running_shell_card_shows_command() {
@@ -946,7 +946,7 @@ mod tests {
     }
 
     /// 完成态 shell 卡可点击开合：标题行是开合入口；命令放不进标题、另起
-    /// `$ 命令` 行时，那行也是入口
+    /// $ 命令 行时，那行也是入口
     #[tokio::test]
     async fn shell_card_is_clickable_when_done() {
         let mut app = test_app().await;
@@ -967,7 +967,7 @@ mod tests {
         app.main.chat.toggle_tool(0, "shell_exec");
         assert!(app.main.chat.tool_open(0, "shell_exec"), "点击后应展开");
 
-        // 长命令放不进标题 → 另起 `$ 命令` 行，两个入口
+        // 长命令放不进标题 → 另起 $ 命令 行，两个入口
         let mut wide = test_app().await;
         wide.main.chat.push_entry(ChatEntry::ToolCard {
             id: "t2".into(),
@@ -1128,7 +1128,7 @@ mod tests {
         assert_eq!(verb.style.fg, Some(theme::error()), "失败动词用 error 色");
     }
 
-    /// 相邻的工具卡折成一行组头：`▸ 🛠 3 次工具 · 全部完成`。折叠态只占一行，
+    /// 相邻的工具卡折成一行组头：▸ 🛠 3 次工具 · 全部完成。折叠态只占一行，
     /// 快批不报耗时——组头是为了安静，不是为了换一行字继续吵
     #[tokio::test]
     async fn batch_header_counts_tools_and_stays_quiet() {
@@ -1165,7 +1165,7 @@ mod tests {
         assert!(rows[0].contains("8s"), "两笔 4s 合计 8s: {rows:?}");
     }
 
-    /// 失败计数是组头唯一用红的地方：含失败的批**默认仍折叠**（一屏安静优先），
+    /// 失败计数是组头唯一用红的地方：含失败的批默认仍折叠（一屏安静优先），
     /// 红字计数给出「该展开看看」的入口线索
     #[tokio::test]
     async fn batch_header_flags_failures_in_error_color() {
@@ -1290,8 +1290,8 @@ mod tests {
         assert!(!app.main.chat.group_open(0, false), "第三档：收起整批");
     }
 
-    /// 展开的批里，单击**任意一张子卡**（包括第一张）都展开它自己的结果。
-    /// 组头是**另一行**，点击语义是开合整批——两者靠 group_click_rows 区分
+    /// 展开的批里，单击任意一张子卡（包括第一张）都展开它自己的结果。
+    /// 组头是另一行，点击语义是开合整批——两者靠 group_click_rows 区分
     #[tokio::test]
     async fn click_inside_open_batch_toggles_that_card() {
         let mut app = test_app().await;

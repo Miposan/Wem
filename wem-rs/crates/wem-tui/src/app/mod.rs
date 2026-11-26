@@ -16,7 +16,7 @@
 //! 顶层另有 tool_display.rs：工具展示语义表（ui 也从这里取，方向单一）。
 //! 命令表在 tui 根 commands.rs。
 //!
-//! 引用一律走真路径（`crate::app::root::env` 这种），不另立搬家前的别名。
+//! 引用一律走真路径（crate::app::root::env 这种），不另立搬家前的别名。
 
 pub mod agent_events;
 pub mod async_ops;

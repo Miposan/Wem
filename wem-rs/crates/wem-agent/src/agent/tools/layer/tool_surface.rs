@@ -67,7 +67,7 @@ pub fn is_core_source(source: &str) -> bool {
 /// 输入：角色、会话/agent 配置的显式列表（空 = 全部）、注册表的全部工具。
 /// 输出：去重、按注册表顺序的工具名集合。
 ///
-/// 白名单只对**子 agent** 起裁剪作用（父级给它哪几样，它就只该有哪几样）。
+/// 白名单只对子 agent 起裁剪作用（父级给它哪几样，它就只该有哪几样）。
 /// 主 agent 一律跟着注册表走：内核新增、删除、改名工具，下一步自动生效——
 /// 此前主 agent 也按白名单裁剪，而白名单是创建会话时物化的「当时的全部工具」
 /// 快照，结果后加的内置工具（history_search / timer / source_list …）对老会话
@@ -107,7 +107,7 @@ fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<St
 
 /// 某个 Agent 在某个 Step 实际可用的工具快照。
 ///
-/// `ToolRegistry` 是进程级工具箱，会随来源变化；`AgentToolSet` 在 Step
+/// ToolRegistry 是进程级工具箱，会随来源变化；AgentToolSet 在 Step
 /// 组装开始时从工具箱解析一次，之后模型声明和工具执行都使用这份快照。
 #[derive(Clone)]
 pub struct AgentToolSet {
@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(got, s(&["read_file"]));
     }
 
-    /// 白名单里存的是**改名前的旧写法**（会话配置持久化了当时的工具集快照）：
+    /// 白名单里存的是改名前的旧写法（会话配置持久化了当时的工具集快照）：
     /// 求交前必须先归一到注册表规范名，否则子 agent 丢掉改名过的那批工具。
     /// 实测根因：八个子 agent 里五个报告「没有 read_file」——spawn 继承到的
     /// 白名单里写的是 file_read，交集后只剩名字没动过的工具

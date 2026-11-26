@@ -117,7 +117,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    // 内容行：按内容宽度**软换行**（超长行折到下一视觉行，不再横向滚动），
+    // 内容行：按内容宽度软换行（超长行折到下一视觉行，不再横向滚动），
     // 且只建可见的那几条视觉行。折行由 InputState 提供（visual_rows）——宽度
     // 由 screen 每帧回写进 wrap_width，渲染与 ↑/↓ 导航共用同一份折行结果
     // 折行先算（&mut：读写缓存），再取 text 的只读借用——顺序反了两者会打架

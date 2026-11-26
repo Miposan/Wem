@@ -1,4 +1,4 @@
-//! headless 运行模式（`wem run -p`）：发一条指令、流式输出到 stdout、
+//! headless 运行模式（wem run -p）：发一条指令、流式输出到 stdout、
 //! 退出码反映成败——把这套 agent 塞进脚本与 CI 的入口。
 //!
 //! 语义约定：

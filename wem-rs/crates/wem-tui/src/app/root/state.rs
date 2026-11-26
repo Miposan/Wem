@@ -15,7 +15,7 @@ use crate::app::{
 
 // ─── 常量/枚举/辅助 ─────────────────────────────────────────
 
-/// 回复进行到哪了。**只描述运行状态**——浮层的开合是另一件事，见
+/// 回复进行到哪了。只描述运行状态——浮层的开合是另一件事，见
 /// OverlayState::open（此前把「浮层打开」也塞进这个枚举，两个正交维度
 /// 共用一个变量，关浮层就会把运行状态写成 Idle）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub struct App {
     pub(crate) history_window: session_ops::HistoryWindow,
     pub agent: AgentComm,
     pub picker: OverlayState,
-    /// `/context` 的独立全屏页面；不占通用浮层状态。
+    /// /context 的独立全屏页面；不占通用浮层状态。
     pub context_view: ContextViewState,
     pub landing_state: LandingState,
     /// 独立启动页。true 时不渲染聊天托盘，也不把会话列表当浮层处理。
@@ -93,11 +93,11 @@ pub struct App {
     pub needs_redraw: bool,
     /// 本帧光标落点（谁在用输入就谁写：输入框；无 = 本帧
     /// 不给光标，终端光标隐藏）。渲染层只记录，落位由 run.rs 在同步更新块
-    /// **之外**执行——块内的光标指令在部分终端不生效（Windows Terminal /
+    /// 之外执行——块内的光标指令在部分终端不生效（Windows Terminal /
     /// xterm.js 的同步输出实现），表现就是「输入框有焦点却看不到光标」
     pub cursor_pos: Option<(u16, u16)>,
     /// 输入框是否持有键盘焦点。与 input_editable 正交——那个管「有没有模态占着
-    /// 输入」，这个管「焦点在不在输入框」。**默认失焦**：启动即可用方向键 / 滚轮
+    /// 输入」，这个管「焦点在不在输入框」。默认失焦：启动即可用方向键 / 滚轮
     /// 滚对话流——终端常把滚轮转成方向键，聚焦时滚轮就变成翻输入历史，这个 bug
     /// 反复出现，焦点是它的正解。打字（任何编辑键）或点输入框（input_area 内）
     /// 聚焦；点对话流（body）失焦
@@ -132,7 +132,7 @@ pub enum Modal {
 impl App {
     /// 此刻占着输入的模态；None = 输入框拿着键盘。
     ///
-    /// 判据是**数据**而不是 phase：待审批/待作答这两个状态的真相就是
+    /// 判据是数据而不是 phase：待审批/待作答这两个状态的真相就是
     /// pending_permission_ctx / pending_question 还在不在。phase 里的
     /// WaitingPermission/WaitingQuestion 只表达「回复被挂起」（状态词用），
     /// 不再参与路由——两份判据曾漂移出「面板与输入框都空、按键被吞」的死态
@@ -157,7 +157,7 @@ impl App {
     ///    去（转发给主 agent 是静默歧义，看着像发给了任务）。所以任务视图
     ///    一律只读，回到主视图或子 agent 视图才能打字。
     ///
-    /// **运行中可编辑**——回车把消息交给服务端排队，Alt+↑ 再取回。这是「能不
+    /// 运行中可编辑——回车把消息交给服务端排队，Alt+↑ 再取回。这是「能不
     /// 能打字」的唯一判定：渲染层的输入光标与边框、按键分发、鼠标归属全部
     /// 以此为准（此前渲染只在空闲画光标，而按键一直能进——运行中打字看不见
     /// 光标，用户以为光标丢了）

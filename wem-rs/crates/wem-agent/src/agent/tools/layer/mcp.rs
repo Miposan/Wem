@@ -9,7 +9,7 @@
 //!    配置热重载走同一个入口，新加的连接并装进注册表，删掉的断开并移出
 //! 2. 每个 server 通过子进程（stdin/stdout）或 HTTP 通信，使用 MCP 协议握手
 //! 3. 连接成功后调用 list_all_tools() 发现可用工具
-//! 4. 每个发现的工具被包装为 McpTool，名称加上 mcp__{server}__ 前缀避免冲突
+//! 4. 每个发现的工具被包装为 McpTool，名称加上 mcp{server} 前缀避免冲突
 //! 5. server 推来 tools/list_changed 时，按 server 把整组工具原子替换进注册表
 
 use std::borrow::Cow;

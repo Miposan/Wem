@@ -87,13 +87,13 @@ pub trait ShellTool: Tool {
 ///
 /// 两条保证，缺一不可：
 ///
-/// 1. **子 schema 内联**（inline_subschemas）：这份 schema 是发给多家 provider
-///    兼容接口的契约，各家对 `$ref` 与 `definitions` 的态度不一样——有的自己
+/// 1. 子 schema 内联（inline_subschemas）：这份 schema 是发给多家 provider
+///    兼容接口的契约，各家对 $ref 与 definitions 的态度不一样——有的自己
 ///    解析引用、有的原样转给模型、有的直接拒。参数结构都很小，内联成一份平铺
-///    的 schema，谁都别去解析引用（递归类型仍会留 `$ref`，见第 2 条兜底）
-/// 2. **序列化整个 RootSchema**：schemars 会把 definitions 并进根对象。只序列化
-///    内层 `root.schema` 的话，`$ref` 留着而 `definitions` 段丢了——服务端按
-///    引用解析就是硬 400（`Pointer '/definitions/QuestionArg' does not exist`）。
+///    的 schema，谁都别去解析引用（递归类型仍会留 $ref，见第 2 条兜底）
+/// 2. 序列化整个 RootSchema：schemars 会把 definitions 并进根对象。只序列化
+///    内层 root.schema 的话，$ref 留着而 definitions 段丢了——服务端按
+///    引用解析就是硬 400（Pointer '/definitions/QuestionArg' does not exist）。
 ///    内联之后普通嵌套类型不再产生引用，但递归类型仍会，这一步保证它们有定义
 ///
 /// 两条都有测试盯着（tool_schemas_carry_no_references /
@@ -107,7 +107,7 @@ pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
 
 /// 参数反序列化 + 错误翻译成人话（02 阶段二）。
 ///
-/// serde 原文（"invalid type: integer `1`, expected a string at line 1 column 3"）
+/// serde 原文（"invalid type: integer 1, expected a string at line 1 column 3"）
 /// 模型看不全懂；serde_path_to_error 补上字段路径，错误说成
 /// 「字段 command 的值：invalid type ...」——模型看到反馈就能改对。
 pub fn parse_tool_args<'de, T: serde::Deserialize<'de>>(
@@ -121,7 +121,7 @@ pub fn parse_tool_args<'de, T: serde::Deserialize<'de>>(
 mod tests {
     use crate::agent::tools::ToolRegistry;
 
-    /// 工具的 JSON Schema 必须**自洽**：凡是出现 $ref 的地方，被引用的定义都要
+    /// 工具的 JSON Schema 必须自洽：凡是出现 $ref 的地方，被引用的定义都要
     /// 能在同一份 schema 里按 JSON Pointer 找到。服务端按引用解析——缺
     /// definitions 段就是硬 400（ask_user 的 QuestionArg 曾让整轮对话起不来，
     /// 线上表现成「切换模型后报 Pointer '/definitions/QuestionArg' does not exist」：

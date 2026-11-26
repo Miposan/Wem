@@ -1,7 +1,7 @@
 //! 单个 Agent 的实时事件流。
 //!
 //! 事件只在显式订阅者之间分发；每个事件携带流 epoch 和单调序号。对话事实
-//! 仍由 `AgentMessageLog` 持久化，实时流只负责在线过程。
+//! 仍由 AgentMessageLog 持久化，实时流只负责在线过程。
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};

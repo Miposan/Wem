@@ -2,16 +2,16 @@
 //!
 //! 流式文本每帧都在长。这个模块把它切成两区，避免每帧重做整段：
 //!
-//! - **稳定前缀**：到「最后一个安全段落边界」（空白行，且不在围栏内）为止的
-//!   源码。渲染一次即缓存进 `StreamingRender::committed_visual`，此后不再重算。
-//! - **可变尾部**：前缀之后的剩余，每帧现算。正常至多一个段落；若是**未闭合
+//! - 稳定前缀：到「最后一个安全段落边界」（空白行，且不在围栏内）为止的
+//!   源码。渲染一次即缓存进 StreamingRender::committed_visual，此后不再重算。
+//! - 可变尾部：前缀之后的剩余，每帧现算。正常至多一个段落；若是**未闭合
 //!   代码围栏**，走增量高亮——只对新增的每一行做一次 syntect，行状态跨帧延续。
 //!
 //! 为什么围栏要特别处理：模型一输出代码围栏，围栏在闭合前一直是「尾部」。若
 //! 每帧把整段围栏重新解析 + 高亮，成本是 O(围栏长度)/帧、整个流式期 O(n²)
 //! （实测 64KB 围栏平均 277ms/帧、最坏 821ms）。增量高亮把每帧降到 O(新增行)。
 //!
-//! 渲染形状（边框、内衬、宽度）与完成态共用 `ui::markdown` 的 code 构件——
+//! 渲染形状（边框、内衬、宽度）与完成态共用 ui::markdown 的 code 构件——
 //! 否则流式与落定后长得不一样，代码块在落定那一刻会「跳」。
 
 use ratatui::style::{Modifier, Style};
@@ -124,7 +124,7 @@ pub fn collapsed_thinking(text: &str, width: usize) -> Line<'static> {
     ])
 }
 
-/// 维护并返回流式正文的**可变尾部**视觉行；稳定前缀在 `state.committed_visual`。
+/// 维护并返回流式正文的可变尾部视觉行；稳定前缀在 state.committed_visual。
 /// 文本为空时返回空；非空时尾部末尾附一个光标本（生成中）。
 pub fn update_body(state: &mut StreamingRender, text: &str, width: usize) -> Vec<Line<'static>> {
     if text.is_empty() {
@@ -203,7 +203,7 @@ fn render_tail(
 ///（否则下一帧会把它再次喂进去，状态重复推进）。
 ///
 /// 代码框几何按 md_w（正文排版宽 = 聊天区宽 - gutter）算，与完成态
-/// render_code_block 同一口径——此前这里收的是**聊天区宽**，框线右边多出
+/// render_code_block 同一口径——此前这里收的是聊天区宽，框线右边多出
 /// 2 到 4 列：流式期代码框被顶出聊天区右边界，落定那一刻又缩回去（跳一下）
 fn render_open_fence(
     state: &mut StreamingRender,

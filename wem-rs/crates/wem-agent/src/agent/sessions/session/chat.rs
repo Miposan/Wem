@@ -201,7 +201,7 @@ impl Session {
     /// 空闲：注入 + 起新执行。唤醒与否只看来源——进度报告只入队不唤醒。
     ///
     /// 投递档位用「并入当前轮」（NextStep）而不是「等本轮结束」：后台任务
-    /// 完成、子 agent 交回都是**模型正在等的答案**——等整轮结束意味着本轮内
+    /// 完成、子 agent 交回都是模型正在等的答案——等整轮结束意味着本轮内
     /// 看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
     pub async fn inject_and_start(&self, notice: Notice) -> Result<(), String> {
         use wem_protocol::agent::run::DeliveryMode;

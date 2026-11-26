@@ -21,7 +21,7 @@ pub const NOT_FOUND: i64 = -32001;
 /// wem 扩展段：调用方读到的版本已经旧了，它要改的东西在它读过之后被别人改过。
 /// 重读之后再改
 pub const VERSION_CONFLICT: i64 = -32002;
-/// wem 扩展段：要打开的东西还没有初始化。文件夹在，但它还不是工作空间（没有 `.wem`）。
+/// wem 扩展段：要打开的东西还没有初始化。文件夹在，但它还不是工作空间（没有 .wem）。
 /// 客户端凭它提示「在这里初始化工作空间」
 pub const NOT_INITIALIZED: i64 = -32004;
 
@@ -93,7 +93,7 @@ pub struct RpcError {
     pub message: String,
 }
 
-/// 参数直接内联的通知：`params` 是实现了 Serialize 的具体类型，省掉
+/// 参数直接内联的通知：params 是实现了 Serialize 的具体类型，省掉
 /// 「先 to_value 建整棵 Value 树、再 to_string 遍历它」的中间结构。
 /// 流式事件按条推送（每秒几十上百条 × 每连接），值得少一次分配与遍历
 #[derive(serde::Serialize)]

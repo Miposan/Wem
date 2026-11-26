@@ -29,7 +29,7 @@ pub(crate) struct ScriptPlan {
     /// 真正执行的那段脚本（错误偏好、运算符改写、退出码归一都已并入）
     pub script: String,
     /// 非空 = 这次组装改写过命令，说明必须随工具结果回灌模型——
-    /// 改写会改变语义（`&&` 短路 → `;` 顺序），静默改写等于撒谎
+    /// 改写会改变语义（&& 短路 → ; 顺序），静默改写等于撒谎
     pub note: Option<String>,
 }
 
@@ -93,7 +93,7 @@ impl ShellBackend {
         &self.label
     }
 
-    /// 是否是 Windows PowerShell 5.x：`pwsh` 是 7+（支持 `&&` / `||`，
+    /// 是否是 Windows PowerShell 5.x：pwsh 是 7+（支持 && / ||，
     /// 错误偏好行为也不同），只有 5.x 需要兜底
     fn is_legacy_powershell(&self) -> bool {
         Path::new(&self.exe)
@@ -260,8 +260,8 @@ impl LogicalRewrites {
     }
 }
 
-/// 把 `&&` / `||` 改写成 `;`：Windows PowerShell 5 把它们当语法错误，整条
-/// 命令一行都跑不起来。只动引号外的运算符——`git commit -m "a && b"` 里的
+/// 把 && / || 改写成 ;：Windows PowerShell 5 把它们当语法错误，整条
+/// 命令一行都跑不起来。只动引号外的运算符——git commit -m "a && b" 里的
 /// 必须原样保留；here-string 里全是文本，遇到就整体放弃改写。
 fn rewrite_logical_operators(command: &str) -> (String, LogicalRewrites) {
     if command.contains("@'") || command.contains("@\"") {
@@ -400,7 +400,7 @@ mod tests {
         );
     }
 
-    /// 引号里的 && 是文本：`git commit -m "fix && polish"` 必须原样保留
+    /// 引号里的 && 是文本：git commit -m "fix && polish" 必须原样保留
     #[test]
     fn quoted_operators_are_left_alone() {
         let plan = backend_for(Some("powershell"), true)

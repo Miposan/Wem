@@ -74,7 +74,7 @@ pub struct AgentSnapshot {
     pub name: String,
     pub summary: String,
     /// 这个成员的运行状态；None = 休眠（运行时已释放，无状态可读）。
-    /// 客户端据此判断「能不能直接派活」：`is_some()` 即可以，`None` 要先唤醒
+    /// 客户端据此判断「能不能直接派活」：is_some() 即可以，None 要先唤醒
     pub run_state: Option<AgentRunState>,
     pub config: AgentConfig,
     pub history: AgentHistoryPage,
@@ -109,7 +109,7 @@ pub struct AgentUsageSnapshot {
     pub context_max: u32,
 }
 
-/// A task-output read. `has_output=false` means the observer should keep its
+/// A task-output read. has_output=false means the observer should keep its
 /// empty-state view instead of appending a placeholder to the output stream.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TaskOutputResult {

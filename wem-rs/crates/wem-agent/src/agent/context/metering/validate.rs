@@ -10,7 +10,7 @@
 
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
-/// Tool result 截断阈值（**字节**）：随上下文预算分档（预算大小的派生函数，
+/// Tool result 截断阈值（字节）：随上下文预算分档（预算大小的派生函数，
 /// 不暴露配置）。注意单位是字节——早先这里与调用侧的口径都含糊，实际
 /// 8_000 字节对 ASCII 约 2k token、对中文约 2.7k token
 fn tool_result_limit(max_tokens: u32) -> usize {
@@ -149,15 +149,15 @@ fn normalize_tool_inputs(messages: &mut [Message]) {
 }
 
 /// 配对保证：无论历史如何，输出给 provider 的 messages 必须满足 Anthropic 的
-/// 硬要求——**每个 tool_result 都要出现在紧接它那条 tool_use 之后的消息里**。
+/// 硬要求——每个 tool_result 都要出现在紧接它那条 tool_use 之后的消息里。
 ///
-/// 两个方向都要做，而且是同一件事的两面：只做第一向会**造出**第二向的违规
+/// 两个方向都要做，而且是同一件事的两面：只做第一向会造出第二向的违规
 /// （把 tool_use 删了、它的 tool_result 还留在原地 → 服务端 400：
-/// `tool_use_id found in tool_result blocks ... must have a corresponding
-/// tool_use block in the previous message`）。
-/// - 方向一：assistant 里的 tool_use 若在**下一条**消息里没有对应结果 → 移除
+/// tool_use_id found in tool_result blocks ... must have a corresponding
+/// tool_use block in the previous message）。
+/// - 方向一：assistant 里的 tool_use 若在下一条消息里没有对应结果 → 移除
 ///   （不伪造结果，只删「没有结果的调用」）
-/// - 方向二：user 里的 tool_result 若在**上一条**消息里没有对应调用 → 换成一行
+/// - 方向二：user 里的 tool_result 若在上一条消息里没有对应调用 → 换成一行
 ///   文本备注（直接删会让模型少看见一次工具结果，保留又会 400；备注是折中）
 fn ensure_tool_pairing(messages: &mut [Message]) {
     use std::collections::HashSet;
@@ -226,8 +226,8 @@ mod tests {
 
     /// 双向配对：被拆散的一对（中间夹了别的消息 / tool_use 被删）不能在输出里
     /// 留下「无主的 tool_result」——服务端 400 的原文就是
-    /// `tool_use_id found in tool_result blocks ... must have a corresponding
-    /// tool_use block in the previous message`。这条钉住两个方向
+    /// tool_use_id found in tool_result blocks ... must have a corresponding
+    /// tool_use block in the previous message。这条钉住两个方向
     #[test]
     fn pairing_drops_both_sides_of_a_broken_pair() {
         // assistant(tool_use A) → 【注入的 user 文本】→ user(tool_result A)

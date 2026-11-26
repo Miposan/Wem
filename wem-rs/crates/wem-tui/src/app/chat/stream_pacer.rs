@@ -99,7 +99,7 @@ impl StreamPacer {
 
 impl App {
     /// 渲染帧开头调：把各视图「已到港未显形」的字符按节奏放进 streaming_text。
-    /// 返回是否放出了字符——**只在真的放出时请求重绘**：「还有剩余」就常置
+    /// 返回是否放出了字符——只在真的放出时请求重绘：「还有剩余」就常置
     /// needs_redraw，会让整条消息期间每 16ms 全屏重绘一次（60fps 全是
     /// ConPTY IPC），按键回显被挤在后面，实测体感反而更卡
     pub fn pace_stream(&mut self, now: Instant) -> bool {

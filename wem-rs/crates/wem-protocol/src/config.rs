@@ -12,7 +12,7 @@ use crate::agent::hooks::HookConfig;
 use crate::agent::provider::ProviderInfo;
 
 /// 连接端口的协议常量（两端默认一致）。改端口需要 daemon 和客户端同时改：
-/// daemon 侧在 `wem daemon --port` 参数，客户端侧在 WEM_PORT 环境变量
+/// daemon 侧在 wem daemon --port 参数，客户端侧在 WEM_PORT 环境变量
 pub const DEFAULT_PORT: u16 = 6809;
 
 /// 当前构建的默认端口：生产 = DEFAULT_PORT（对外文档口径不变），开发构建
@@ -116,7 +116,7 @@ pub struct AgentSettings {
     #[serde(default)]
     pub fallback_model: Option<String>,
     /// 单次 Run 的 input+output 累计硬上限；缺省 = 不限。
-    /// 上下文窗口额度由 `context_limits` 单独控制。
+    /// 上下文窗口额度由 context_limits 单独控制。
     #[serde(default)]
     pub budget_tokens: Option<u64>,
     #[serde(default)]

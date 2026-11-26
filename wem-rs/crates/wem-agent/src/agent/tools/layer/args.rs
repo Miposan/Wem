@@ -83,7 +83,7 @@ pub(crate) fn canonicalize_names(names: &[String], available: &[String]) -> Vec<
 
 /// 把模型给的工具名映射到本工具集里的规范名。
 ///
-/// 先认拼写差异（大小写 / `-` / `_`），再查别名表；都不中返回 None
+/// 先认拼写差异（大小写 / - / _），再查别名表；都不中返回 None
 ///（调用方按「未知工具」处理，附最近邻建议）。命中别名时返回说明文字，
 /// 执行成功后会随结果回灌给模型——下一轮它直接用规范名
 pub(crate) fn resolve_tool_name(
@@ -198,7 +198,7 @@ pub(crate) fn parse(raw: &str) -> Result<ParsedArgs, String> {
 
 /// 工具调用落盘时使用的输入形状。
 ///
-/// Anthropic 要求 `tool_use.input` 是对象；模型偶尔会给出截断或非对象的参数，
+/// Anthropic 要求 tool_use.input 是对象；模型偶尔会给出截断或非对象的参数，
 /// 这时保留原文，但包成对象，保证失败调用也能在后续轮次原样重放。
 pub(crate) fn model_input(raw: &str) -> Value {
     let value = parse(raw)

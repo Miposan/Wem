@@ -111,7 +111,7 @@ impl App {
     }
 
     /// 丢弃当前会话视图并回到启动页。调用方已经确认会话不可继续
-    /// （主动退出或内核明确返回 NotFound）；普通切页守卫留在 `return_to_landing`。
+    /// （主动退出或内核明确返回 NotFound）；普通切页守卫留在 return_to_landing。
     pub(crate) fn reset_to_landing(&mut self) {
         self.agent.client.clear_focus();
         self.agent.session_id.clear();

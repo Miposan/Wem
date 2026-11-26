@@ -216,7 +216,7 @@ impl ProviderInfo {
 mod tests {
     use super::*;
 
-    /// `as_str` 与 serde 名必须逐字一致（展示层与线上协议用的是同一个名字）
+    /// as_str 与 serde 名必须逐字一致（展示层与线上协议用的是同一个名字）
     #[test]
     fn wire_api_names_match_serde() {
         for w in WireApi::ALL {

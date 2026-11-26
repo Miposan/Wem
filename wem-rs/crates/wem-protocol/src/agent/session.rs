@@ -124,7 +124,7 @@ pub struct RosterEntry {
 
 /// 执行单元的占用态：runtime 状态之外，还要说清「是不是在等后台任务」。
 ///
-/// 三态是派生的，不存第二份字段（`RosterEntry::running_tasks` 是唯一数据源）：
+/// 三态是派生的，不存第二份字段（RosterEntry::running_tasks 是唯一数据源）：
 /// 休眠扫描据此判断「能不能休眠」——空闲待任务的单元休眠会销毁 runtime，
 /// 而它名下的任务完成通知还要送回来
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

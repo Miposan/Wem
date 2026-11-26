@@ -5,7 +5,7 @@
 //! 工具输出与思考是过程——过程占窗口的大头，去掉它，结论还在。
 //!
 //! 依据：SWE-bench 上直接遮蔽工具观察，成本约为一半，解决率与 LLM 摘要相当
-//! （The Complexity Trap）。压缩的**范围**由热区决定：热区之前的内容全部进入
+//! （The Complexity Trap）。压缩的范围由热区决定：热区之前的内容全部进入
 //! 压缩，热区边界就是范围边界，不需要另外计算。
 //!
 //! 摘要尾部报一句丢弃统计（几条工具输出、多少字节、几条错误、几段推理），
@@ -21,7 +21,7 @@ use crate::agent::context::metering::usage::estimate_tokens;
 pub(crate) struct FoldPlan {
     /// 压缩消息的正文：保留的对话正文（带来源标签）+ 丢弃统计
     pub(crate) digest: String,
-    /// 被取代的条数：消息列表前 `replaced` 条进入压缩，之后的是尾部
+    /// 被取代的条数：消息列表前 replaced 条进入压缩，之后的是尾部
     pub(crate) replaced: usize,
     /// 计划基于的消息条数：本次压缩看到的那份列表（折叠边界的另一半）
     pub(crate) snapshot_len: usize,
@@ -37,7 +37,7 @@ impl FoldPlan {
     }
 }
 
-/// 热区起点：从尾部往回累计 token，超过 `hot_tokens` 的位置。
+/// 热区起点：从尾部往回累计 token，超过 hot_tokens 的位置。
 /// 它之前的消息就是这次压缩的范围；整段历史都在热区里时返回 None
 fn hot_window_start(messages: &[Message], hot_tokens: u32) -> Option<usize> {
     let mut used = 0u32;

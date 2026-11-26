@@ -118,7 +118,7 @@ pub fn extract_text(lines: &[Line], sel: &SelectionState) -> String {
         first = false;
         let line = lines.get(abs).map(|l| l.to_string()).unwrap_or_default();
         // 选中列区间：首行从 sc、末行到 ec（含 ec 那一格——高亮是闭区间
-        // `..=ec`，抠文本若把 ec 当开区间的端点，屏幕上选中的最后一格就
+        // ..=ec，抠文本若把 ec 当开区间的端点，屏幕上选中的最后一格就
         // 复制不到，正好少一个字符），中间行全取
         let col_start = if abs == sr { sc as usize } else { 0 };
         let col_end = if abs == er {

@@ -13,7 +13,7 @@ pub enum RewindPointKind {
 
 /// 一个可用的对话回退点。
 ///
-/// `id` 由内核生成，客户端只展示 `label` 并把 `id` 原样带回。当前版本的
+/// id 由内核生成，客户端只展示 label 并把 id 原样带回。当前版本的
 /// id 可以映射到线性事件序号；未来若引入树节点，id 的编码可以更换，
 /// 客户端交互不需要跟着改。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -28,7 +28,7 @@ pub struct RewindPoint {
     pub files: Vec<String>,
 }
 
-/// `session.rewind_points` 的响应。
+/// session.rewind_points 的响应。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct RewindPointsResponse {
     pub points: Vec<RewindPoint>,

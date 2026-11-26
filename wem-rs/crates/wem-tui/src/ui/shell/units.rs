@@ -382,7 +382,7 @@ mod tests {
     }
 
     /// Main 段不再抄阶段词（归输入框标题单一来源）：忙碌时只加忙碌字形。
-    /// 此前同屏 `🤖 main working…` 与 `working` 各出现一次
+    /// 此前同屏 🤖 main working… 与 working 各出现一次
     #[tokio::test]
     async fn main_segment_omits_phase_word() {
         use crate::app::AppPhase;

@@ -10,7 +10,7 @@
 //!
 //! frame_probe 是手动基准（跨两面：处理一个字符 + 画一帧），只在 cfg(test) 下编译。
 //!
-//! 引用一律走真路径（`crate::ui::base::text` 这种），不另立搬家前的别名。
+//! 引用一律走真路径（crate::ui::base::text 这种），不另立搬家前的别名。
 
 pub mod base;
 pub mod chat;

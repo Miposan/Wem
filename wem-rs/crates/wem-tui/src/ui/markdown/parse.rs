@@ -37,7 +37,7 @@ const SYNTAX_FOREGROUND: u32 = 0xC0_C5_CE;
 /// 代码高亮配色表：(scope 选择器, 颜色, 是否斜体)。靠后的条目更具体，覆盖靠前的。
 ///
 /// 色相取自 syntect 默认主题那一系的基色板（蓝给函数、绿给字符串），只把
-/// 常量与数字的**芥末黄**换成橙——黄压在深灰代码底上最刺眼，也是这次换色的
+/// 常量与数字的芥末黄换成橙——黄压在深灰代码底上最刺眼，也是这次换色的
 /// 起因。类型名原本也在黄那一格，一并挪到青，避免换个名字继续黄。
 ///
 /// 刻意不随界面主题切换：这份色板挑的是在六套深色底上都读得清的通用值；
@@ -149,7 +149,7 @@ fn highlight_code(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
     lines
 }
 
-/// 增量行高亮器：流式期围栏代码块逐行追加时，只对**新增的每一行**高亮一次，
+/// 增量行高亮器：流式期围栏代码块逐行追加时，只对新增的每一行高亮一次，
 /// 行状态（ParseState + HighlightState）在 HighlightLines 内跨行延续。
 ///
 /// 为什么必须有它：完成态走 highlight_code（一次性整块），但流式期开着的
@@ -490,7 +490,7 @@ pub fn parse(text: &str) -> ParsedMarkdown {
 }
 
 /// 这一行是不是 markdown 顶层块的起始（标题 / 列表项）——流式提交的边界
-/// 判据之一。刻意不认引用（`>`）：连续引用行在 markdown 里是一个块，
+/// 判据之一。刻意不认引用（>）：连续引用行在 markdown 里是一个块，
 /// 切在中间会把它拆成两个
 fn starts_block(trimmed: &str) -> bool {
     if trimmed.starts_with('#') {
@@ -498,9 +498,9 @@ fn starts_block(trimmed: &str) -> bool {
     }
     let mut chars = trimmed.chars();
     match chars.next() {
-        // 无序列表项：`- `、`* `、`+ `（`---` 这类分隔线不在此列）
+        // 无序列表项：- 、* 、+ （--- 这类分隔线不在此列）
         Some('-') | Some('*') | Some('+') => chars.next() == Some(' '),
-        // 有序列表项：`1. `、`12) `
+        // 有序列表项：1. 、12) 
         Some(c) if c.is_ascii_digit() => {
             let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
             matches!(trimmed[digits..].chars().next(), Some('.') | Some(')'))

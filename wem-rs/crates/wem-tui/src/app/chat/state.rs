@@ -455,8 +455,8 @@ impl ChatState {
                     args_summary: summary,
                     status: ToolCallStatus::Running,
                     result: None,
-                    // 模型的一句话说明（shell 的 description 参数）在**调用发起时**
-                    // 就有——运行中即可显示（`⠋ Running 跑一遍测试`），不必等结束；
+                    // 模型的一句话说明（shell 的 description 参数）在调用发起时
+                    // 就有——运行中即可显示（⠋ Running 跑一遍测试），不必等结束；
                     // 完成时 ToolCallEnd 的 summary（「完成：…」/「失败：…」）覆盖它。
                     // 历史重建同样从参数取（session_ops::rebuild），两处一致
                     summary: args_description(args),
@@ -542,7 +542,7 @@ impl ChatState {
         true
     }
 
-    /// 鼠标单击工具卡行 → 翻转展开。**组头行**翻转整组（它单独登记在
+    /// 鼠标单击工具卡行 → 翻转展开。组头行翻转整组（它单独登记在
     /// group_click_rows 里），卡行翻转单卡——包括批内第一张：此前靠「索引
     /// 等于组首」猜，点第一张卡被当成点组头，整批反而收起
     pub fn toggle_tool_at_row(&mut self, row: u16) -> bool {
@@ -634,7 +634,7 @@ impl ChatState {
         }
     }
 
-    /// Ctrl+O：**逐级展开**最新一批工具卡。chat 视图没有焦点模型，键盘只能
+    /// Ctrl+O：逐级展开最新一批工具卡。chat 视图没有焦点模型，键盘只能
     /// 作用在「刚发生的事」上——最新一批正是用户此刻要看的。
     ///
     /// 三档，每按一次多露一层：收起 → 摊开清单 → 全部明细 → 收起。
@@ -726,7 +726,7 @@ mod tests {
         }
     }
 
-    /// 子 agent 卡复用：落定后再来事件必须**复活同一张卡**，不是新建一张。
+    /// 子 agent 卡复用：落定后再来事件必须复活同一张卡，不是新建一张。
     /// 此前 spawned 集合在落定时被清，下一个事件就命不中「首次见到」以外的
     /// 分支——实际是每次再派活多一张卡，而卡片自己写着「本轮完成 · 待机
     /// （可再派活）」

@@ -47,7 +47,7 @@ pub enum DeliveryMode {
 /// 入站消息的来源。
 ///
 /// 队列里混着用户输入、子 agent 汇报、任务完成通知、定时唤醒与系统提示——
-/// 来源是**结构化属性**（不靠文本前缀猜）：模型侧据此打来源标记，
+/// 来源是结构化属性（不靠文本前缀猜）：模型侧据此打来源标记，
 /// 客户端据此选渲染样式，队列据此排优先级。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]

@@ -135,7 +135,7 @@ pub fn group_is_edit(entries: &[ChatEntry], start: usize, len: usize) -> bool {
         .any(|e| matches!(e, ChatEntry::ToolCard { name, .. } if is_edit_tool(name)))
 }
 /// JSON 参数 → "key: value" 摘要（工具卡片显示，非原始 JSON）
-/// 模型给用户看的一句话说明（参数里的 `description`，shell 类工具带）。
+/// 模型给用户看的一句话说明（参数里的 description，shell 类工具带）。
 /// 实时路径由工具自报的 summary 带上来；历史重建的卡没有事件摘要，
 /// 从这里补——否则恢复之后同一张卡显示的是裸命令，与实时不一致
 pub fn args_description(args: &serde_json::Value) -> Option<String> {
@@ -147,14 +147,14 @@ pub fn args_description(args: &serde_json::Value) -> Option<String> {
 }
 
 /// 工具调用参数的展示摘要：按工具展示表取最有信息量的那个键（命令 / 路径 /
-/// 查询…），取不到再退回整个 JSON。**实时投影与恢复会话重建共用这一份**——
+/// 查询…），取不到再退回整个 JSON。实时投影与恢复会话重建共用这一份——
 /// 两套写法会让同一张卡在恢复前后显示成两个样子
 pub fn summarize_args(name: &str, args: &serde_json::Value) -> String {
     // 模型偶发发 null args（协议异常）：摘要显示空，不让 "(null)" 上屏
     if args.is_null() {
         return String::new();
     }
-    // apply_patch 的关键参数是整段补丁正文：标题里放 `*** Begin Patch` 没有
+    // apply_patch 的关键参数是整段补丁正文：标题里放 *** Begin Patch 没有
     // 信息量，换成「改了什么」的摘要（单文件给路径，多文件给数量）
     if name == "apply_patch"
         && let Some(patch) = args.get("patch").and_then(|v| v.as_str())
@@ -187,7 +187,7 @@ fn patch_digest(patch: &str) -> String {
 }
 
 /// apply_patch 标题摘要：单文件给路径、多文件给数量——不再把补丁头
-/// （`*** Begin Patch *** Update File: ...`）当摘要展示
+/// （* Begin Patch * Update File: ...）当摘要展示
 #[test]
 fn apply_patch_args_summary_is_file_digest() {
     let one = serde_json::json!({

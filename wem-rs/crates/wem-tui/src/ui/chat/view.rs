@@ -407,20 +407,20 @@ fn refresh_block(chat: &mut ChatState, i: usize, tick: u32, layout: Layout, now:
 /// 构建一个块的视觉行 + 点击目标（目标已解析成「块内相对视觉行」）。
 /// 一个块 = 单个条目，或一个同类工具组。markdown 在已知宽度下预渲染，
 /// layout::wrap 仅做安全网再折行。
-/// 一个块的**逻辑行**（未 wrap）与其点击目标：(逻辑行号, entry 索引)。
+/// 一个块的逻辑行（未 wrap）与其点击目标：(逻辑行号, entry 索引)。
 #[derive(Default)]
 pub(super) struct LogicalLines {
     pub(super) lines: Vec<Line<'static>>,
     pub(super) thinking_targets: Vec<LineTarget>,
     pub(super) tool_targets: Vec<LineTarget>,
-    /// 批组头行：(逻辑行, start, len)——组头与批内第一张卡是**不同行**，
+    /// 批组头行：(逻辑行, start, len)——组头与批内第一张卡是不同行，
     /// 只凭 entry 索引分不清「点的是组头还是第一张卡」
     pub(super) group_targets: Vec<(usize, usize, usize)>,
     pub(super) user_targets: Vec<LineTarget>,
     pub(super) spinner_rows: Vec<usize>,
 }
 
-/// 构建一个块：单条目或一个同类工具组。目标登记的是**逻辑行号**。
+/// 构建一个块：单条目或一个同类工具组。目标登记的是逻辑行号。
 fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> LogicalLines {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut thinking_targets: Vec<LineTarget> = Vec::new();

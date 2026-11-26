@@ -1,13 +1,13 @@
 //! RPC 方法名 —— 客户端与 daemon 共用的唯一来源
 //!
-//! 方法名是跨进程协议的一部分，两边各写字符串就会漂移，而且漂移是**静默**的：
+//! 方法名是跨进程协议的一部分，两边各写字符串就会漂移，而且漂移是静默的：
 //! daemon 回「未知 method」，客户端把它当成普通错误。已经吃过两次：
 //!
-//! - 客户端发 `session.create`，daemon 的生命周期组是 `sessions.`（复数）——
-//!   建会话静默失败，客户端 `unwrap_or_default` 把它变成**空会话 id**，之后
+//! - 客户端发 session.create，daemon 的生命周期组是 sessions.（复数）——
+//!   建会话静默失败，客户端 unwrap_or_default 把它变成空会话 id，之后
 //!   每一轮都在对着空 id 报「未找到: session」
-//! - 客户端发 `sessions.search`，daemon 的会话内操作组是 `session.`（单数）——
-//!   `/search` 直接不可用
+//! - 客户端发 sessions.search，daemon 的会话内操作组是 session.（单数）——
+//!   /search 直接不可用
 //!
 //! 名字定义在这里，两侧都引用常量：谁改名字都得改这一处，另一边跟着变；写错
 //! 一个字母编译就报「找不到常量」。分组前缀也在这里，路由不再靠各写一遍字符串。
@@ -187,7 +187,7 @@ pub mod methods {
 }
 
 /// 通知名（daemon → 客户端，单向）。与 RPC 方法名同理：两端各写一遍就会
-/// 漂移，且是静默漂移——客户端认不出就丢进 `_ => {}`
+/// 漂移，且是静默漂移——客户端认不出就丢进 _ => {}
 pub mod notifications {
     /// 主 agent / 子 agent 事件（客户端按 agent_id 分流）
     pub const AGENT_EVENT: &str = "agent.event";
@@ -220,8 +220,8 @@ pub mod notifications {
 mod tests {
     use super::methods::*;
 
-    /// 方法名不重复；前缀归类互不包含（`session.` 是 `sessions.` 的前缀？
-    /// 不是——但 `session.` 会匹配 `session.send`，`sessions.` 只匹配复数组，
+    /// 方法名不重复；前缀归类互不包含（session. 是 sessions. 的前缀？
+    /// 不是——但 session. 会匹配 session.send，sessions. 只匹配复数组，
     /// 两者不冲突，这里把归类结果钉住）
     #[test]
     fn method_table_is_well_formed() {
@@ -246,7 +246,7 @@ mod tests {
                 || *m == FOLDER_INFO;
             assert!(known_prefix, "没有归属前缀: {m}");
         }
-        // 复数前缀不能被单数前缀吃掉：`sessions.create` 必须先进 sessions 组
+        // 复数前缀不能被单数前缀吃掉：sessions.create 必须先进 sessions 组
         for m in ALL.iter().filter(|m| m.starts_with(SESSIONS_PREFIX)) {
             assert!(
                 !m[SESSIONS_PREFIX.len()..].contains('.'),

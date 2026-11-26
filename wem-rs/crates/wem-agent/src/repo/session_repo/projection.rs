@@ -326,7 +326,7 @@ fn apply_action_to_display(out: &mut Vec<&MessageRow>, action: &HistoryActionRow
 // ─── 界面历史分页 ────────────────────────────────────────────────
 
 /// UI 历史分页：保留原始消息和压缩/清空/回退/RunEnded 边界。
-/// `cursor` 为空时取最新一页；返回的 `next_cursor` 用于继续向前翻旧记录。
+/// cursor 为空时取最新一页；返回的 next_cursor 用于继续向前翻旧记录。
 /// 读失败返回 Err——空页与读失败在结果上不是一回事。
 pub fn history_page(
     conn: &Connection,
@@ -495,7 +495,7 @@ pub struct RewindCandidate {
     pub target_seq: i64,
 }
 
-/// `/rewind` 是选择器，不是历史导出。只保留最近一段可选项，避免大会话把
+/// /rewind 是选择器，不是历史导出。只保留最近一段可选项，避免大会话把
 /// 数万条边界和无界响应一起塞给客户端。
 const REWIND_POINT_LIMIT: usize = 200;
 

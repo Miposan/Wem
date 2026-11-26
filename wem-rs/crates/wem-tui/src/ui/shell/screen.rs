@@ -102,7 +102,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 与 ↑/↓ 的视觉行导航共用，三处口径保证一致
     // 圆角框占左右各 1 列，行首再留 1 个空格：可折行宽度 = 终端宽 − 3
     app.input.wrap_width = area.width.saturating_sub(3) as usize;
-    // 输入区高度随内容**视觉行数**自适应（+2 = 上下两条横线，max 终端的 1/4）。
+    // 输入区高度随内容视觉行数自适应（+2 = 上下两条横线，max 终端的 1/4）。
     // 按视觉行而非逻辑行：一行很长的文本软换行后要占多行，高度得跟着长，否则
     // 折下去的部分被裁掉
     let input_h = (app.input.visual_rows().len() as u16 + 2)
@@ -390,7 +390,7 @@ mod tests {
         );
     }
 
-    /// 超长单行**软换行**：内容折到下一视觉行，光标跟随（不再横向滚动）。
+    /// 超长单行软换行：内容折到下一视觉行，光标跟随（不再横向滚动）。
     /// 40 列终端 → 可折行宽度 37（圆角框左右各 1 列 + 行首缩进 1）：
     /// 50 个 ASCII 折成 37 + 13 两行，光标落在第 2 视觉行第 13 列
     #[tokio::test]
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(pos.x, 2 + 13, "第 2 视觉行行内第 13 列: {pos:?}");
     }
 
-    /// ask_user 提问面板贴在**底部**：历史行仍可见且在其上方（不再是盖住
+    /// ask_user 提问面板贴在底部：历史行仍可见且在其上方（不再是盖住
     /// 中间历史的全屏弹窗）
     #[tokio::test]
     async fn question_panel_sits_below_history() {
@@ -492,7 +492,7 @@ mod tests {
         assert!(qrow > buf.area.height as usize / 2, "提问面板应落在下半屏");
     }
 
-    /// 「其它」自由文本输入态：真实终端光标落在**光标所在位置**（IME 预编辑窗口
+    /// 「其它」自由文本输入态：真实终端光标落在光标所在位置（IME 预编辑窗口
     /// 的锚点——不给光标输入法就浮错位），且长文本软折行不被截断（刚敲的字在屏上）
     #[tokio::test]
     async fn question_free_text_cursor_and_wrap() {

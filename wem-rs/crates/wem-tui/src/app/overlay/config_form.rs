@@ -53,7 +53,7 @@ pub struct ProviderForm {
     pub models: Vec<ModelForm>,
     /// 已存在的 provider 锁定 id（改 id 会导致旧 key 还原匹配失败）
     pub id_locked: bool,
-    /// 读进来的原始 JSON（表单没展示的字段原样带回去）。表单是一张**视图**，
+    /// 读进来的原始 JSON（表单没展示的字段原样带回去）。表单是一张视图，
     /// 不是数据模型：reasoning_effort / thinking_* / max_tokens / temperature /
     /// http_headers 这些只可能手改 wem.json 的字段，保存时不能被抹掉
     pub raw: Value,

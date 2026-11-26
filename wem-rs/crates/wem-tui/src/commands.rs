@@ -393,7 +393,7 @@ entries  {}{}{}",
 }
 
 /// 带参数命令的参数部分。调用点的 match 守卫已判过同一个前缀字面量，所以这里
-/// 一定有词：用 strip_prefix 取而不是 `cmd[7..]` 那种把前缀长度写死在调用点的
+/// 一定有词：用 strip_prefix 取而不是 cmd[7..] 那种把前缀长度写死在调用点的
 /// 字节偏移（前缀一改就静默切到错位置，中文参数还可能切在多字节字符中间）
 fn arg_of<'a>(cmd: &'a str, prefix: &str) -> &'a str {
     // 无前缀时退化成空参数（守卫保证不会走到），不 panic
@@ -530,7 +530,7 @@ mod tests {
         assert!(parse_custom_command(&p).is_none());
     }
 
-    /// /model 两条语义分流：`/model <名>` 切当前会话；`/model default` 设为
+    /// /model 两条语义分流：/model <名> 切当前会话；/model default 设为
     /// 全局默认（写 wem.json），二者不串
     #[tokio::test]
     async fn model_command_routes_session_vs_global() {

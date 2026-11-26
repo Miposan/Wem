@@ -59,7 +59,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         ));
     }
 
-    // 右侧环境芯片：model / context%，按**显示顺序**建表
+    // 右侧环境芯片：model / context%，按显示顺序建表
     // 每项带优先级（数值小 = 重要）：宽度不够时从最不重要的开始丢，而不是
     // 整组不画——此前 60 列上一个长分支名就能把 model 和红色 ctx 预警一起
     // 吞掉，屏幕上只剩文件夹名
@@ -86,7 +86,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         _ => (app.env.context_percent(), app.env.last_cache_hit_percent()),
     };
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
-    // 芯片按**语义顺序**摆放（model → ctx → cache），优先级只决定宽度不够时
+    // 芯片按语义顺序摆放（model → ctx → cache），优先级只决定宽度不够时
     // 先丢谁，不改变顺序——此前按优先级排列，宽屏上读起来是「ctx · cache ·
     // model」，与环境信息的主次关系相反
     let (model_text, model_style) = match app.viewpoint_model() {
@@ -104,7 +104,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         };
         chips.push((prio, format!("ctx {pct}%"), Style::default().fg(color)));
     }
-    // 输入缓存命中率，取**最近一次请求**：命中高是省钱信号，给绿色。累计平均一收敛
+    // 输入缓存命中率，取最近一次请求：命中高是省钱信号，给绿色。累计平均一收敛
     // 就不动了，压缩、改前缀造成的回退也看不出来，所以芯片用单次值（/status 给累计）。
     // 还没观测到请求时回 None，不显示（而不是显示 0%）
     if let Some(hit) = cache_pct {

@@ -20,7 +20,7 @@ use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
 
 use wem_protocol::agent::stats::StatsSnapshot;
 
-/// 发一条用户消息。delivery 决定**忙时**的投递时机（空闲时直接开工，
+/// 发一条用户消息。delivery 决定忙时的投递时机（空闲时直接开工，
 /// 两档无差别）：steer = 下一个 step 边界并入当前轮；follow_up = 等本轮结束
 pub struct StartChatRequest {
     pub message: String,
@@ -60,7 +60,7 @@ pub trait DaemonApi: Send + Sync {
         true
     }
 
-    /// 设置当前会话焦点。实际事件订阅由 `subscribe_session` 建立（子 agent
+    /// 设置当前会话焦点。实际事件订阅由 subscribe_session 建立（子 agent
     /// 订阅由客户端按名册增量直发）；这个标记只用于断线重连时恢复订阅。
     fn set_focus(&self, session_id: &str);
 

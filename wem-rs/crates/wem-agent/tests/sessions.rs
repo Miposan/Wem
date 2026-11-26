@@ -356,7 +356,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
     );
 }
 
-/// 回归：会话的 allowed_tools 里存的是**改名前的旧名**（老会话持久化了当时
+/// 回归：会话的 allowed_tools 里存的是改名前的旧名（老会话持久化了当时
 /// 的工具集快照，写的是 file_read），子 agent 派发时继承它。修复前求交按字面
 /// 比较，旧名对不上规范名被静默剔除，子 agent 拿不到读文件工具——实测八个
 /// 子 agent 里五个因此绕过 apply_patch 的读前守卫，改用 shell 直接改文件。
@@ -390,7 +390,7 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
         .spawn_sub_agent("read the probe file", None, None)
         .await
         .expect("spawn sub agent");
-    // 工具调用事件走**该 agent 自己的流**（订阅哪个 agent 就只收哪个），
+    // 工具调用事件走该 agent 自己的流（订阅哪个 agent 就只收哪个），
     // 不能订会话主流——子 agent 的事件不进主 agent 的频道
     let mut events = hub
         .subscribe_agent_events(&id, &sub_id)
@@ -645,7 +645,7 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 名字兼容层：模型调 `read`（别名）给单数 `path` → 入口映射成 read_file、
+/// 名字兼容层：模型调 read（别名）给单数 path → 入口映射成 read_file、
 /// 参数归一成 files[0]，照常执行；结果尾部回灌说明与正确用法。
 /// 回归实拍「read 不在当前 agent 可用集合」——此前只有最近邻建议，不执行
 #[tokio::test(flavor = "multi_thread")]
@@ -967,7 +967,7 @@ async fn duplicate_request_id_is_delivered_once() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 子 agent 在等后台任务时**可以结束本轮**并回 Idle。
+/// 子 agent 在等后台任务时可以结束本轮并回 Idle。
 ///
 /// 回归：loop 终止判定曾要求子 agent 必须 send_to_main 才能结束——
 /// 它在等长构建（还没有结论可报）时被强制继续跑，只能轮询 task_output

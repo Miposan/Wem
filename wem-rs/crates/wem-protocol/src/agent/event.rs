@@ -170,7 +170,7 @@ pub struct UserQuestion {
     /// 辅助文本（随问题渲染，不进选项标签；可空）
     #[serde(default)]
     pub detail: Option<String>,
-    /// 2-4 个选项（**不含「其它」**——客户端自动追加一个自由文本项）
+    /// 2-4 个选项（不含「其它」——客户端自动追加一个自由文本项）
     pub options: Vec<QuestionOption>,
     /// 是否允许多选（缺省单选）
     #[serde(default)]
@@ -244,7 +244,7 @@ pub enum AgentEvent {
     InputClaimed {
         id: String,
         /// 来源：被消费的条目是什么。客户端据此选渲染样式——
-        /// 机器事件（任务完成 / 定时唤醒）进上下文但**不进对话流**
+        /// 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流
         source: InboundSource,
     },
     /// 思考链增量（扩展思考），UI 渲染为独立的思考块

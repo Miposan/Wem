@@ -1,7 +1,7 @@
 //! wem 二进制入口 — CLI 定义 + 命令分发
 //!
-//! 一个 exe 三个模式：默认是终端客户端（wem-tui 库），`wem daemon` 是服务
-//! 模式（wem-daemon 库），`wem run` 是非交互执行。这个 crate 只把两个库装成
+//! 一个 exe 三个模式：默认是终端客户端（wem-tui 库），wem daemon 是服务
+//! 模式（wem-daemon 库），wem run 是非交互执行。这个 crate 只把两个库装成
 //! 一份可执行文件并分发命令，自身不含业务逻辑。
 //!
 //! 用法：wem [-C <dir>]                      终端客户端
@@ -84,7 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// `wem paths`：安装排障的第一站——东西到底放在哪，一条命令看清
+/// wem paths：安装排障的第一站——东西到底放在哪，一条命令看清
 fn print_paths() {
     use wem_protocol::paths;
     let mode = if paths::is_dev() { "开发" } else { "生产" };

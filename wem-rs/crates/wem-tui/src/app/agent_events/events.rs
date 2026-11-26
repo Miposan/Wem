@@ -300,7 +300,7 @@ impl App {
         // 「有进展」：静默时钟的唯一打点在事件入口，tick 不打点
         self.touch_activity();
         // 对话内容一律投影，取消中也不例外——取消期间到达的收尾文本与工具卡
-        // 都该看得见。此前取消态在投影**之前**就 return：那些事件连卡都建不出来，
+        // 都该看得见。此前取消态在投影之前就 return：那些事件连卡都建不出来，
         // 随后的 ToolCallEnd 找不到卡只能静默丢弃；而且「什么算对话事件」就
         // 变成了两处判断（apply_event 的域 + 这段白名单）
         self.main.chat.apply_event(&event);
@@ -314,7 +314,7 @@ impl App {
             AgentEvent::InputQueued { .. } | AgentEvent::InputClaimed { .. }
         );
         if !queue_bookkeeping && self.phase == AppPhase::Cancelling {
-            // 取消中只认终局事件：其余**编排副作用**（推进阶段、弹审批/提问
+            // 取消中只认终局事件：其余编排副作用（推进阶段、弹审批/提问
             // 浮层）不做——取消是用户发起的，不该被半路事件改回别的状态
             match event {
                 AgentEvent::RunSettled { .. } => {
@@ -368,7 +368,7 @@ impl App {
             AgentEvent::InputClaimed { id, source } => {
                 // 被服务端消费（真正开跑）：排队区移除 + 此刻才把它转成正式
                 // 消息进对话流——排队中不推进对话流（提交路径也没推），所以这里是
-                // 「排队输入何时出现在对话里」的**唯一**入口。取回（Alt+↑）走的是
+                // 「排队输入何时出现在对话里」的唯一入口。取回（Alt+↑）走的是
                 // RPC（不经事件），此分支只匹配服务端 push 的 InputClaimed
                 if let Some(pos) = self.agent.queued_inputs.iter().position(|q| q.id == id) {
                     let queued = self.agent.queued_inputs.remove(pos);
@@ -384,8 +384,8 @@ impl App {
                     );
                     if let Some(entry) = crate::app::project_message(&message) {
                         // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、
-                        // **不发 RunSettled**，上一轮回复还留在流式缓冲里；而流式
-                        // 缓冲渲染在所有 entries **之后**。不先落定，这条消息（entry）
+                        // 不发 RunSettled，上一轮回复还留在流式缓冲里；而流式
+                        // 缓冲渲染在所有 entries 之后。不先落定，这条消息（entry）
                         // 就会压在上一轮回复上方（用户实拍的问题）。落定后顺序自然正确
                         self.main.chat.finalize_streaming();
                         self.main.chat.push_entry(entry);

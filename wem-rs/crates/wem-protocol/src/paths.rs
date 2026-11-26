@@ -97,9 +97,9 @@ pub fn session_dir(session_id: &str) -> PathBuf {
 
 /// 生产目录骨架：首次运行把东西该在的地方一次建好，用户「文件都在哪」有答案。
 ///
-/// 布局（`data_root` 之下）：
-/// - `wem.json` 配置；`wem.db` 数据库；`logs/` 日志；`sessions/` 会话附件与快照；
-/// - `models/asr/` 本地语音模型（用户手动放置，见 audio/local.rs 的约定）。
+/// 布局（data_root 之下）：
+/// - wem.json 配置；wem.db 数据库；logs/ 日志；sessions/ 会话附件与快照；
+/// - models/asr/ 本地语音模型（用户手动放置，见 audio/local.rs 的约定）。
 pub fn ensure_layout() -> PathBuf {
     let root = data_root();
     let _ = std::fs::create_dir_all(sessions_root());

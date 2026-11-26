@@ -66,7 +66,7 @@ pub struct IndexStore {
 
 impl IndexStore {
     /// 打开一个索引库文件。表不在这里就建，表结构的版本对不上就清空。
-    /// 每个工作空间一份，放在它自己的 `.wem` 里。
+    /// 每个工作空间一份，放在它自己的 .wem 里。
     pub fn open_file(path: &Path) -> Result<Self, DbInitError> {
         let path = path.to_str().ok_or_else(|| {
             DbInitError::CreateDir(std::io::Error::new(

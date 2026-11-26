@@ -58,7 +58,7 @@ pub struct PendingQuestion {
 
 /// 当前 Run 等待用户处理的唯一交互。
 ///
-/// 审批和提问共用同一个等待槽，避免两个 `Option` 同时存在。
+/// 审批和提问共用同一个等待槽，避免两个 Option 同时存在。
 pub enum PendingInteraction {
     Approval(PendingApproval),
     Question(PendingQuestion),
@@ -201,7 +201,7 @@ impl RunHandle {
     }
 }
 
-/// 已准备好的 Run。到这里所有 await 都已完成；`spawn` 是纯同步提交点。
+/// 已准备好的 Run。到这里所有 await 都已完成；spawn 是纯同步提交点。
 pub(crate) struct PreparedRun {
     runtime: Arc<Mutex<AgentRuntime>>,
     loop_runner: AgentLoop,
@@ -294,7 +294,7 @@ pub struct RunCompletion {
 }
 
 /// loop 跑完后的回调（子 agent 用它回待机；主 agent 无）。
-/// `RunCompletion.result`：Ok = 正常完成，Err = 失败或执行被取消。
+/// RunCompletion.result：Ok = 正常完成，Err = 失败或执行被取消。
 pub type DoneCallback = Arc<
     dyn Fn(RunCompletion) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
         + Send
@@ -489,7 +489,7 @@ impl AgentRuntime {
     }
 
     /// 准备一轮执行所需数据。准备阶段不修改状态、不创建任务；调用方完成
-    /// 成员与持久登记后再同步 `spawn`，让提交状态和任务存在之间没有取消点。
+    /// 成员与持久登记后再同步 spawn，让提交状态和任务存在之间没有取消点。
     pub(crate) async fn prepare_run(
         runtime: Arc<Mutex<Self>>,
         session_id: String,

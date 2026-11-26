@@ -87,7 +87,7 @@ impl App {
     }
 
     /// 提问面板内粘贴：写进「其它…」自由文本（答案单行语义，换行压平）。
-    /// 选项态粘贴**自动进入自由文本**——与「在选项上直接打字就跳进其它」
+    /// 选项态粘贴自动进入自由文本——与「在选项上直接打字就跳进其它」
     /// 是同一条规则：想写备注时不必先把光标挪进「其它」再粘
     fn paste_into_question(&mut self, text: &str) {
         let flat = flatten_lines(text);
@@ -181,7 +181,7 @@ mod tests {
 
     // ─── ↑/↓ 一键一义、翻页按视口、失焦滚对话流 ───
 
-    /// 忙时提交的消息**不进对话流**（只排队，由排队区显示）——回归：此前提交即推
+    /// 忙时提交的消息不进对话流（只排队，由排队区显示）——回归：此前提交即推
     /// 一条 UserMessage，与排队区重复显示
     #[tokio::test]
     async fn busy_submit_does_not_echo_into_conversation() {
@@ -228,7 +228,7 @@ mod tests {
     }
 
     /// 观察子 agent 时，输入栏跟随视图：回车提交带子 agent 目标的命令，
-    /// **不进**主对话流
+    /// 不进主对话流
     #[tokio::test]
     async fn submit_while_observing_sub_routes_to_that_agent() {
         let mut app = test_app().await;

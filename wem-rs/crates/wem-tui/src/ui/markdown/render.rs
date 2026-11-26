@@ -15,7 +15,7 @@ pub fn render_parsed(parsed: &ParsedMarkdown, width: usize) -> Vec<Line<'static>
     render_parsed_trim(parsed, width, true)
 }
 
-/// 同 render_parsed，但可指定是否裁掉末尾空行。流式渲染的**稳定前缀分块**必须
+/// 同 render_parsed，但可指定是否裁掉末尾空行。流式渲染的稳定前缀分块必须
 /// 保留末尾空行（trim_trailing=false）：块以空行边界切开，末尾那个空行正是与
 /// 下一段的段落间隔；裁掉它，拼接后两段就粘在一起（段落间少一空行）。
 pub fn render_parsed_trim(
@@ -211,7 +211,7 @@ fn wrap_spans(spans: &[Span<'static>], max_w: usize, cont_prefix: &str) -> Vec<L
             continue;
         }
         // 超长不可断片段（整段中文、长 URL、长 hash）：按字符硬折。
-        // 关键：从**当前行的剩余宽度**继续填，填满才断——此前是先把当前行
+        // 关键：从当前行的剩余宽度继续填，填满才断——此前是先把当前行
         // 整体冲掉再硬折，中文整段无空格几乎必走这条路，结果是「…且 ≤ 」
         // 这种半截行（50 列）被提前折断、右侧大片留白（实拍「莫名其妙换行」）
         if ww > max_w {
@@ -344,7 +344,7 @@ fn main() {
     }
 
     /// 无空格长文本（整段中文 / 长 URL）按 max_w 硬折：每行不超宽、内容不丢。
-    /// 此前整段落进一行，被上层按**整屏宽**兜底折行、续行丢掉正文缩进——
+    /// 此前整段落进一行，被上层按整屏宽兜底折行、续行丢掉正文缩进——
     /// 中文正文最常见的形态正是「一整段没有空格」
     #[test]
     fn wrap_spans_hard_breaks_unbreakable_text() {
@@ -363,7 +363,7 @@ fn main() {
         assert_eq!(joined, text, "内容一字不丢");
     }
 
-    /// 短前缀 + 超长中文段：超长段要**续满当前行**再硬折，不能把半截行
+    /// 短前缀 + 超长中文段：超长段要续满当前行再硬折，不能把半截行
     /// 提前冲掉（实拍：行尾「…且 ≤ 」只有 50 列就换行，右侧大片留白）
     #[test]
     fn hard_break_continues_the_current_line() {

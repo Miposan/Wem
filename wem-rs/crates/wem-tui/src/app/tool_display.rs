@@ -18,7 +18,7 @@ pub struct ToolDisplay {
     /// 命令执行类：标题用模型给的一句话说明打头，命令另起一行
     pub shell: bool,
     /// 动词（进行时, 完成时）——参考产品都用时态表达「在跑 / 跑完了」。
-    /// 完成时那一格同时是组内条目的说法（`Read a.rs`）
+    /// 完成时那一格同时是组内条目的说法（Read a.rs）
     pub verb: (&'static str, &'static str),
     /// 关键参数键（按序取第一个命中的）：卡片摘要与审批卡共用同一份
     pub key_args: &'static [&'static str],

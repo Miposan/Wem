@@ -61,7 +61,7 @@ pub struct EnvInfo {
 }
 
 impl EnvInfo {
-    /// `ws` 由内核采集（folder.info RPC）——文件夹名与 git 状态的唯一来源，
+    /// ws 由内核采集（folder.info RPC）——文件夹名与 git 状态的唯一来源，
     /// 客户端不自己跑 git、不自己遍历目录找仓库根
     pub fn new(
         model: String,
@@ -134,7 +134,7 @@ impl EnvInfo {
     }
 
     /// Restore the context chips when an existing session snapshot is loaded.
-    /// Token totals are intentionally omitted: `AgentUsageSnapshot` describes the
+    /// Token totals are intentionally omitted: AgentUsageSnapshot describes the
     /// latest request, while the header totals are cumulative for this client run.
     pub fn restore_context_usage(&mut self, used: u32, max: u32) {
         if max == 0 {

@@ -7,7 +7,7 @@ use wem_protocol::agent::context::{ContextLimits, DEFAULT_MAX_CONTEXT_TOKENS};
 
 /// 计算一个 Agent 当前 Step 可以使用的上下文额度。
 ///
-/// 模型窗口是硬上限，角色配置只能在上限内收紧。`None` 或 `0`
+/// 模型窗口是硬上限，角色配置只能在上限内收紧。None 或 0
 /// 表示不额外限制；配置错误不应制造一个无法工作的零窗口。
 pub(crate) fn effective_context_budget(
     kind: AgentKind,

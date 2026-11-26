@@ -463,7 +463,7 @@ impl ChatStreamParser {
 
         // usage（include_usage 的末尾 chunk，choices 可能为空）
         //
-        // 口径假设：本走线的 prompt_tokens 是**总数**（OpenAI / deepseek 口径，
+        // 口径假设：本走线的 prompt_tokens 是总数（OpenAI / deepseek 口径，
         // 命中部分已在里面），cached 只取「其中命中」的子集。若某个网关按
         // Anthropic 口径给数（prompt_tokens 不含命中），这里会少算 input——
         // 那种端点属于 anthropic 走线，不该配成 chat

@@ -158,7 +158,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
 
     // 关键参数（命令/路径/补丁头）：先于说明——盲批时最需要看到的东西。
     // 默认截到卡片宽；Ctrl+O 展开后不截断，交给 Paragraph 的 wrap 按卡宽折行铺开。
-    // 预算按**显示宽度**扣标签（label.len() 是字节数，中文标签会多扣两列）
+    // 预算按显示宽度扣标签（label.len() 是字节数，中文标签会多扣两列）
     if let Some((label, value)) = &key_arg {
         let budget = content_width.saturating_sub(UnicodeWidthStr::width(*label) + 4);
         let shown = if ctx.expanded {

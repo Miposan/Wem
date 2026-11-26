@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// 主 Agent 的持久键前缀。会话内逻辑 id 仍是 `main`。
+/// 主 Agent 的持久键前缀。会话内逻辑 id 仍是 main。
 pub const MAIN_AGENT_KEY_PREFIX: &str = "main-";
 pub const MAIN_AGENT_ID: &str = "main";
 
@@ -28,7 +28,7 @@ pub enum AgentKind {
 pub struct AgentConfig {
     pub model: String,
     pub temperature: f32,
-    /// 工具白名单：**运行时配置，不落盘**。
+    /// 工具白名单：运行时配置，不落盘。
     ///
     /// 一旦持久化，会话就会携带创建当时的工具集快照，工具改名后旧名在集合
     /// 求交时被静默剔除，子 agent 继承到残缺名单（实测：八个子 agent 里五个

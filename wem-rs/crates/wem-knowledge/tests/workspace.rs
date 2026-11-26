@@ -15,7 +15,7 @@ fn package(id: &str, title: &str, body: &str) -> Package {
     Package::new(parse(&text).unwrap())
 }
 
-/// 一个初始化好的空工作空间，和真实使用时一样：索引在它自己的 `.wem` 里。
+/// 一个初始化好的空工作空间，和真实使用时一样：索引在它自己的 .wem 里。
 fn workspace(root: &Path) -> Workspace {
     Workspace::init(root).unwrap()
 }

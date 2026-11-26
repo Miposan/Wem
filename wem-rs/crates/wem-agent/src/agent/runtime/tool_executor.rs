@@ -950,7 +950,7 @@ fn tool_hint(name: &str, available: &[&str]) -> Option<String> {
     if available.contains(&name) {
         return None;
     }
-    // 模型常把参数一起塞进名字（`read_file path=a.txt`）：只对首个 token 建议
+    // 模型常把参数一起塞进名字（read_file path=a.txt）：只对首个 token 建议
     // 祈使句而不是问句：数据里「Did you mean」出现后模型仍会重复同一个
     // 错名——「改用 X」是可直接执行的动作，「你是想说 X 吗」还要它自己决策
     Some(match suggest_tool(tool_name_token(name), available) {
@@ -1114,7 +1114,7 @@ mod tests {
         );
     }
 
-    /// 名字里夹带参数（`read_file path=a.txt`）时按首个 token 建议；
+    /// 名字里夹带参数（read_file path=a.txt）时按首个 token 建议；
     /// 名字本身可用的不给建议
     #[test]
     fn tool_name_with_arguments_is_advised_by_its_first_token() {

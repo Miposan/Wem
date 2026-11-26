@@ -38,9 +38,9 @@ const DRAW_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(
 //
 // Windows 上粘贴没有「一次性的 Paste 事件」：crossterm 的 Windows 事件源读
 // Win32 控制台记录，没有 bracketed paste 解析——粘贴就是一串逐字符的按键流。
-// 按键流。Codex 的做法：**字符即到即插**（顺序天然正确、粘贴末尾没有
-// 「等流结束」的尾巴延迟），只把**重绘**合并——连发期间推迟出帧，流歇
-// 下来一次画掉。**非 ASCII 一样参与合并**：实测（WEM_TUI_TRACE_INPUT）
+// 按键流。Codex 的做法：字符即到即插（顺序天然正确、粘贴末尾没有
+// 「等流结束」的尾巴延迟），只把重绘合并——连发期间推迟出帧，流歇
+// 下来一次画掉。非 ASCII 一样参与合并：实测（WEM_TUI_TRACE_INPUT）
 // 输入法一次上屏 3 个字，逐字各画一帧时第二、三帧要等 ConPTY 消化
 // 上一帧（25–230ms 的反压停顿）——「拖泥带水」正是逐帧 flush 造成的，
 // 合并成一帧反而最快。单字不受影响：间隔 >8ms 时 streak 恒为 1，立即画
@@ -49,7 +49,7 @@ const BURST_GAP: std::time::Duration = std::time::Duration::from_millis(8);
 /// 连发期间整股最长 hold：再长的流也每 60ms 出一帧（Codex 的 Windows 值）
 const BURST_MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(60);
 /// 终端状态守卫：run 的任何提前返回（draw 失败、渲染路径 panic）都要把
-/// 终端还原——此前恢复逻辑只在主循环正常结束后顺序执行，一旦中途 `?`
+/// 终端还原——此前恢复逻辑只在主循环正常结束后顺序执行，一旦中途 ?
 /// 或 panic，用户终端会留在 raw mode + 备用屏 + 鼠标捕获（Windows 下要
 /// 手动 reset）。Drop 在 unwind 时同样执行
 struct TerminalGuard;
@@ -372,7 +372,7 @@ pub async fn run(
             // 几格，包起来反而要多一次 flush（见下）
             if input_frame {
                 input_frame = false;
-                // 输入帧只改输入区几格：直接画。**不包同步输出块**——那要把
+                // 输入帧只改输入区几格：直接画。不包同步输出块——那要把
                 // 一帧拆成「BSU / 帧 / ESU」两次 flush，按键回显因此被推迟到
                 // 第二次提交（体感就是「输入有缓冲」）。撕裂风险也只在大面积
                 // 重绘的动画帧上才值得防
@@ -387,7 +387,7 @@ pub async fn run(
                 let _ = std::io::Write::flush(&mut w);
             }
 
-            // 光标在同步更新块**之外**落位：ratatui 把「显示 + 定位」放在块内
+            // 光标在同步更新块之外落位：ratatui 把「显示 + 定位」放在块内
             // （draw 内部），而部分终端的同步输出实现里块内的光标指令不生效——
             // 症状正是「输入框有焦点却看不到光标」。这里拿渲染层记下的同一份
             // 落点在 ESU 之后再落一次（越界钳到屏幕内）
@@ -521,7 +521,7 @@ fn burst_holding(streak: usize, last_at: Option<std::time::Instant>) -> bool {
 }
 
 /// 重绘合并的连发计数（见 BURST_GAP 的规则块）：纯字符键（无修饰或仅
-/// Shift，含中文）计入，且**距上一个字符 ≤ BURST_GAP 才算同一股**——
+/// Shift，含中文）计入，且距上一个字符 ≤ BURST_GAP 才算同一股——
 /// 正常打字键间隔几十上百毫秒，永远是第 1 个，不触发 hold；粘贴流和
 /// 输入法一次上屏（毫秒级间隔）才会累加。其余键清零
 /// 不按时间衰减的版本是个 bug：streak 跨按键累积，打字时从第二个字起

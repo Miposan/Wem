@@ -27,7 +27,7 @@ fn advance(q: &mut PendingQuestionCtx) -> Option<QuestionAnswer> {
     }
 }
 
-/// Enter 的提交语义：前面还有题就前进；**最后一题要按第二次才真的发出去**——
+/// Enter 的提交语义：前面还有题就前进；最后一题要按第二次才真的发出去——
 /// 第一次只锁定答案（面板提示「再按 Enter 提交」）。误发一次整个提问就没了，
 /// 多按一键是便宜的保险
 fn commit_or_arm(q: &mut PendingQuestionCtx, submit: &mut Option<QuestionAnswer>) {

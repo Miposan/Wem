@@ -295,7 +295,7 @@ impl SessionManager {
         self.load_session_locked(id)
     }
 
-    /// 会话门内的事务体。调用方负责持有本次 `SessionTicket` 的互斥锁；
+    /// 会话门内的事务体。调用方负责持有本次 SessionTicket 的互斥锁；
     /// 事务的所有提前返回都由 ticket 的 Drop 收口。
     fn load_session_locked(&self, id: &str) -> bool {
         let Some(db) = self.deps.db.as_ref() else {
@@ -842,7 +842,7 @@ mod tests {
         assert!(!sub.contains("release_agent"));
     }
 
-    /// 子 agent 继承的是一份**改名前的旧白名单**（会话配置持久化了当时的
+    /// 子 agent 继承的是一份改名前的旧白名单（会话配置持久化了当时的
     /// 工具集快照，里面写的是 file_read 一类旧名）：求交前必须归一到规范名，
     /// 否则旧名被字面剔除，子 agent 丢掉读文件工具——实测八个子 agent 里
     /// 五个报「没有 read_file」的根因就在这里。回传通道不受白名单裁剪，

@@ -552,7 +552,7 @@ impl ContextManager {
     }
 
     /// 对话清空（/clear）：内存上下文、计量、压缩状态、待注入队列一起归零。
-    /// policy / user_context / folder_doc 留着——它们是**会话属性**（模型、
+    /// policy / user_context / folder_doc 留着——它们是会话属性（模型、
     /// 预算、文件夹说明书），清空的是对话，不是会话。环境基线也留着，省得清空后
     /// 第一次组装又把环境快照拼进 system 尾部
     pub(crate) fn clear_conversation(&mut self) {
@@ -568,9 +568,9 @@ impl ContextManager {
     /// 环境快照比对（pipeline 每步调一次）：首次建基线、变了给注入文本、
     /// 没变什么都不做。
     ///
-    /// **基线必须在这里建立**：此前是调用方先问 `has_environment_baseline`
+    /// 基线必须在这里建立：此前是调用方先问 has_environment_baseline
     /// 再决定「首次进 system / 之后走注入」，而基线只在 diff 分支里赋值——
-    /// 于是基线永远不存在，每步都把**当前**环境重拼进 system 尾部（system 是
+    /// 于是基线永远不存在，每步都把当前环境重拼进 system 尾部（system 是
     /// 整段请求的字节前缀，尾部一变后面所有历史的缓存全废），注入分支成了
     /// 死代码。状态机收进这一个方法，调用方没法写错
     pub(crate) fn observe_environment(&mut self, next: &EnvironmentSnapshot) -> EnvironmentDelta {
@@ -760,7 +760,7 @@ mod tests {
     }
 
     /// 环境比对的状态机：首次建基线（调用方把快照拼进 system），之后只有
-    /// **变化**才给注入文本。
+    /// 变化才给注入文本。
     ///
     /// 曾经基线只在「变化分支」里赋值而该分支要求基线已存在——基线永远建不
     /// 起来，每步都把当前环境重拼进 system 尾部（system 是请求前缀，尾部一
