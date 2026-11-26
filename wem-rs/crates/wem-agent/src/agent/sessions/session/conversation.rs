@@ -447,3 +447,98 @@ impl Session {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use wem_protocol::agent::config::AgentConfig;
+
+    use crate::agent::sessions::manager::{SessionManager, SessionManagerConfig};
+
+    #[tokio::test]
+    async fn rewind_point_binds_snapshot_and_restores_conversation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mgr = SessionManager::with_db(
+            crate::repo::init_memory_db(),
+            SessionManagerConfig::default(),
+            crate::agent::provider::ModelRegistry::empty(),
+            crate::agent::tools::ToolRegistry::new(),
+            crate::agent::hooks::HookEngine::new(Vec::new()),
+        );
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+        let history = session.agent_message_log();
+
+        history.append(&wem_protocol::agent::message::Message::user("帮我改文件"))?;
+        history.append(&wem_protocol::agent::message::Message::assistant(
+            "已经改完",
+        ))?;
+
+        let dir = std::env::temp_dir().join(format!("wem_rewind_bind_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "original").unwrap();
+
+        let store = crate::agent::snapshots::SnapshotStore::new(&id);
+        let point = store.open_point().unwrap();
+        store.save_file(&point, &file);
+        std::fs::write(&file, "changed").unwrap();
+
+        let points = session.list_rewind_points();
+        let target = points
+            .iter()
+            .find(|point| point.snapshot_point.is_some())
+            .expect("快照应绑定到用户消息边界");
+        assert_eq!(target.files, vec![file.to_string_lossy().to_string()]);
+
+        session
+            .rewind_conversation(&target.id, "test rewind")
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        let effective = history.effective_messages()?;
+        let texts: Vec<&str> = effective.iter().filter_map(|m| m.text_content()).collect();
+        assert!(
+            texts.iter().any(|text| text.contains("帮我改文件")),
+            "目标边界前的用户消息应保留"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("已经改完")),
+            "目标边界后的助手消息应被遮蔽"
+        );
+
+        // 第一次恢复前保存的是 changed；再次选择同一边界应把这份“回退前状态”
+        // 拿回来，用户可以反向撤销。
+        session
+            .rewind_conversation(&target.id, "undo rewind")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "changed");
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(wem_protocol::paths::session_dir(&id)).ok();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rewind_rejects_running_conversation() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let runtime = mgr.get_session(&id).unwrap().runtime();
+        runtime
+            .lock()
+            .await
+            .set_state(wem_protocol::agent::event::AgentRunState::Running);
+
+        let session = mgr.get_session(&id).unwrap();
+        let err = session
+            .rewind_conversation("seq-0", "too busy")
+            .await
+            .expect_err("运行中不允许回退");
+        assert!(err.contains("正在运行"), "错误应说明会话仍在运行：{err}");
+    }
+}

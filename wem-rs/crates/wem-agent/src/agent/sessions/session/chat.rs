@@ -277,3 +277,106 @@ impl Session {
 fn normalize_request_id(request_id: Option<String>) -> Option<String> {
     request_id.filter(|id| !id.is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use wem_protocol::agent::config::AgentConfig;
+
+    use crate::agent::sessions::manager::SessionManager;
+
+    /// 排队投递：忙时 start_chat 入队（不拒绝）；abort **一条都不清**（打断
+    /// 只是让这一轮别跑了，排的话下一轮照发）；终止判定把两档一次取尽且保序
+    #[tokio::test]
+    async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
+        use crate::agent::runtime::DeliveryTiming;
+        use wem_protocol::agent::event::AgentRunState;
+        use wem_protocol::agent::run::DeliveryMode;
+
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let runtime = mgr.get_session(&id).unwrap().runtime();
+        let session = mgr.get_session(&id).unwrap();
+
+        // 置忙（模拟进行中的轮次）
+        runtime.lock().await.set_state(AgentRunState::Running);
+
+        // 混排：先「等本轮结束」，再「并入当前轮」，最后再一条「等本轮结束」
+        session
+            .start_chat("later task".into(), None, None, Vec::new())
+            .await
+            .unwrap();
+        session
+            .start_chat(
+                "stop touching tests".into(),
+                None,
+                Some(DeliveryMode::Steer),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        session
+            .start_chat("also later".into(), None, None, Vec::new())
+            .await
+            .unwrap();
+        {
+            let rt = runtime.lock().await;
+            assert_eq!(rt.pending.len(), 3, "三条都进同一条待投递队列");
+            assert_eq!(
+                rt.pending[0].timing,
+                DeliveryTiming::NextTurn,
+                "缺省是等本轮结束"
+            );
+            assert_eq!(
+                rt.pending[1].timing,
+                DeliveryTiming::NextStep,
+                "steer 是并入当前轮"
+            );
+            assert_eq!(rt.pending[2].timing, DeliveryTiming::NextTurn);
+        }
+
+        // abort：队列原样保留——排着的消息由下一轮按序发出去
+        session.abort().await.unwrap();
+        {
+            let mut rt = runtime.lock().await;
+            assert_eq!(
+                rt.pending.len(),
+                3,
+                "打断不清队列（此前把 steer 一档作废，实拍「一打断就丢话」）"
+            );
+            // 下一轮起轮时整队提档，按序投递
+            let drained = rt.drain_pending();
+            assert_eq!(drained.len(), 3);
+            assert_eq!(drained[0].message.text_content(), Some("later task"));
+            assert_eq!(
+                drained[1].message.text_content(),
+                Some("stop touching tests"),
+                "被打断时排着的那句仍在队里、位置不变"
+            );
+            assert_eq!(drained[2].message.text_content(), Some("also later"));
+            assert!(rt.drain_pending().is_empty(), "再取为空");
+        }
+
+        // 兜底：steer 没赶上 step 边界（收尾窗口）时，终止判定也要一起
+        // 取走，不滞留到下次发送
+        runtime.lock().await.set_state(AgentRunState::Running);
+        session
+            .start_chat(
+                "steer me".into(),
+                None,
+                Some(DeliveryMode::Steer),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        session
+            .start_chat("follow me".into(), None, None, Vec::new())
+            .await
+            .unwrap();
+        let drained = runtime.lock().await.drain_pending();
+        assert_eq!(drained.len(), 2, "两档混排一次取尽且保序");
+        assert_eq!(drained[0].message.text_content(), Some("steer me"));
+        assert_eq!(drained[1].message.text_content(), Some("follow me"));
+    }
+}

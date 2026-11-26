@@ -6,10 +6,9 @@
 
 use std::sync::Arc;
 
-use dashmap::DashMap;
 use tokio::sync::{Mutex, broadcast};
 
-use wem_protocol::agent::config::AgentKind;
+use wem_protocol::agent::config::{AgentKind, main_agent_key};
 use wem_protocol::agent::context::{
     ContextEntry as SnapshotEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
     ContextTokenUsage, ContextToolDefinition, ContextToolSet,
@@ -42,14 +41,17 @@ struct MemberSnapshot {
 }
 
 impl Session {
-    /// 子 agent 登记表句柄（watchers / control 持有并发读写用）
-    pub(crate) fn sub_agents_map(&self) -> Arc<DashMap<String, Arc<Mutex<AgentEntry>>>> {
-        self.sub_agents.clone()
-    }
-
     /// 子 agent 数量（池上限判断用）。表里除主 agent 外全是子 agent
     pub(crate) fn sub_count(&self) -> usize {
         self.sub_agents.len()
+    }
+
+    /// 全部成员的 id（主 agent 在前）。销毁时按这些键删各自的对话记录——
+    /// 成员表是它们的唯一引用者
+    pub(crate) fn member_ids(&self) -> Vec<String> {
+        let mut ids = vec![main_agent_key(&self.id)];
+        ids.extend(self.sub_agents.iter().map(|entry| entry.key().clone()));
+        ids
     }
 
     /// 子成员快照（锁外读取的第一步）：主 agent 之外全部成员的
@@ -611,5 +613,117 @@ impl Session {
             queued_inputs: self.queued_inputs().await,
             tools_generation: self.deps.tools.generation(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wem_protocol::agent::config::AgentConfig;
+
+    use crate::agent::sessions::manager::{SessionManager, SessionManagerConfig};
+
+    /// 会话快照带运行时配置：快照读的是「会话当前在用的模型」（set_model 改的
+    /// 就是这个字段），客户端据此恢复——而不必依赖全局默认
+    #[tokio::test]
+    async fn session_snapshot_carries_current_model() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig {
+                model: "m-a".into(),
+                ..Default::default()
+            })
+            .expect("create session");
+        let snap = mgr.session_snapshot(&id).await.expect("会话应可快照");
+        assert_eq!(snap.main_agent.config.model, "m-a");
+        // 运行期改配置（等价 set_model 的效果）→ 快照跟着变
+        mgr.get_session(&id)
+            .unwrap()
+            .runtime()
+            .lock()
+            .await
+            .config
+            .model = "m-b".into();
+        let snap = mgr.session_snapshot(&id).await.unwrap();
+        assert_eq!(snap.main_agent.config.model, "m-b");
+    }
+
+    #[tokio::test]
+    async fn agent_snapshot_lifecycle_is_derived_from_runtime() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        mgr.get_session(&id)
+            .unwrap()
+            .runtime()
+            .lock()
+            .await
+            .set_state(wem_protocol::agent::event::AgentRunState::Running);
+
+        let snapshot = mgr
+            .agent_snapshot(&id, "main", None, 10)
+            .await
+            .expect("main snapshot");
+        assert_eq!(
+            snapshot.run_state,
+            Some(wem_protocol::agent::event::AgentRunState::Running)
+        );
+    }
+
+    #[tokio::test]
+    async fn session_snapshot_carries_roster_and_queue() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let runtime = mgr.get_session(&id).unwrap().runtime();
+        runtime.lock().await.enqueue(
+            crate::agent::runtime::DeliveryTiming::NextTurn,
+            "q1".into(),
+            wem_protocol::agent::message::Message::user("queued"),
+            wem_protocol::agent::run::InboundSource::User,
+        );
+
+        let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");
+        assert_eq!(view.session_id, id);
+        assert_eq!(view.roster.main_agent.id, "main");
+        assert_eq!(view.queued_inputs.len(), 1);
+        assert_eq!(view.queued_inputs[0].text, "queued");
+    }
+
+    #[tokio::test]
+    async fn agent_snapshot_recovers_history_and_terminal_fact() {
+        let mgr = SessionManager::with_db(
+            crate::repo::init_memory_db(),
+            SessionManagerConfig::default(),
+            crate::agent::provider::ModelRegistry::empty(),
+            crate::agent::tools::ToolRegistry::new(),
+            crate::agent::hooks::HookEngine::new(Vec::new()),
+        );
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+        let log = session.agent_message_log();
+        log.append(&wem_protocol::agent::message::Message::user("hello"))
+            .unwrap();
+        log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
+            run: wem_protocol::agent::run::RunEnded {
+                outcome: wem_protocol::agent::run::RunOutcome::Failed,
+                error: Some("boom".into()),
+                at: "2026-11-12T00:00:00Z".into(),
+            },
+        })
+        .unwrap();
+
+        let snapshot = mgr
+            .agent_snapshot(&id, "main", None, 20)
+            .await
+            .expect("main snapshot");
+        assert_eq!(snapshot.history.entries.len(), 2);
+        assert_eq!(
+            snapshot.last_run.unwrap().outcome,
+            wem_protocol::agent::run::RunOutcome::Failed
+        );
     }
 }

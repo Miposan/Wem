@@ -1,12 +1,12 @@
-//! SessionManager — 会话表 + 装配点 + 全局资源与全局操作
+//! SessionManager — 会话表 + 生命周期 + 装配点 + 全局资源与全局操作
 //!
-//! 本文件是 SessionManager 概念的全部，按分栏组织：
-//! - 会话表与生命周期：create / load（惰性装载）/ get / destroy / list
+//! 本文件是 SessionManager 概念里「集合」的那一半，按分栏组织：
+//! - 会话表与生命周期：create / load（惰性装载）/ get / destroy / unload / list
 //! - 装配：构造 SessionDeps 与 Session 私有执行资源
 //! - 全局操作：reload_config / list_models / stats
-//! - 对外服务窗口：RPC / 直连的会话级入口（load + get + 转发的一行壳）
 //!
-//! 会话自己的事 Session 答（session.rs）；监听循环在 watchers.rs（独立函数）、
+//! 单个会话自己的事 Session 答（session.rs）；RPC / 直连的会话级入口（装载 +
+//! 错误翻译 + 落到 Session）在 commands.rs；监听循环在 watchers.rs（独立函数）、
 //! 工具回调路由在 control.rs。设计要点：
 //! - 创建写入 agents 当前状态；列表索引行等首条用户消息才物化
 //! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从消息历史派生
@@ -19,10 +19,7 @@ use tokio::sync::{Mutex, broadcast};
 
 use wem_protocol::agent::config::{AgentConfig, main_agent_key};
 use wem_protocol::agent::context::ContextLimits;
-use wem_protocol::agent::context::UserContext;
-use wem_protocol::agent::permission::ApprovalDecision;
 use wem_protocol::agent::session::SessionSummary;
-use wem_protocol::agent::snapshot::TaskOutputResult;
 
 use wem_protocol::config::Config;
 
@@ -30,9 +27,7 @@ use super::catalog::SessionCatalog;
 use super::control::SessionControl;
 use super::session::Session;
 use super::session_deps::SessionDeps;
-use super::types::{
-    ReloadSummary, ResolvePermissionError, SnapshotError, StartChatError, UpdateContextError,
-};
+use super::types::ReloadSummary;
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::resources::ExecutionResources;
@@ -406,32 +401,7 @@ impl SessionManager {
             .execution
             .background
             .restore_history(&background_rows);
-        // 恢复子 agent 登记：DB 里该会话的登记行以休眠态入成员表（不建
-        // runtime——唤醒时从执行流重放重建）。不做这步的话重启后模型
-        // 看不到自己名下的子 agent，cancel / release / 派活全部失败
-        {
-            let agents_map = session.sub_agents_map();
-            for row in agent_rows {
-                if row.kind != "sub" || row.status == "released" {
-                    continue;
-                }
-                if agents_map.contains_key(&row.id) {
-                    continue;
-                }
-                agents_map.insert(
-                    row.id.clone(),
-                    Arc::new(Mutex::new(crate::agent::sessions::session::AgentEntry {
-                        runtime: None,
-                        name: row.name,
-                        summary: row.summary,
-                        event_tx: AgentEventStream::new(id, row.id.clone()),
-                        last_active: std::time::Instant::now(),
-                        run: None,
-                        transition: None,
-                    })),
-                );
-            }
-        }
+        session.restore_sub_agents(agent_rows);
         tracing::info!("会话 {id} 惰性装载完成");
         true
     }
@@ -509,38 +479,11 @@ impl SessionManager {
 
     async fn destroy_loaded_session(&self, session: Arc<Session>) -> bool {
         let id = session.id.clone();
-        let main_agent_id = main_agent_key(&id);
-        let mut agent_ids = vec![main_agent_id];
         if !session.begin_closing() && !session.is_closing() {
             return false;
         }
-        session.stop_task_notifications();
-        session.session_cancel.cancel();
-        session.runtime().lock().await.cancel.cancel();
-        let sub_entries: Vec<_> = session
-            .sub_agents_map()
-            .iter()
-            .map(|e| e.key().clone())
-            .collect();
-        agent_ids.extend(sub_entries);
-        let sub_entries: Vec<_> = session
-            .sub_agents_map()
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect();
-        for entry in sub_entries {
-            if let Some(runtime) = entry.lock().await.runtime.clone() {
-                runtime.lock().await.cancel.cancel();
-            }
-        }
-        // 此处等待的是实际执行任务持有的读租约，不是启动 API 的调用栈。
-        // 取消只发出退出信号；写租约返回即表示 loop 与 DoneCallback 都已结束。
-        // 与 unload 同一条纪律：写锁只用来排干在途读者，拿到即释放。
-        // 持锁 await shutdown() 会让之后每个读者（通知循环、投递、派活）
-        // 永久排不上队——公平锁下写者优先，读者会被饿死
-        let closing = session.wait_closed().await;
-        drop(closing);
-        session.execution.background.shutdown().await;
+        let mut agent_ids = session.member_ids();
+        session.shutdown().await;
         // 任务登记行由 Session 资源一起释放。
         if let Some(db) = self.deps.db.as_ref() {
             match crate::repo::agent_repo::list_by_session(db, &id) {
@@ -617,6 +560,35 @@ impl SessionManager {
         }
         drop(conn);
         remove_session_data_dir(id);
+        true
+    }
+
+    /// 冷卸载：只移除内存里的 Session，消息历史、成员登记和任务事实保留在持久层。
+    /// 有活跃 Run、排队输入、等待确认或运行中的后台任务时拒绝卸载。
+    pub async fn unload_session(&self, id: &str) -> bool {
+        let ticket = self.begin_session_gate(id);
+        let _gate = ticket.lock().await;
+        let Some(session) = self.get_session(id) else {
+            return false;
+        };
+        let Some(closing) = session.try_close().await else {
+            return false;
+        };
+        // 写锁只用来「排干在途读者」：拿到它即已达标，closing 标志本身
+        // 会挡住后来者（work_lease 取锁后会二次检查该标志）。继续持锁去
+        // await shutdown() 会让之后每个读者永久排不上队——通知循环正是
+        // 这样被饿死，表现是任务完成不再有人被叫醒，而运行中的一轮照常
+        drop(closing);
+        session.execution.background.shutdown().await;
+        let Some((_, removed_session)) = self
+            .catalog
+            .remove_if(id, |_, current| std::sync::Arc::ptr_eq(current, &session))
+        else {
+            session.reopen();
+            return false;
+        };
+        removed_session.stop_task_notifications();
+        drop(removed_session);
         true
     }
 
@@ -699,385 +671,6 @@ impl SessionManager {
 
     pub fn stats(&self) -> crate::agent::stats::StatsSnapshot {
         self.deps.stats.snapshot()
-    }
-
-    // ─── 对外服务窗口（RPC / 直连的会话级入口，一行转发壳）──
-
-    pub async fn start_chat_stream(
-        &self,
-        id: &str,
-        user_msg: String,
-        request_id: Option<String>,
-        delivery: Option<wem_protocol::agent::run::DeliveryMode>,
-        attachments: Vec<String>,
-    ) -> Result<(), StartChatError> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or(StartChatError::SessionNotFound)?;
-        session
-            .start_chat(user_msg, request_id, delivery, attachments)
-            .await
-    }
-
-    pub async fn abort_session(&self, id: &str) -> Result<(), String> {
-        // 活现场命令：没有装载就没有可中止的轮次，不透明装载
-        if let Some(session) = self.commands().live(id) {
-            return session.abort().await;
-        }
-        Err(format!("session {id} 不存在"))
-    }
-
-    /// 列出编辑快照点（session.snapshots RPC；惰性装载后读文件系统）
-    pub async fn list_snapshots(
-        &self,
-        id: &str,
-    ) -> Option<Vec<(String, crate::agent::snapshots::SnapshotManifest)>> {
-        self.commands().load(id).await.map(|s| s.list_snapshots())
-    }
-
-    /// 列出统一回退点（session.rewind_points RPC）
-    pub async fn list_rewind_points(
-        &self,
-        id: &str,
-    ) -> Result<Vec<wem_protocol::agent::rewind::RewindPoint>, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        // 回退点是历史投影，需要解析整份消息账本。放到阻塞线程执行，
-        // 不让大会话的 JSON 解析占住 async worker、拖慢同连接后续命令。
-        tokio::task::spawn_blocking(move || session.list_rewind_points())
-            .await
-            .map_err(|error| format!("读取回退点失败：{error}"))
-    }
-
-    /// 撤销到快照点（session.rewind RPC）
-    pub async fn rewind_to_snapshot(&self, id: &str, point: &str) -> Result<usize, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.rewind_to_snapshot(point).await
-    }
-
-    /// 回退对话，并可选地恢复同轮编辑快照（session.rewind_conversation RPC）
-    pub async fn rewind_conversation(
-        &self,
-        id: &str,
-        point_id: &str,
-        reason: &str,
-    ) -> Result<(), String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.rewind_conversation(point_id, reason).await
-    }
-
-    /// 终止长任务（session.task_terminate RPC）
-    pub async fn terminate_task(&self, id: &str, task_id: &str) -> Result<bool, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.terminate_task(task_id).await
-    }
-
-    /// 发给指定子 agent（session.send_to_sub_agent RPC）。TUI 观察某个子 agent 时
-    /// 输入的目标——与模型的 send_to_sub_agent 工具同一条落地路径（Session::
-    /// send_to_sub_agent），透明分流：运行中追加指令 / 空闲派活 / 休眠唤醒。
-    /// agent_id 可传 id 或名字
-    pub async fn send_to_sub_agent(
-        &self,
-        id: &str,
-        agent_id: &str,
-        message: &str,
-    ) -> Result<(), String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.send_to_sub_agent(agent_id, message).await
-    }
-
-    /// 会话内历史检索（session.search RPC）
-    pub async fn search_history(&self, id: &str, query: &str, limit: usize) -> Option<Vec<String>> {
-        self.commands()
-            .load(id)
-            .await
-            .map(|s| s.search_history(query, limit))
-    }
-
-    /// 列工作目录一层内容（session.list_files RPC）
-    pub async fn list_files(
-        &self,
-        id: &str,
-        subdir: Option<&str>,
-    ) -> Result<Vec<crate::agent::sessions::types::DirEntryInfo>, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.list_files(subdir).await
-    }
-
-    /// 读长任务输出（session.task_output RPC；offset = 增量起点）
-    pub async fn read_task_output(
-        &self,
-        id: &str,
-        task_id: &str,
-        offset: Option<usize>,
-    ) -> Result<TaskOutputResult, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.read_task_output(task_id, offset).await
-    }
-
-    pub async fn resolve_permission(
-        &self,
-        id: &str,
-        approval_id: &str,
-        decision: ApprovalDecision,
-    ) -> Result<(), ResolvePermissionError> {
-        let session = self
-            .commands()
-            .live(id)
-            .ok_or(ResolvePermissionError::SessionNotFound)?;
-        session.resolve_permission(approval_id, decision).await
-    }
-
-    /// 回答提问（ask_user；RPC session.resolve_question）。
-    /// reply = 答案 + 结束原因（用户作答 / 超时自动继续 / 用户放弃）
-    pub async fn resolve_question(
-        &self,
-        id: &str,
-        reply: wem_protocol::agent::event::QuestionReply,
-    ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
-        let session = self
-            .commands()
-            .live(id)
-            .ok_or(crate::agent::sessions::ResolveQuestionError::SessionNotFound)?;
-        session.resolve_question(reply).await
-    }
-
-    pub async fn update_user_context(
-        &self,
-        id: &str,
-        ctx: UserContext,
-    ) -> Result<(), UpdateContextError> {
-        let session = self
-            .commands()
-            .live(id)
-            .ok_or(UpdateContextError::SessionNotFound)?;
-        session.update_user_context(ctx).await
-    }
-
-    /// 构造 Session 订阅所需的完整初始快照。
-    pub async fn session_snapshot(
-        &self,
-        id: &str,
-    ) -> Result<wem_protocol::agent::session::SessionSnapshot, SnapshotError> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?;
-        session.snapshot().await
-    }
-
-    pub async fn agent_snapshot(
-        &self,
-        id: &str,
-        agent_id: &str,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<wem_protocol::agent::snapshot::AgentSnapshot, SnapshotError> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?;
-        session.agent_snapshot(agent_id, cursor, limit).await
-    }
-
-    pub async fn subscribe_agent_events(
-        &self,
-        id: &str,
-        agent_id: &str,
-    ) -> Option<broadcast::Receiver<wem_protocol::agent::event::AgentStreamEvent>> {
-        let stream = self
-            .commands()
-            .load(id)
-            .await?
-            .agent_stream(agent_id)
-            .await?;
-        Some(stream.subscribe())
-    }
-
-    pub async fn subscribe_session_metadata(
-        &self,
-        id: &str,
-    ) -> Option<broadcast::Receiver<String>> {
-        Some(self.commands().load(id).await?.subscribe_metadata())
-    }
-
-    pub async fn agent_history(
-        &self,
-        id: &str,
-        agent_id: &str,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<wem_protocol::agent::snapshot::AgentHistoryPage, SnapshotError> {
-        self.commands()
-            .load(id)
-            .await
-            .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?
-            .agent_history(agent_id, cursor, limit)
-            .await
-    }
-
-    /// 冷卸载：只移除内存里的 Session，消息历史、成员登记和任务事实保留在持久层。
-    /// 有活跃 Run、排队输入、等待确认或运行中的后台任务时拒绝卸载。
-    pub async fn unload_session(&self, id: &str) -> bool {
-        let ticket = self.begin_session_gate(id);
-        let _gate = ticket.lock().await;
-        let Some(session) = self.get_session(id) else {
-            return false;
-        };
-        let Some(closing) = session.try_close().await else {
-            return false;
-        };
-        // 写锁只用来「排干在途读者」：拿到它即已达标，closing 标志本身
-        // 会挡住后来者（work_lease 取锁后会二次检查该标志）。继续持锁去
-        // await shutdown() 会让之后每个读者永久排不上队——通知循环正是
-        // 这样被饿死，表现是任务完成不再有人被叫醒，而运行中的一轮照常
-        drop(closing);
-        session.execution.background.shutdown().await;
-        let Some((_, removed_session)) = self
-            .catalog
-            .remove_if(id, |_, current| std::sync::Arc::ptr_eq(current, &session))
-        else {
-            session.reopen();
-            return false;
-        };
-        removed_session.stop_task_notifications();
-        drop(removed_session);
-        true
-    }
-
-    pub async fn list_permissions(
-        &self,
-        id: &str,
-    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        Ok(session.list_permissions().await)
-    }
-
-    pub async fn force_compact(&self, id: &str) -> Result<(), String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.force_compact().await
-    }
-
-    /// 切换模型（agent_id 缺省 = 主 agent；子 agent 按 id 或名字寻址）。
-    /// 语义见 Session::set_agent_model：下一轮生效，不打断运行中的一轮
-    pub async fn set_session_model(
-        &self,
-        id: &str,
-        agent_id: Option<&str>,
-        model: String,
-    ) -> Result<(), String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.set_agent_model(agent_id, model).await
-    }
-
-    /// 会话级思考档位（运行时覆盖；daemon 重启后回到 meta 快照值）
-    pub async fn set_session_thinking(
-        &self,
-        id: &str,
-        thinking: Option<String>,
-    ) -> Result<(), String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.set_thinking(thinking).await?;
-        Ok(())
-    }
-
-    /// 清空对话（session.clear RPC）：落清空边界 + 清内存上下文，二者一次做完
-    pub async fn clear_conversation(&self, id: &str) -> Result<(), String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| format!("session {id} 不存在"))?;
-        session.clear_conversation().await?;
-        Ok(())
-    }
-
-    /// 撤回排队输入（session.dequeue RPC；返回文本供客户端回填输入框）
-    pub async fn dequeue_input(&self, id: &str, queued_id: &str) -> Result<String, String> {
-        let session = self
-            .commands()
-            .load(id)
-            .await
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.dequeue_input(queued_id).await
-    }
-
-    pub async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
-        let session = self
-            .commands()
-            .live(session_id)
-            .ok_or_else(|| "会话不存在".to_string())?;
-        session.cancel_sub_agent(agent_id).await
-    }
-
-    /// 取事件通道（便利转发，等价 get_session(id)?.event_sender()）
-    pub fn get_event_sender(
-        &self,
-        id: &str,
-    ) -> Option<crate::agent::event_stream::AgentEventStream> {
-        self.get_session(id).map(|s| s.event_sender())
-    }
-
-    /// 补发某个成员的事件流里，seq 之后到现在的事件。纪元对不上或者隔得太久，
-    /// 交回 None，调用方退回让客户端按快照重建
-    pub async fn replay_agent_events(
-        &self,
-        id: &str,
-        agent_id: &str,
-        epoch: &str,
-        seq: u64,
-    ) -> Option<Vec<wem_protocol::agent::event::AgentStreamEvent>> {
-        self.get_session(id)?
-            .agent_stream(agent_id)
-            .await?
-            .replay_since(epoch, seq)
     }
 }
 
@@ -1243,173 +836,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn source_set_enabled_updates_the_next_tool_surface() {
-        let mgr = SessionManager::new();
-        let id = mgr.create_session(AgentConfig::default()).unwrap();
-        let session = mgr.get_session(&id).unwrap();
-
-        session
-            .set_source_enabled("main", "builtin:web", true)
-            .await
-            .unwrap();
-        let snapshot = session.context_snapshot("main").await.unwrap();
-        let tool_names = snapshot
-            .entries
-            .iter()
-            .filter_map(|entry| match entry {
-                wem_protocol::agent::context::ContextEntry::ToolSet(tool_set) => Some(
-                    tool_set
-                        .tools
-                        .iter()
-                        .map(|tool| tool.name.as_str())
-                        .collect::<Vec<_>>(),
-                ),
-                _ => None,
-            })
-            .flatten()
-            .collect::<Vec<_>>();
-        assert!(tool_names.contains(&"web_fetch"));
-
-        session
-            .set_source_enabled("main", "builtin:web", false)
-            .await
-            .unwrap();
-        let runtime = mgr.get_session(&id).unwrap().runtime();
-        assert!(
-            !runtime
-                .lock()
-                .await
-                .config
-                .enabled_sources
-                .contains(&"builtin:web".to_string())
-        );
-    }
-
-    #[tokio::test]
-    async fn source_set_enabled_rejects_core_and_schema_overflow() {
-        let mgr = SessionManager::new();
-        let policy = wem_protocol::agent::context::ContextPolicy {
-            tool_schema_budget: 1,
-            ..Default::default()
-        };
-        let id = mgr
-            .create_session(AgentConfig {
-                context_policy: Some(policy),
-                ..Default::default()
-            })
-            .unwrap();
-        let session = mgr.get_session(&id).unwrap();
-
-        let core = session
-            .set_source_enabled("main", "builtin:filesystem", false)
-            .await
-            .unwrap_err();
-        assert!(core.contains("核心能力"));
-
-        let overflow = session
-            .set_source_enabled("main", "builtin:web", true)
-            .await
-            .unwrap_err();
-        assert!(overflow.contains("schema 预算"));
-    }
-
-    /// 排队投递：忙时 start_chat 入队（不拒绝）；abort **一条都不清**（打断
-    /// 只是让这一轮别跑了，排的话下一轮照发）；终止判定把两档一次取尽且保序
-    #[tokio::test]
-    async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
-        use crate::agent::runtime::DeliveryTiming;
-        use wem_protocol::agent::event::AgentRunState;
-        use wem_protocol::agent::run::DeliveryMode;
-
-        let mgr = SessionManager::new();
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        let runtime = mgr.get_session(&id).unwrap().runtime();
-        let session = mgr.get_session(&id).unwrap();
-
-        // 置忙（模拟进行中的轮次）
-        runtime.lock().await.set_state(AgentRunState::Running);
-
-        // 混排：先「等本轮结束」，再「并入当前轮」，最后再一条「等本轮结束」
-        session
-            .start_chat("later task".into(), None, None, Vec::new())
-            .await
-            .unwrap();
-        session
-            .start_chat(
-                "stop touching tests".into(),
-                None,
-                Some(DeliveryMode::Steer),
-                Vec::new(),
-            )
-            .await
-            .unwrap();
-        session
-            .start_chat("also later".into(), None, None, Vec::new())
-            .await
-            .unwrap();
-        {
-            let rt = runtime.lock().await;
-            assert_eq!(rt.pending.len(), 3, "三条都进同一条待投递队列");
-            assert_eq!(
-                rt.pending[0].timing,
-                DeliveryTiming::NextTurn,
-                "缺省是等本轮结束"
-            );
-            assert_eq!(
-                rt.pending[1].timing,
-                DeliveryTiming::NextStep,
-                "steer 是并入当前轮"
-            );
-            assert_eq!(rt.pending[2].timing, DeliveryTiming::NextTurn);
-        }
-
-        // abort：队列原样保留——排着的消息由下一轮按序发出去
-        session.abort().await.unwrap();
-        {
-            let mut rt = runtime.lock().await;
-            assert_eq!(
-                rt.pending.len(),
-                3,
-                "打断不清队列（此前把 steer 一档作废，实拍「一打断就丢话」）"
-            );
-            // 下一轮起轮时整队提档，按序投递
-            let drained = rt.drain_pending();
-            assert_eq!(drained.len(), 3);
-            assert_eq!(drained[0].message.text_content(), Some("later task"));
-            assert_eq!(
-                drained[1].message.text_content(),
-                Some("stop touching tests"),
-                "被打断时排着的那句仍在队里、位置不变"
-            );
-            assert_eq!(drained[2].message.text_content(), Some("also later"));
-            assert!(rt.drain_pending().is_empty(), "再取为空");
-        }
-
-        // 兜底：steer 没赶上 step 边界（收尾窗口）时，终止判定也要一起
-        // 取走，不滞留到下次发送
-        runtime.lock().await.set_state(AgentRunState::Running);
-        session
-            .start_chat(
-                "steer me".into(),
-                None,
-                Some(DeliveryMode::Steer),
-                Vec::new(),
-            )
-            .await
-            .unwrap();
-        session
-            .start_chat("follow me".into(), None, None, Vec::new())
-            .await
-            .unwrap();
-        let drained = runtime.lock().await.drain_pending();
-        assert_eq!(drained.len(), 2, "两档混排一次取尽且保序");
-        assert_eq!(drained[0].message.text_content(), Some("steer me"));
-        assert_eq!(drained[1].message.text_content(), Some("follow me"));
-    }
-
-    #[tokio::test]
     async fn agent_events_are_isolated_by_explicit_subscription() {
         let mgr = SessionManager::new();
         let a = mgr
@@ -1437,72 +863,6 @@ mod tests {
         assert_eq!(event_b.session_id, b);
         assert_eq!(event_a.agent_id, "main");
         assert_eq!(event_b.agent_id, "main");
-    }
-
-    /// 房间模型不变量：会话建好即含主 agent；销毁后表移除
-    #[tokio::test]
-    async fn room_always_contains_main() {
-        let mgr = SessionManager::new();
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        let session = mgr.get_session(&id).unwrap();
-        assert_eq!(session.sub_count(), 0);
-        assert!(session.main_agent.runtime.is_some());
-        drop(session);
-        assert!(mgr.destroy_session(&id).await);
-    }
-
-    #[tokio::test]
-    async fn task_notice_is_consumed_only_by_owning_session() {
-        let mgr = SessionManager::new();
-        let first = mgr
-            .create_session(AgentConfig::default())
-            .expect("create first session");
-        let second = mgr
-            .create_session(AgentConfig::default())
-            .expect("create second session");
-        let mut first_events = mgr
-            .get_event_sender(&first)
-            .expect("first event channel")
-            .subscribe();
-        let mut second_events = mgr
-            .get_event_sender(&second)
-            .expect("second event channel")
-            .subscribe();
-
-        mgr.get_session(&first)
-            .unwrap()
-            .execution
-            .tasks
-            // 系统提示来源：验证通知只被所属会话消费。到达信号是 InputQueued
-            //（注入队列即发出）——SystemNotice 只留给不进队列的纯广播
-            .notify(crate::agent::tasks::Notice::system(
-                None,
-                "first finished".into(),
-            ));
-
-        let mut saw_notice = false;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        while tokio::time::Instant::now() < deadline {
-            let Ok(event) = tokio::time::timeout_at(deadline, first_events.recv()).await else {
-                break;
-            };
-            let event = event.expect("event channel open");
-            if matches!(
-                &event.event,
-                wem_protocol::agent::event::AgentEvent::InputQueued { text, .. }
-                    if text.contains("first finished")
-            ) {
-                saw_notice = true;
-                break;
-            }
-        }
-        assert!(saw_notice, "注入通知应以 InputQueued 到达所属会话");
-        assert!(
-            second_events.try_recv().is_err(),
-            "notice leaked into another session"
-        );
     }
 
     /// daemon 退休前的交代：仍在跑的后台任务要留下「被中断」的历史说明。
@@ -1533,47 +893,6 @@ mod tests {
         );
     }
 
-    /// 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——通知循环
-    /// 不广播 SystemNotice，人类不想在对话里读到这类噪音
-    #[tokio::test]
-    async fn machine_notices_stay_out_of_chat_events() {
-        let mgr = SessionManager::new();
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        let mut events = mgr
-            .get_event_sender(&id)
-            .expect("session event channel")
-            .subscribe();
-
-        mgr.get_session(&id)
-            .unwrap()
-            .execution
-            .tasks
-            .notify(crate::agent::tasks::Notice::task(
-                "main",
-                "t1",
-                "build ok".into(),
-            ));
-
-        // 注入会起轮，状态机也会产生事件；只断言「没有对话流通知」——
-        // 任务完成不该以 SystemNotice 的形式出现在对话区
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
-        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
-            match tokio::time::timeout(remaining, events.recv()).await {
-                Ok(Ok(event)) => assert!(
-                    !matches!(
-                        event.event,
-                        wem_protocol::agent::event::AgentEvent::SystemNotice { ref text }
-                            if text.contains("build ok")
-                    ),
-                    "任务完成通知不应广播到对话流"
-                ),
-                _ => break,
-            }
-        }
-    }
-
     #[tokio::test]
     async fn destroy_removes_session_data_dir() {
         let mgr = SessionManager::new();
@@ -1587,111 +906,6 @@ mod tests {
         assert!(mgr.destroy_session(&id).await);
         assert!(!dir.exists(), "会话销毁后数据目录应被删除");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 会话快照带运行时配置：快照读的是「会话当前在用的模型」（set_model 改的
-    /// 就是这个字段），客户端据此恢复——而不必依赖全局默认
-    #[tokio::test]
-    async fn session_snapshot_carries_current_model() {
-        let mgr = SessionManager::new();
-        let id = mgr
-            .create_session(AgentConfig {
-                model: "m-a".into(),
-                ..Default::default()
-            })
-            .expect("create session");
-        let snap = mgr.session_snapshot(&id).await.expect("会话应可快照");
-        assert_eq!(snap.main_agent.config.model, "m-a");
-        // 运行期改配置（等价 set_model 的效果）→ 快照跟着变
-        mgr.get_session(&id)
-            .unwrap()
-            .runtime()
-            .lock()
-            .await
-            .config
-            .model = "m-b".into();
-        let snap = mgr.session_snapshot(&id).await.unwrap();
-        assert_eq!(snap.main_agent.config.model, "m-b");
-    }
-
-    #[tokio::test]
-    async fn agent_snapshot_lifecycle_is_derived_from_runtime() {
-        let mgr = SessionManager::new();
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        mgr.get_session(&id)
-            .unwrap()
-            .runtime()
-            .lock()
-            .await
-            .set_state(wem_protocol::agent::event::AgentRunState::Running);
-
-        let snapshot = mgr
-            .agent_snapshot(&id, "main", None, 10)
-            .await
-            .expect("main snapshot");
-        assert_eq!(
-            snapshot.run_state,
-            Some(wem_protocol::agent::event::AgentRunState::Running)
-        );
-    }
-
-    #[tokio::test]
-    async fn session_snapshot_carries_roster_and_queue() {
-        let mgr = SessionManager::new();
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        let runtime = mgr.get_session(&id).unwrap().runtime();
-        runtime.lock().await.enqueue(
-            crate::agent::runtime::DeliveryTiming::NextTurn,
-            "q1".into(),
-            wem_protocol::agent::message::Message::user("queued"),
-            wem_protocol::agent::run::InboundSource::User,
-        );
-
-        let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");
-        assert_eq!(view.session_id, id);
-        assert_eq!(view.roster.main_agent.id, "main");
-        assert_eq!(view.queued_inputs.len(), 1);
-        assert_eq!(view.queued_inputs[0].text, "queued");
-    }
-
-    #[tokio::test]
-    async fn agent_snapshot_recovers_history_and_terminal_fact() {
-        let mgr = SessionManager::with_db(
-            crate::repo::init_memory_db(),
-            SessionManagerConfig::default(),
-            crate::agent::provider::ModelRegistry::empty(),
-            crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
-        );
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        let session = mgr.get_session(&id).unwrap();
-        let log = session.agent_message_log();
-        log.append(&wem_protocol::agent::message::Message::user("hello"))
-            .unwrap();
-        log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
-            run: wem_protocol::agent::run::RunEnded {
-                outcome: wem_protocol::agent::run::RunOutcome::Failed,
-                error: Some("boom".into()),
-                at: "2026-11-12T00:00:00Z".into(),
-            },
-        })
-        .unwrap();
-
-        let snapshot = mgr
-            .agent_snapshot(&id, "main", None, 20)
-            .await
-            .expect("main snapshot");
-        assert_eq!(snapshot.history.entries.len(), 2);
-        assert_eq!(
-            snapshot.last_run.unwrap().outcome,
-            wem_protocol::agent::run::RunOutcome::Failed
-        );
     }
 
     #[tokio::test]
@@ -1712,94 +926,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rewind_point_binds_snapshot_and_restores_conversation()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mgr = SessionManager::with_db(
-            crate::repo::init_memory_db(),
-            SessionManagerConfig::default(),
-            crate::agent::provider::ModelRegistry::empty(),
-            crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
-        );
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        let session = mgr.get_session(&id).unwrap();
-        let history = session.agent_message_log();
-
-        history.append(&wem_protocol::agent::message::Message::user("帮我改文件"))?;
-        history.append(&wem_protocol::agent::message::Message::assistant(
-            "已经改完",
-        ))?;
-
-        let dir = std::env::temp_dir().join(format!("wem_rewind_bind_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.txt");
-        std::fs::write(&file, "original").unwrap();
-
-        let store = crate::agent::snapshots::SnapshotStore::new(&id);
-        let point = store.open_point().unwrap();
-        store.save_file(&point, &file);
-        std::fs::write(&file, "changed").unwrap();
-
-        let points = session.list_rewind_points();
-        let target = points
-            .iter()
-            .find(|point| point.snapshot_point.is_some())
-            .expect("快照应绑定到用户消息边界");
-        assert_eq!(target.files, vec![file.to_string_lossy().to_string()]);
-
-        session
-            .rewind_conversation(&target.id, "test rewind")
-            .await
-            .unwrap();
-
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
-        let effective = history.effective_messages()?;
-        let texts: Vec<&str> = effective.iter().filter_map(|m| m.text_content()).collect();
-        assert!(
-            texts.iter().any(|text| text.contains("帮我改文件")),
-            "目标边界前的用户消息应保留"
-        );
-        assert!(
-            !texts.iter().any(|text| text.contains("已经改完")),
-            "目标边界后的助手消息应被遮蔽"
-        );
-
-        // 第一次恢复前保存的是 changed；再次选择同一边界应把这份“回退前状态”
-        // 拿回来，用户可以反向撤销。
-        session
-            .rewind_conversation(&target.id, "undo rewind")
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "changed");
-
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(wem_protocol::paths::session_dir(&id)).ok();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn rewind_rejects_running_conversation() {
-        let mgr = SessionManager::new();
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        let runtime = mgr.get_session(&id).unwrap().runtime();
-        runtime
-            .lock()
-            .await
-            .set_state(wem_protocol::agent::event::AgentRunState::Running);
-
-        let session = mgr.get_session(&id).unwrap();
-        let err = session
-            .rewind_conversation("seq-0", "too busy")
-            .await
-            .expect_err("运行中不允许回退");
-        assert!(err.contains("正在运行"), "错误应说明会话仍在运行：{err}");
-    }
-
-    #[tokio::test]
     async fn unload_then_load_restores_persisted_session() {
         let mgr = SessionManager::with_db(
             crate::repo::init_memory_db(),
@@ -1815,34 +941,5 @@ mod tests {
         assert!(mgr.unload_session(&id).await);
         assert!(mgr.load_session(&id).await);
         assert!(mgr.session_snapshot(&id).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn config_update_changes_agent_state_without_writing_dialogue_log() {
-        let db = crate::repo::init_memory_db();
-        let mgr = SessionManager::with_db(
-            db.clone(),
-            SessionManagerConfig::default(),
-            crate::agent::provider::ModelRegistry::empty(),
-            crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
-        );
-        let id = mgr
-            .create_session(AgentConfig::default())
-            .expect("create session");
-        mgr.set_session_thinking(&id, Some("high".into()))
-            .await
-            .unwrap();
-
-        let session = mgr.get_session(&id).unwrap();
-        assert!(
-            session
-                .agent_message_log()
-                .effective_messages()
-                .unwrap()
-                .is_empty()
-        );
-        let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
-        assert_eq!(config.thinking.as_deref(), Some("high"));
     }
 }

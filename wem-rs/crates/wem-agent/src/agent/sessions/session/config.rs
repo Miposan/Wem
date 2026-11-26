@@ -279,3 +279,110 @@ impl Session {
         if ws.is_empty() { None } else { Some(ws) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use wem_protocol::agent::config::{AgentConfig, main_agent_key};
+
+    use crate::agent::sessions::manager::{SessionManager, SessionManagerConfig};
+
+    #[tokio::test]
+    async fn source_set_enabled_updates_the_next_tool_surface() {
+        let mgr = SessionManager::new();
+        let id = mgr.create_session(AgentConfig::default()).unwrap();
+        let session = mgr.get_session(&id).unwrap();
+
+        session
+            .set_source_enabled("main", "builtin:web", true)
+            .await
+            .unwrap();
+        let snapshot = session.context_snapshot("main").await.unwrap();
+        let tool_names = snapshot
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                wem_protocol::agent::context::ContextEntry::ToolSet(tool_set) => Some(
+                    tool_set
+                        .tools
+                        .iter()
+                        .map(|tool| tool.name.as_str())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(tool_names.contains(&"web_fetch"));
+
+        session
+            .set_source_enabled("main", "builtin:web", false)
+            .await
+            .unwrap();
+        let runtime = mgr.get_session(&id).unwrap().runtime();
+        assert!(
+            !runtime
+                .lock()
+                .await
+                .config
+                .enabled_sources
+                .contains(&"builtin:web".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn source_set_enabled_rejects_core_and_schema_overflow() {
+        let mgr = SessionManager::new();
+        let policy = wem_protocol::agent::context::ContextPolicy {
+            tool_schema_budget: 1,
+            ..Default::default()
+        };
+        let id = mgr
+            .create_session(AgentConfig {
+                context_policy: Some(policy),
+                ..Default::default()
+            })
+            .unwrap();
+        let session = mgr.get_session(&id).unwrap();
+
+        let core = session
+            .set_source_enabled("main", "builtin:filesystem", false)
+            .await
+            .unwrap_err();
+        assert!(core.contains("核心能力"));
+
+        let overflow = session
+            .set_source_enabled("main", "builtin:web", true)
+            .await
+            .unwrap_err();
+        assert!(overflow.contains("schema 预算"));
+    }
+
+    #[tokio::test]
+    async fn config_update_changes_agent_state_without_writing_dialogue_log() {
+        let db = crate::repo::init_memory_db();
+        let mgr = SessionManager::with_db(
+            db.clone(),
+            SessionManagerConfig::default(),
+            crate::agent::provider::ModelRegistry::empty(),
+            crate::agent::tools::ToolRegistry::new(),
+            crate::agent::hooks::HookEngine::new(Vec::new()),
+        );
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        mgr.set_session_thinking(&id, Some("high".into()))
+            .await
+            .unwrap();
+
+        let session = mgr.get_session(&id).unwrap();
+        assert!(
+            session
+                .agent_message_log()
+                .effective_messages()
+                .unwrap()
+                .is_empty()
+        );
+        let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
+        assert_eq!(config.thinking.as_deref(), Some("high"));
+    }
+}

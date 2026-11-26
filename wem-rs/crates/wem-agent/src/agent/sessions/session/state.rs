@@ -254,10 +254,55 @@ impl Session {
     pub(crate) fn has_active_work(&self) -> bool {
         self.active_work.load(std::sync::atomic::Ordering::Acquire) > 0
     }
+
+    /// 停机（销毁路径）：先关通知泵、取消会话令牌与全部成员的 runtime，
+    /// 再排干在途读者、关掉本会话的后台任务。
+    ///
+    /// 取消只发出退出信号；写租约返回即表示执行 loop 与 DoneCallback 都已
+    /// 结束。写锁只用来排干在途读者，拿到即释放——持锁去做后续清理会让
+    /// 之后每个读者（通知循环、投递、派活）永久排不上队，公平锁下写者优先
+    pub(crate) async fn shutdown(&self) {
+        self.stop_task_notifications();
+        self.session_cancel.cancel();
+        self.runtime().lock().await.cancel.cancel();
+        let entries: Vec<Arc<Mutex<AgentEntry>>> = self
+            .sub_agents
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect();
+        for entry in entries {
+            if let Some(runtime) = entry.lock().await.runtime.clone() {
+                runtime.lock().await.cancel.cancel();
+            }
+        }
+        drop(self.wait_closed().await);
+        self.execution.background.shutdown().await;
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         self.task_notifications_cancel.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wem_protocol::agent::config::AgentConfig;
+
+    use crate::agent::sessions::manager::SessionManager;
+
+    /// 房间模型不变量：会话建好即含主 agent；销毁后表移除
+    #[tokio::test]
+    async fn room_always_contains_main() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+        assert_eq!(session.sub_count(), 0);
+        assert!(session.main_agent.runtime.is_some());
+        drop(session);
+        assert!(mgr.destroy_session(&id).await);
     }
 }

@@ -25,6 +25,34 @@ impl Session {
         (self.sub_count(), max)
     }
 
+    /// 装载时的成员恢复：DB 里该会话的登记行以休眠态入成员表（不建 runtime——
+    /// 唤醒时从执行流重放重建）。不做这步的话重启后模型看不到自己名下的子
+    /// agent，cancel / release / 派活全部失败。
+    ///
+    /// pub(crate)：装载是集合的事（manager），恢复成员表是会话自己的事。
+    pub(crate) fn restore_sub_agents(&self, rows: Vec<crate::repo::agent_repo::AgentRow>) {
+        for row in rows {
+            if row.kind != "sub" || row.status == "released" {
+                continue;
+            }
+            if self.sub_agents.contains_key(&row.id) {
+                continue;
+            }
+            self.sub_agents.insert(
+                row.id.clone(),
+                Arc::new(Mutex::new(AgentEntry {
+                    runtime: None,
+                    name: row.name,
+                    summary: row.summary,
+                    event_tx: AgentEventStream::new(self.id.clone(), row.id.clone()),
+                    last_active: std::time::Instant::now(),
+                    run: None,
+                    transition: None,
+                })),
+            );
+        }
+    }
+
     /// 池容量判据（spawn / fork 共用）：待机 + 运行 + 休眠都占名额，
     /// 到顶就返回「先释放一个再 action」的拒绝文案。
     /// with_hint = 附上可释放候选清单——spawn 的报错读的人是模型，它接着

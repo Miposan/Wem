@@ -29,4 +29,4 @@ mod state;
 mod subagents;
 
 pub use state::Session;
-pub(crate) use state::{AgentEntry, SessionInit};
+pub(crate) use state::SessionInit;

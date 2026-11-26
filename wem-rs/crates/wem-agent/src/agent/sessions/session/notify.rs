@@ -164,3 +164,103 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use wem_protocol::agent::config::AgentConfig;
+
+    use crate::agent::sessions::manager::SessionManager;
+
+    #[tokio::test]
+    async fn task_notice_is_consumed_only_by_owning_session() {
+        let mgr = SessionManager::new();
+        let first = mgr
+            .create_session(AgentConfig::default())
+            .expect("create first session");
+        let second = mgr
+            .create_session(AgentConfig::default())
+            .expect("create second session");
+        let mut first_events = mgr
+            .get_event_sender(&first)
+            .expect("first event channel")
+            .subscribe();
+        let mut second_events = mgr
+            .get_event_sender(&second)
+            .expect("second event channel")
+            .subscribe();
+
+        mgr.get_session(&first)
+            .unwrap()
+            .execution
+            .tasks
+            // 系统提示来源：验证通知只被所属会话消费。到达信号是 InputQueued
+            //（注入队列即发出）——SystemNotice 只留给不进队列的纯广播
+            .notify(crate::agent::tasks::Notice::system(
+                None,
+                "first finished".into(),
+            ));
+
+        let mut saw_notice = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(event) = tokio::time::timeout_at(deadline, first_events.recv()).await else {
+                break;
+            };
+            let event = event.expect("event channel open");
+            if matches!(
+                &event.event,
+                wem_protocol::agent::event::AgentEvent::InputQueued { text, .. }
+                    if text.contains("first finished")
+            ) {
+                saw_notice = true;
+                break;
+            }
+        }
+        assert!(saw_notice, "注入通知应以 InputQueued 到达所属会话");
+        assert!(
+            second_events.try_recv().is_err(),
+            "notice leaked into another session"
+        );
+    }
+
+    /// 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——通知循环
+    /// 不广播 SystemNotice，人类不想在对话里读到这类噪音
+    #[tokio::test]
+    async fn machine_notices_stay_out_of_chat_events() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let mut events = mgr
+            .get_event_sender(&id)
+            .expect("session event channel")
+            .subscribe();
+
+        mgr.get_session(&id)
+            .unwrap()
+            .execution
+            .tasks
+            .notify(crate::agent::tasks::Notice::task(
+                "main",
+                "t1",
+                "build ok".into(),
+            ));
+
+        // 注入会起轮，状态机也会产生事件；只断言「没有对话流通知」——
+        // 任务完成不该以 SystemNotice 的形式出现在对话区
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match tokio::time::timeout(remaining, events.recv()).await {
+                Ok(Ok(event)) => assert!(
+                    !matches!(
+                        event.event,
+                        wem_protocol::agent::event::AgentEvent::SystemNotice { ref text }
+                            if text.contains("build ok")
+                    ),
+                    "任务完成通知不应广播到对话流"
+                ),
+                _ => break,
+            }
+        }
+    }
+}
