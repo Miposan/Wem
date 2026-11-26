@@ -1,385 +1,44 @@
-//! MCP (Model Context Protocol) Client Integration
+//! MCP (Model Context Protocol) 客户端接入
 //!
-//! 通过 stdio 子进程传输连接外部 MCP 服务器，发现其提供的工具，
-//! 并包装为 Tool trait 实现供 AgentLoop 使用。
+//! 文件按一条链路的一段分：
+//! - transport — 怎么跟 server 说话：握手、重连、一次请求、各类等待的上界
+//! - capabilities — server 声明了哪些能力面，据此装配这个 server 的整套工具
+//! - resources / prompts — 两个可选能力面的工具本体
+//! - pagination — 清单翻页（四种 */list 共用）
+//!
+//! 本文件只做连接与装配：让已连接的 server 集合与配置对齐，把每个 server 的
+//! 整套工具原子替换进注册表。
 //!
 //! ## 工作流程
 //!
 //! 1. McpManager::sync() 让已连接的 server 集合与配置对齐：daemon 启动和
 //!    配置热重载走同一个入口，新加的连接并装进注册表，删掉的断开并移出
 //! 2. 每个 server 通过子进程（stdin/stdout）或 HTTP 通信，使用 MCP 协议握手
-//! 3. 连接成功后调用 list_all_tools() 发现可用工具
-//! 4. 每个发现的工具被包装为 McpTool，名称加上 mcp{server} 前缀避免冲突
-//! 5. server 推来 tools/list_changed 时，按 server 把整组工具原子替换进注册表
+//! 3. 握手结果里声明的能力面决定装哪些工具：tools 一直都在，resources 与
+//!    prompts 声明了才有（见 capabilities）
+//! 4. 工具名一律 mcp__{server}__{name}，远端工具与能力面工具同一套前缀
+//! 5. server 推来 tools / resources / prompts 的 list_changed 时，按 server
+//!    把整组工具原子替换进注册表
+//! 6. 连接、发现、调用各有耗时上界（见 transport）
 
-use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+mod capabilities;
+mod pagination;
+mod prompts;
+mod resources;
+mod transport;
+
+use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
-use async_trait::async_trait;
-use rmcp::model::ClientInfo;
-use rmcp::service::{NotificationContext, RoleClient};
-use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::{Mutex, mpsc};
 use wem_protocol::config::McpServerConfig;
 
+use self::capabilities::Catalog;
+use self::transport::{McpChangeHandler, McpServiceHandle, McpTimeouts};
+
 use crate::agent::source_id::SourceId;
 
-use super::{context::ToolContext, interface::Tool, result::ToolResult};
-
-// ─── Discovered Tool Info ──────────────────────────────────────────
-
-struct DiscoveredTool {
-    original_name: String,
-    description: String,
-    input_schema: serde_json::Value,
-    /// MCP destructiveHint 注解（由对方填，不可验证）——只用于收严：
-    /// 为真则调用前问用户
-    destructive: bool,
-    /// MCP readOnlyHint 注解：为真则该工具可并发（只读在并发批里跑，
-    /// 不再一轮里逐个串行等待）
-    read_only: bool,
-}
-
-// ─── 连接前的取值展开 ──────────────────────────────────────────────
-
-/// 配置里的 ${VAR} 展开。lookup 返回 None = 变量没设。
-///
-/// 缺变量返回错误而不是空串：空串会静默变成 "Bearer " 这样的废值打到远端，
-/// 拿回来的是 401，而不是「你没配 MCP_TOKEN」——排查要绕一大圈。
-/// ${} 不算占位符，原样保留
-fn expand_env(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(start) = rest.find("${") {
-        let Some(offset) = rest[start..].find('}') else {
-            break;
-        };
-        let name = &rest[start + 2..start + offset];
-        if name.is_empty() {
-            out.push_str(&rest[..start + 2]);
-            rest = &rest[start + 2..];
-            continue;
-        }
-        out.push_str(&rest[..start]);
-        let Some(found) = lookup(name) else {
-            return Err(format!("缺环境变量 {name}"));
-        };
-        out.push_str(&found);
-        rest = &rest[start + offset + 1..];
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-fn process_env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
-}
-
-/// 按配置建 HTTP 客户端。自定义头挂在客户端上：rmcp 的 Streamable HTTP
-/// transport 每次请求（握手、调用、删会话）都用这个客户端，default_headers
-/// 因而对全部请求生效——transport 自己的 config 只认一个 bearer 的
-/// auth_header，装不下任意头。
-///
-/// 不复用 web 工具共用的那个客户端：它拦私网/环回地址（防 SSRF），而 MCP
-/// server 常常就跑在本机
-fn http_client(headers: &HashMap<String, String>) -> Result<reqwest::Client, String> {
-    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-    let mut map = HeaderMap::with_capacity(headers.len());
-    for (name, value) in headers {
-        let header = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| format!("headers 的键不是合法头名: {name}"))?;
-        let value =
-            expand_env(value, process_env).map_err(|error| format!("headers[{name}]: {error}"))?;
-        let value = HeaderValue::from_str(&value)
-            .map_err(|_| format!("headers[{name}] 的值不能出现在请求头里（含换行等控制字符？）"))?;
-        map.insert(header, value);
-    }
-    reqwest::Client::builder()
-        .default_headers(map)
-        .build()
-        .map_err(|error| format!("构建 MCP HTTP 客户端失败: {error}"))
-}
-
-// ─── McpTool — Tool wrapper for an MCP remote tool ─────────────────
-
-pub struct McpTool {
-    prefixed_name: String,
-    info: DiscoveredTool,
-    service: Arc<McpServiceHandle>,
-}
-
-/// 外部工具名规范化：非法字符替换、过长截断加哈希后缀
-/// （防不同的长名字截断后撞车）
-fn sanitize_name(name: &str) -> String {
-    const MAX_LEN: usize = 96;
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.chars().count() <= MAX_LEN {
-        return cleaned;
-    }
-    let short: String = cleaned.chars().take(MAX_LEN).collect();
-    let suffix = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        cleaned.hash(&mut h);
-        format!("{:x}", h.finish())
-    };
-    format!("{short}-{}", &suffix[..8.min(suffix.len())])
-}
-
-/// 单个 server 的连接态：config 自持（断线后按需重连），None = 未连接
-type RunningMcp = rmcp::service::RunningService<rmcp::RoleClient, McpChangeHandler>;
-
-#[derive(Clone)]
-struct McpChangeHandler {
-    server_name: String,
-    changes: mpsc::UnboundedSender<String>,
-}
-
-impl ClientHandler for McpChangeHandler {
-    fn on_tool_list_changed(
-        &self,
-        _context: NotificationContext<RoleClient>,
-    ) -> impl Future<Output = ()> + Send + '_ {
-        let _ = self.changes.send(self.server_name.clone());
-        std::future::ready(())
-    }
-
-    fn get_info(&self) -> ClientInfo {
-        ClientInfo::default()
-    }
-}
-
-struct McpServiceHandle {
-    config: McpServerConfig,
-    inner: Mutex<Option<Arc<RunningMcp>>>,
-    changes: mpsc::UnboundedSender<String>,
-    /// 配置里已删掉这个 server。旧工具快照里的调用可能还会找到这里，
-    /// 退役后不再重连——否则一次迟到的调用能把刚卸掉的子进程重新拉起来
-    retired: AtomicBool,
-}
-
-impl McpServiceHandle {
-    /// 建立连接（重连与首次连接共用）。两种形态（url 优先）：
-    /// HTTP（Streamable HTTP 端点）或 stdio（spawn 子进程）。
-    /// env / headers 的值在这里才展开 ${VAR}——配置里保持占位符原文
-    async fn connect(
-        cfg: &McpServerConfig,
-        handler: McpChangeHandler,
-    ) -> Result<RunningMcp, String> {
-        if let Some(url) = &cfg.url {
-            let transport = rmcp::transport::StreamableHttpClientTransport::with_client(
-                http_client(&cfg.headers)?,
-                rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
-                    url.clone(),
-                ),
-            );
-            return handler.serve(transport).await.map_err(|e| {
-                format!(
-                    "initialize MCP connection to '{}' ({url}) failed: {}",
-                    cfg.name, e
-                )
-            });
-        }
-        let mut cmd = tokio::process::Command::new(&cfg.command);
-        cmd.args(&cfg.args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit());
-        for (k, v) in &cfg.env {
-            let v = expand_env(v, process_env).map_err(|error| format!("env[{k}]: {error}"))?;
-            cmd.env(k, v);
-        }
-        let transport = rmcp::transport::child_process::TokioChildProcess::new(cmd)
-            .map_err(|e| format!("spawn '{}' failed: {}", cfg.command, e))?;
-        handler
-            .serve(transport)
-            .await
-            .map_err(|e| format!("initialize MCP connection to '{}' failed: {}", cfg.name, e))
-    }
-
-    async fn discover(&self) -> Result<Vec<DiscoveredTool>, String> {
-        self.ensure_connected().await?;
-        let service = self.inner.lock().await.clone();
-        let Some(service) = service else {
-            return Err("service not connected".to_string());
-        };
-        discover_tools(&service).await
-    }
-
-    /// 确保连接可用：未连接则重连（重连期间持锁，并发调用自然串行等待）
-    async fn ensure_connected(&self) -> Result<(), String> {
-        let mut guard = self.inner.lock().await;
-        if guard.is_some() {
-            return Ok(());
-        }
-        if self.retired.load(Ordering::Acquire) {
-            return Err("MCP server was removed from config".to_string());
-        }
-        tracing::info!("MCP server '{}' 重连中…", self.config.name);
-        let handler = McpChangeHandler {
-            server_name: self.config.name.clone(),
-            changes: self.changes.clone(),
-        };
-        let service = Self::connect(&self.config, handler).await?;
-        *guard = Some(Arc::new(service));
-        tracing::info!("MCP server '{}' 重连成功", self.config.name);
-        Ok(())
-    }
-
-    fn retire(&self) {
-        self.retired.store(true, Ordering::Release);
-    }
-
-    /// 断开连接。显式取消要拿到所有权；有调用正握着连接时只放手，
-    /// 最后一个持有者放下后传输关闭，子进程读到 EOF 退出
-    async fn disconnect(&self) {
-        let running = self
-            .inner
-            .lock()
-            .await
-            .take()
-            .and_then(|service| Arc::try_unwrap(service).ok());
-        if let Some(running) = running {
-            let _ = running.cancel().await;
-        }
-    }
-}
-
-#[async_trait]
-impl Tool for McpTool {
-    fn name(&self) -> &str {
-        &self.prefixed_name
-    }
-
-    fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {
-        format!("MCP 调用 {}", self.prefixed_name)
-    }
-
-    /// 只读声明可并发（命中并发批，不再逐个串行等待）；缺省按写操作串行
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        self.info.read_only
-    }
-
-    fn description(&self) -> &str {
-        &self.info.description
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        self.info.input_schema.clone()
-    }
-
-    fn prompt(&self) -> &str {
-        ""
-    }
-
-    async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-        let arguments = match args {
-            serde_json::Value::Object(map) => Some(map),
-            serde_json::Value::Null => None,
-            other => {
-                return ToolResult::error(format!(
-                    "MCP tool arguments must be a JSON object, got: {}",
-                    other
-                ));
-            }
-        };
-
-        let request = rmcp::model::CallToolRequestParam {
-            name: Cow::Owned(self.info.original_name.clone()),
-            arguments,
-        };
-
-        // 调用失败（传输/连接层错误）时重连一次再试——工具自身的执行错误
-        // 走 Ok(call_result.is_error)，不会进这里
-        let result = self.call_with_service(&request).await;
-        let result = match result {
-            Ok(r) => Ok(r),
-            Err(first_err) => {
-                tracing::warn!(
-                    "MCP call '{}' failed ({}), reconnecting once…",
-                    self.prefixed_name,
-                    first_err
-                );
-                // 丢弃失效连接，重连后重试
-                {
-                    let mut guard = self.service.inner.lock().await;
-                    *guard = None;
-                }
-                match self.service.ensure_connected().await {
-                    Ok(()) => self.call_with_service(&request).await,
-                    Err(e) => Err(format!("reconnect failed: {e}")),
-                }
-            }
-        };
-
-        match result {
-            Ok(call_result) => {
-                let text_parts: Vec<String> = call_result
-                    .content
-                    .iter()
-                    .filter_map(|c| c.raw.as_text().map(|t| t.text.clone()))
-                    .collect();
-
-                let content = if text_parts.is_empty() {
-                    serde_json::to_string(&call_result.structured_content)
-                        .unwrap_or_else(|_| "(no text content)".to_string())
-                } else {
-                    text_parts.join("\n")
-                };
-
-                if call_result.is_error.unwrap_or(false) {
-                    // 远端工具报告的失败结果：给模型标红，不是本地操作错误
-                    ToolResult::soft_error(content)
-                } else {
-                    ToolResult::ok(content)
-                }
-            }
-            Err(e) => ToolResult::soft_error(format!("MCP call_tool failed: {}", e)),
-        }
-    }
-}
-
-impl McpTool {
-    /// 静态判定：destructiveHint 只用于收严——对方声明
-    /// destructive 就调用前问用户；readOnlyHint 不用于放宽。注册时读一次
-    pub fn verdict(&self) -> Option<crate::agent::permission::ToolVerdict> {
-        self.info
-            .destructive
-            .then(|| crate::agent::permission::ToolVerdict::Confirm {
-                reason: "MCP 工具自声明为破坏性操作（destructiveHint）".to_string(),
-                allow_key: format!("{}:*", self.prefixed_name),
-            })
-    }
-}
-
-impl McpTool {
-    /// 在当前连接上执行调用（连接须已建立；锁内取引用、锁外不持有）
-    async fn call_with_service(
-        &self,
-        request: &rmcp::model::CallToolRequestParam,
-    ) -> Result<rmcp::model::CallToolResult, String> {
-        self.service.ensure_connected().await?;
-        let service = self.service.inner.lock().await.clone();
-        let Some(service) = service else {
-            return Err("service not connected".to_string());
-        };
-        service
-            .call_tool(request.clone())
-            .await
-            .map_err(|e| e.to_string())
-    }
-}
+use super::registry::{ToolOrigin, ToolRegistry};
 
 // ─── McpManager — Manages MCP server connections ───────────────────
 
@@ -394,6 +53,8 @@ pub struct McpManager {
     /// 文件监听与配置界面可能同时触发重载：对齐串行执行，
     /// 后到的按先到的结果重新算方案
     syncing: Mutex<()>,
+    /// 每个 server 的连接、发现、调用各自的上界
+    timeouts: McpTimeouts,
 }
 
 impl Default for McpManager {
@@ -410,30 +71,28 @@ impl McpManager {
             changes,
             change_rx: Mutex::new(Some(change_rx)),
             syncing: Mutex::new(()),
+            timeouts: McpTimeouts::default(),
         }
     }
 
-    /// 订阅 server 的 tools/list_changed，并原子刷新全局 ToolRegistry。
-    pub fn spawn_refresh(self: Arc<Self>, registry: Arc<super::registry::ToolRegistry>) {
+    /// 订阅 server 的清单变化通知（tools、resources、prompts 三个面同一处），
+    /// 并原子刷新全局 ToolRegistry。
+    pub fn spawn_refresh(self: Arc<Self>, registry: Arc<ToolRegistry>) {
         tokio::spawn(async move { self.run_refresh(registry).await });
     }
 
-    async fn run_refresh(self: Arc<Self>, registry: Arc<super::registry::ToolRegistry>) {
+    async fn run_refresh(self: Arc<Self>, registry: Arc<ToolRegistry>) {
         let Some(mut changes) = self.change_rx.lock().await.take() else {
             return;
         };
         while let Some(server) = changes.recv().await {
             if let Err(error) = self.refresh_server(&server, &registry).await {
-                tracing::warn!("MCP server '{server}' 工具列表刷新失败: {error}");
+                tracing::warn!("MCP server '{server}' 清单刷新失败: {error}");
             }
         }
     }
 
-    async fn refresh_server(
-        &self,
-        server: &str,
-        registry: &super::registry::ToolRegistry,
-    ) -> Result<(), String> {
+    async fn refresh_server(&self, server: &str, registry: &ToolRegistry) -> Result<(), String> {
         let handle = {
             let servers = self.servers.read().unwrap_or_else(|e| e.into_inner());
             servers
@@ -442,8 +101,8 @@ impl McpManager {
                 .map(|(_, handle)| handle.clone())
         }
         .ok_or_else(|| "server is not installed".to_string())?;
-        let discovered = handle.discover().await?;
-        let (tools, verdicts) = build_tools(server, &handle, discovered);
+        let catalog = capabilities::discover(&handle).await?;
+        let (tools, verdicts) = capabilities::build_tools(server, &handle, catalog);
         registry.replace_mcp_tools(server, tools, verdicts)
     }
 
@@ -454,11 +113,13 @@ impl McpManager {
     /// - 新加的：连接并装进注册表
     /// - 没变的：原样保留，连接不动
     ///
-    /// 单个 server 失败不影响其余，返回没对齐成功的 server 与原因
+    /// 单个 server 失败不影响其余，返回没对齐成功的 server 与原因。
+    /// 每个 server 的等待都有上界（握手与发现各自的常量），所以整体耗时上界是
+    /// 「server 数 × 单源上界」，不是无穷
     pub async fn sync(
         &self,
         desired: &[McpServerConfig],
-        registry: &super::registry::ToolRegistry,
+        registry: &ToolRegistry,
     ) -> Vec<(String, String)> {
         let _serial = self.syncing.lock().await;
         let current: Vec<McpServerConfig> = self
@@ -508,7 +169,7 @@ impl McpManager {
 
     /// 断开并移除一个 server。先退役再断开：旧工具快照里的调用不会把它
     /// 重连回来；最后才把整组工具移出注册表
-    async fn remove_server(&self, name: &str, registry: &super::registry::ToolRegistry) {
+    async fn remove_server(&self, name: &str, registry: &ToolRegistry) {
         let handle = {
             let mut servers = self.servers.write().unwrap_or_else(|e| e.into_inner());
             let Some(index) = servers.iter().position(|(config, _)| config.name == name) else {
@@ -518,29 +179,30 @@ impl McpManager {
         };
         handle.retire();
         handle.disconnect().await;
-        registry.remove_origin(&super::registry::ToolOrigin::Mcp {
+        registry.remove_origin(&ToolOrigin::Mcp {
             server: name.to_string(),
         });
         tracing::info!("MCP server '{name}' disconnected and removed");
     }
 
-    /// 按配置新建一个 server：握手、发现工具、整组装进注册表。
+    /// 按配置新建一个 server：握手、发现清单、整组装进注册表。
     /// 装不进去（例如与别的来源重名）就连忙断开，不留一个连着却用不上的进程
     async fn install_server(
         &self,
         config: &McpServerConfig,
-        registry: &super::registry::ToolRegistry,
+        registry: &ToolRegistry,
     ) -> Result<(), String> {
-        let (handle, discovered) = Self::connect_server(config, self.changes.clone()).await?;
-        let count = discovered.len();
-        let (tools, verdicts) = build_tools(&config.name, &handle, discovered);
+        let (handle, catalog) =
+            Self::connect_server(config, self.changes.clone(), self.timeouts).await?;
+        let count = catalog.remote_tool_count();
+        let (tools, verdicts) = capabilities::build_tools(&config.name, &handle, catalog);
         if let Err(error) = registry.replace_mcp_tools(&config.name, tools, verdicts) {
             handle.retire();
             handle.disconnect().await;
             return Err(error);
         }
         tracing::info!(
-            "MCP server '{}' connected, {count} tools discovered",
+            "MCP server '{}' connected, {count} remote tools discovered",
             config.name
         );
         self.servers
@@ -550,53 +212,33 @@ impl McpManager {
         Ok(())
     }
 
-    /// 首次连接：握手 + 工具发现（重连路径不走这里——工具签名已固定）
+    /// 首次连接：握手 + 清单发现（重连路径不走这里——工具签名已固定）。
+    /// 发现失败要亲手把刚起的子进程收掉：失败的对齐不该留下一个连着的进程
     async fn connect_server(
         cfg: &McpServerConfig,
         changes: mpsc::UnboundedSender<String>,
-    ) -> Result<(Arc<McpServiceHandle>, Vec<DiscoveredTool>), String> {
-        let handler = McpChangeHandler {
-            server_name: cfg.name.clone(),
-            changes: changes.clone(),
-        };
-        let service = McpServiceHandle::connect(cfg, handler).await?;
-        let discovered = discover_tools(&service).await?;
-
-        Ok((
-            Arc::new(McpServiceHandle {
-                config: cfg.clone(),
-                inner: Mutex::new(Some(Arc::new(service))),
-                changes,
-                retired: AtomicBool::new(false),
-            }),
-            discovered,
-        ))
+        timeouts: McpTimeouts,
+    ) -> Result<(Arc<McpServiceHandle>, Catalog), String> {
+        let handler = McpChangeHandler::new(&cfg.name, changes.clone());
+        let service = McpServiceHandle::connect(cfg, handler, timeouts).await?;
+        let handle = Arc::new(McpServiceHandle::new(
+            cfg.clone(),
+            service,
+            changes,
+            timeouts,
+        ));
+        match capabilities::discover(&handle).await {
+            Ok(catalog) => Ok((handle, catalog)),
+            Err(error) => {
+                handle.retire();
+                handle.disconnect().await;
+                Err(error)
+            }
+        }
     }
 }
 
-/// 把一次发现的结果包成注册表要的形状：工具与风险提示一一对应
-fn build_tools(
-    server: &str,
-    handle: &Arc<McpServiceHandle>,
-    discovered: Vec<DiscoveredTool>,
-) -> (
-    Vec<Arc<dyn Tool>>,
-    Vec<Option<crate::agent::permission::ToolVerdict>>,
-) {
-    let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(discovered.len());
-    let mut verdicts = Vec::with_capacity(discovered.len());
-    for info in discovered {
-        let prefixed_name = format!("mcp__{server}__{}", sanitize_name(&info.original_name));
-        let tool = Arc::new(McpTool {
-            prefixed_name,
-            info,
-            service: handle.clone(),
-        });
-        verdicts.push(tool.verdict());
-        tools.push(tool);
-    }
-    (tools, verdicts)
-}
+// ─── 对齐方案 ──────────────────────────────────────────────────────
 
 /// 对齐方案。只由两个事实推出，不碰连接：现在连着哪些、配置要哪些
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -642,36 +284,11 @@ fn plan_sync(current: &[McpServerConfig], desired: &[McpServerConfig]) -> SyncPl
     plan
 }
 
-async fn discover_tools(service: &RunningMcp) -> Result<Vec<DiscoveredTool>, String> {
-    let mcp_tools = service.list_all_tools().await.map_err(|e| e.to_string())?;
-    let discovered = mcp_tools
-        .into_iter()
-        .map(|t| DiscoveredTool {
-            original_name: t.name.to_string(),
-            description: t
-                .description
-                .map(|d: Cow<'static, str>| d.to_string())
-                .unwrap_or_default(),
-            input_schema: serde_json::Value::Object((*t.input_schema).clone()),
-            destructive: t
-                .annotations
-                .as_ref()
-                .and_then(|a| a.destructive_hint)
-                .unwrap_or(false),
-            read_only: t
-                .annotations
-                .as_ref()
-                .and_then(|a| a.read_only_hint)
-                .unwrap_or(false),
-        })
-        .collect();
-    Ok(discovered)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::time::Duration;
 
     fn config(name: &str, args: &[&str]) -> McpServerConfig {
         McpServerConfig {
@@ -725,48 +342,10 @@ mod tests {
         );
     }
 
-    fn fake_env(name: &str) -> Option<String> {
-        match name {
-            "TOKEN" => Some("s3cret".to_string()),
-            "EMPTY" => Some(String::new()),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn expand_env_substitutes_placeholders() {
-        assert_eq!(
-            expand_env("Bearer ${TOKEN}", fake_env),
-            Ok("Bearer s3cret".to_string())
-        );
-        assert_eq!(
-            expand_env("${TOKEN}:${TOKEN}", fake_env),
-            Ok("s3cret:s3cret".to_string())
-        );
-        assert_eq!(
-            expand_env("no-placeholder", fake_env),
-            Ok("no-placeholder".to_string())
-        );
-        // 变量设成空串是事实，照实展开
-        assert_eq!(expand_env("${EMPTY}tail", fake_env), Ok("tail".to_string()));
-        // 没闭合的 ${ 与空名字都不是占位符，原样保留
-        assert_eq!(expand_env("a${TOKEN", fake_env), Ok("a${TOKEN".to_string()));
-        assert_eq!(expand_env("${}", fake_env), Ok("${}".to_string()));
-    }
-
-    /// 缺变量不能静默变空串：报出缺的是哪个，server 就此连不上
-    #[test]
-    fn expand_env_reports_missing_variable() {
-        assert_eq!(
-            expand_env("Bearer ${MCP_TOKEN}", fake_env),
-            Err("缺环境变量 MCP_TOKEN".to_string())
-        );
-    }
-
     /// 缺变量的 server 连不上，原因写明缺哪个变量；同一个原因在目录里查得到
     #[tokio::test]
     async fn missing_env_variable_fails_the_server_with_its_name() {
-        let registry = super::super::registry::ToolRegistry::new();
+        let registry = ToolRegistry::new();
         let manager = McpManager::new();
         let mut needs_token = config("needs-token", &[]);
         needs_token.env.insert(
@@ -797,7 +376,7 @@ mod tests {
     /// 配置里删掉之后原因也跟着走——它从没装成过，走不到「断开并移除」那条路
     #[tokio::test]
     async fn failed_server_is_retried_and_its_reason_follows_the_config() {
-        let registry = super::super::registry::ToolRegistry::new();
+        let registry = ToolRegistry::new();
         let manager = McpManager::new();
         let mut needs_token = config("needs-token", &[]);
         needs_token.env.insert(
@@ -830,6 +409,8 @@ mod tests {
         );
     }
 
+    // ─── 真实子进程链路 ────────────────────────────────────────────
+
     /// 测试用的回话 server：真实子进程、真实握手。参数不同就算配置不同
     fn echo_server(name: &str, extra_args: &[&str]) -> McpServerConfig {
         let mut args =
@@ -856,19 +437,129 @@ mod tests {
             .map(|(_, handle)| handle.clone())
     }
 
+    /// 机器上有没有 node：真实链路的用例都起这个脚本当子进程
+    async fn node_available() -> bool {
+        let ready = tokio::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .await
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        if !ready {
+            eprintln!("跳过：机器上没有 node，起不了测试用的 MCP server 脚本");
+        }
+        ready
+    }
+
+    /// 测试注入的上界：毫秒量级，用例不必等真实秒数。握手的 1 s 是 node
+    /// 冷启动（约 0.1 s）的十倍余量；调用那条路只剩一次应答，给一半就够，
+    /// 也顺带让 timeout_text 的毫秒写法被真正读到
+    fn fast_timeouts() -> McpTimeouts {
+        McpTimeouts {
+            connect: Duration::from_secs(1),
+            discover: Duration::from_secs(2),
+            call: Duration::from_millis(500),
+        }
+    }
+
+    fn manager_with_timeouts(timeouts: McpTimeouts) -> McpManager {
+        McpManager {
+            timeouts,
+            ..McpManager::new()
+        }
+    }
+
+    fn ctx() -> super::super::context::ToolContext {
+        super::super::test_support::test_ctx(std::path::Path::new("."))
+    }
+
+    /// 接受连接却不应答的 server：对齐在界内返回，它进失败表，其余 server 照常
+    /// 装上（它排在前面，失败不打断后面的）
+    #[tokio::test]
+    async fn a_silent_server_times_out_and_the_others_still_install() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = manager_with_timeouts(fast_timeouts());
+        let silent = "连接超时（1s）：server 没在界内完成 initialize 握手";
+
+        let started = std::time::Instant::now();
+        let failures = manager
+            .sync(
+                &[
+                    echo_server("silent", &["--hang=all"]),
+                    echo_server("works", &[]),
+                ],
+                &registry,
+            )
+            .await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "不应答的 server 只能花掉自己的上界: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(failures, vec![("silent".to_string(), silent.to_string())]);
+        assert!(
+            registry.get("mcp__works__echo").is_some(),
+            "排在后面的 server 照常装上"
+        );
+        assert_eq!(
+            registry
+                .source_view(&SourceId::mcp("silent"))
+                .and_then(|view| view.detail),
+            Some(silent.to_string()),
+            "失败原因要能被 source_get / 设置页读到"
+        );
+    }
+
+    /// 调用一个不应答的工具：界内返回一条失败结果，不是挂住。握手与清单都正常，
+    /// 只有 tools/call 不答——工具已经装进注册表，被调用的那一刻才卡
+    #[tokio::test]
+    async fn a_call_to_a_silent_tool_fails_instead_of_hanging() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = manager_with_timeouts(fast_timeouts());
+        let failures = manager
+            .sync(
+                &[echo_server("silent-call", &["--hang=tools/call"])],
+                &registry,
+            )
+            .await;
+        assert!(failures.is_empty(), "握手与清单都正常: {failures:?}");
+        let entry = registry
+            .get("mcp__silent-call__echo")
+            .expect("工具应装进注册表");
+
+        let started = std::time::Instant::now();
+        let result = entry
+            .tool()
+            .execute(serde_json::json!({ "text": "hi" }), &ctx())
+            .await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "调用只能花掉自己的上界: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            result.content,
+            "tools/call 超时（500ms）：server 没在界内答复"
+        );
+        assert!(result.is_error(), "{result:?}");
+    }
+
     /// 真实链路：对齐走完握手、发现、安装、重连、移除。机器上没有 node
     /// 就跑不了这个脚本，跳过并说明
     #[tokio::test]
     async fn sync_follows_the_config_against_a_real_server() {
-        let node = tokio::process::Command::new("node")
-            .arg("--version")
-            .output()
-            .await;
-        if !node.map(|output| output.status.success()).unwrap_or(false) {
-            eprintln!("跳过：机器上没有 node，起不了测试用的 MCP server 脚本");
+        if !node_available().await {
             return;
         }
-        let registry = super::super::registry::ToolRegistry::new();
+        let registry = ToolRegistry::new();
         let manager = McpManager::new();
 
         // 新加：连上并装进注册表
@@ -915,7 +606,7 @@ mod tests {
         // 删掉：断开、工具移出；旧句柄不会再把它重连回来
         let failures = manager.sync(&[echo_server("two", &[])], &registry).await;
         assert!(failures.is_empty(), "移除不应报失败: {failures:?}");
-        assert!(!registry.get("mcp__one__echo").is_some());
+        assert!(registry.get("mcp__one__echo").is_none());
         assert!(registry.get("mcp__two__echo").is_some());
         let retired = handle_of(&manager, "one");
         assert!(retired.is_none(), "删掉的 server 不该留在管理器里");
@@ -955,5 +646,311 @@ mod tests {
             registry.source_failures().is_empty(),
             "没有 server 就没有失败清单"
         );
+    }
+
+    // ─── 能力面 ────────────────────────────────────────────────────
+
+    /// 只声明 tools 的 server 不该多出资源与提示工具：能力面没声明，装了也是
+    /// 一个调用必失败的入口，徒增模型的选择成本
+    #[tokio::test]
+    async fn a_tools_only_server_gets_no_resource_or_prompt_tools() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = McpManager::new();
+        let failures = manager.sync(&[echo_server("plain", &[])], &registry).await;
+        assert!(failures.is_empty(), "{failures:?}");
+
+        assert_eq!(
+            registry.source_operations(&SourceId::mcp("plain")),
+            vec!["mcp__plain__echo"]
+        );
+        for name in [
+            "mcp__plain__list_resources",
+            "mcp__plain__read_resource",
+            "mcp__plain__list_prompts",
+            "mcp__plain__get_prompt",
+        ] {
+            assert!(registry.get(name).is_none(), "没声明能力面却装了 {name}");
+        }
+        manager.sync(&[], &registry).await;
+    }
+
+    /// 声明了 resources 与 prompts 的 server：四个导航工具都在，名字对得上。
+    /// 顺带验证 tools/list 的两页被翻完（远端工具一个都不少）
+    #[tokio::test]
+    async fn declared_capabilities_install_the_four_navigation_tools() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = McpManager::new();
+        let failures = manager
+            .sync(
+                &[echo_server("rich", &["--resources", "--pages=2"])],
+                &registry,
+            )
+            .await;
+        assert!(failures.is_empty(), "{failures:?}");
+
+        assert_eq!(
+            registry.source_operations(&SourceId::mcp("rich")),
+            vec![
+                "mcp__rich__echo-1",
+                "mcp__rich__echo-2",
+                "mcp__rich__get_prompt",
+                "mcp__rich__list_prompts",
+                "mcp__rich__list_resources",
+                "mcp__rich__read_resource",
+            ],
+            "两页远端工具 + 四个导航工具"
+        );
+        // 参数契约：读资源要 uri，取提示要 name 与 arguments
+        let read_resource = registry.get("mcp__rich__read_resource").unwrap();
+        assert_eq!(
+            read_resource.spec.input_schema["required"],
+            serde_json::json!(["uri"])
+        );
+        let get_prompt = registry.get("mcp__rich__get_prompt").unwrap();
+        assert_eq!(
+            get_prompt.spec.input_schema["required"],
+            serde_json::json!(["name"])
+        );
+        assert!(
+            get_prompt.spec.input_schema["properties"]["arguments"].is_object(),
+            "{}",
+            get_prompt.spec.input_schema
+        );
+        manager.sync(&[], &registry).await;
+    }
+
+    /// resources/list 的两页要拼起来，模板单列一段
+    #[tokio::test]
+    async fn list_resources_combines_pages_and_lists_templates() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = McpManager::new();
+        manager
+            .sync(
+                &[echo_server("pages", &["--resources", "--pages=2"])],
+                &registry,
+            )
+            .await;
+
+        let result = registry
+            .get("mcp__pages__list_resources")
+            .expect("声明了 resources 就该有这个工具")
+            .tool()
+            .execute(serde_json::json!({}), &ctx())
+            .await;
+
+        assert!(!result.is_error(), "{result:?}");
+        assert_eq!(
+            result.content,
+            "Resources (2):\n\
+             - wem://doc/1  doc-1  text/plain  第 1 页的文档\n\
+             - wem://doc/2  doc-2  text/plain  第 2 页的文档\n\
+             Resource templates (1):\n\
+             - wem://doc/{id}  doc  text/plain  按 id 取一份文档"
+        );
+        manager.sync(&[], &registry).await;
+    }
+
+    /// 文本资源直出；二进制资源落盘，上下文里只有路径
+    #[tokio::test]
+    async fn read_resource_returns_text_and_spills_blobs() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = McpManager::new();
+        manager
+            .sync(&[echo_server("res", &["--resources"])], &registry)
+            .await;
+        let tool = registry
+            .get("mcp__res__read_resource")
+            .expect("声明了 resources 就该有这个工具");
+        // 落盘进这个会话自己的目录，用例之间不打架
+        let mut ctx = ctx();
+        ctx.ident.session_id = format!("mcp-read-test-{}", uuid::Uuid::new_v4().simple());
+
+        let text = tool
+            .tool()
+            .execute(serde_json::json!({ "uri": "wem://doc/1" }), &ctx)
+            .await;
+        assert_eq!(text.content, "文档内容：wem://doc/1");
+        assert!(!text.is_error(), "{text:?}");
+
+        let blob = tool
+            .tool()
+            .execute(serde_json::json!({ "uri": "wem://blob" }), &ctx)
+            .await;
+        assert!(!blob.is_error(), "{blob:?}");
+        assert_eq!(
+            blob.content,
+            format!(
+                "(binary content saved to {} — 15 bytes, application/octet-stream, uri: wem://blob)",
+                blob_path(&ctx).display()
+            )
+        );
+        assert_eq!(
+            tokio::fs::read(blob_path(&ctx)).await.unwrap(),
+            "二进制载荷".as_bytes()
+        );
+
+        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&ctx.ident.session_id))
+            .await;
+        manager.sync(&[], &registry).await;
+    }
+
+    /// 会话工具目录里唯一的落盘文件（用例把它当「这次 blob 落在哪」）
+    fn blob_path(ctx: &super::super::context::ToolContext) -> std::path::PathBuf {
+        let dir = wem_protocol::paths::session_dir(&ctx.ident.session_id).join("tools");
+        let mut entries = std::fs::read_dir(&dir)
+            .unwrap_or_else(|error| panic!("落盘目录 {} 读不到: {error}", dir.display()));
+        let path = entries
+            .next()
+            .expect("blob 应落盘")
+            .expect("目录项可读")
+            .path();
+        assert!(entries.next().is_none(), "只该有一个落盘文件: {path:?}");
+        path
+    }
+
+    /// 带参数取提示：server 渲染的结果原样回来
+    #[tokio::test]
+    async fn get_prompt_renders_arguments() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = McpManager::new();
+        manager
+            .sync(&[echo_server("pr", &["--resources"])], &registry)
+            .await;
+
+        let listed = registry
+            .get("mcp__pr__list_prompts")
+            .expect("声明了 prompts 就该有这个工具")
+            .tool()
+            .execute(serde_json::json!({}), &ctx())
+            .await;
+        assert_eq!(
+            listed.content,
+            "Prompts (2):\n\
+             - review — 审阅一段代码 — arguments: code (required)\n\
+             - daily — 没有参数的提示"
+        );
+
+        let rendered = registry
+            .get("mcp__pr__get_prompt")
+            .expect("声明了 prompts 就该有这个工具")
+            .tool()
+            .execute(
+                serde_json::json!({ "name": "review", "arguments": { "code": "fn main() {}" } }),
+                &ctx(),
+            )
+            .await;
+        assert_eq!(
+            rendered.content,
+            "审阅一段代码\n\n[user]\n请审阅：fn main() {}"
+        );
+        assert!(!rendered.is_error(), "{rendered:?}");
+        manager.sync(&[], &registry).await;
+    }
+
+    /// server 一直回 nextCursor：翻页到上界就收手，把原因交给模型；
+    /// 连接不受影响，同一个 server 的其他工具照常可用
+    #[tokio::test]
+    async fn an_endless_cursor_stops_at_the_page_cap() {
+        if !node_available().await {
+            return;
+        }
+        let registry = ToolRegistry::new();
+        let manager = McpManager::new();
+        let failures = manager
+            .sync(
+                &[echo_server("endless", &["--resources", "--endless"])],
+                &registry,
+            )
+            .await;
+        assert!(failures.is_empty(), "{failures:?}");
+
+        let result = registry
+            .get("mcp__endless__list_resources")
+            .unwrap()
+            .tool()
+            .execute(serde_json::json!({}), &ctx())
+            .await;
+        assert_eq!(
+            result.content,
+            "resources/list 翻了 100 页还没到底：server 一直在回 nextCursor，翻页到此为止"
+        );
+        assert!(result.is_error(), "{result:?}");
+
+        let echo = registry
+            .get("mcp__endless__echo")
+            .unwrap()
+            .tool()
+            .execute(serde_json::json!({ "text": "还是好的" }), &ctx())
+            .await;
+        assert_eq!(echo.content, "还是好的");
+        manager.sync(&[], &registry).await;
+    }
+
+    /// resources 与 prompts 的清单变化通知都触发该 server 的重发现：
+    /// server 换了清单并推一条通知，注册表里的工具说明随之更新
+    #[tokio::test]
+    async fn list_changed_notifications_refresh_the_server_catalog() {
+        if !node_available().await {
+            return;
+        }
+        for face in ["resources", "prompts"] {
+            let registry = Arc::new(ToolRegistry::new());
+            let manager = Arc::new(McpManager::new());
+            manager.clone().spawn_refresh(registry.clone());
+            let server = format!("notify-{face}");
+            let notify = format!("--notify={face}");
+            let failures = manager
+                .sync(
+                    &[echo_server(&server, &["--resources", &notify])],
+                    &registry,
+                )
+                .await;
+            assert!(failures.is_empty(), "{failures:?}");
+
+            let mut changes = registry.subscribe_changes();
+            let before = registry.generation();
+            let echo = format!("mcp__{server}__echo");
+            let call = registry
+                .get(&echo)
+                .expect("远端工具应装进注册表")
+                .tool()
+                .execute(serde_json::json!({ "text": "go" }), &ctx())
+                .await;
+            assert_eq!(call.content, "go");
+
+            // 刷新是异步的：等注册表的这次改动，不 sleep
+            let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+                while registry.generation() <= before {
+                    changes.recv().await.expect("注册表变更通道应还活着");
+                }
+            })
+            .await;
+            assert!(refreshed.is_ok(), "{face}/list_changed 没触发刷新");
+            assert!(
+                registry
+                    .get(&echo)
+                    .expect("刷新后工具还在")
+                    .spec
+                    .description
+                    .contains("清单已刷新"),
+                "{face}/list_changed 触发的刷新没读到新清单"
+            );
+            manager.sync(&[], &registry).await;
+        }
     }
 }
