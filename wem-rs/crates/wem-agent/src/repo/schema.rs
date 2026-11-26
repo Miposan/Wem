@@ -23,7 +23,7 @@
 //!
 //! | 关系 | 应用层在哪保证 |
 //! |------|----------------|
-//! | sessions / agents → agent_messages / agent_history_ops / agent_inputs / background_tasks | repo/session_repo.rs 的 delete_session_facts、repo/agent_repo.rs 的 release_agent |
+//! | sessions / agents → agent_messages / agent_history_ops / agent_inputs / background_tasks | repo/session_repo/purge.rs 的 delete_session_facts、repo/agent_repo.rs 的 release_agent |
 //!
 //! 补约束的迁移（未做）：建带外键的新表 → 拷数据（顺带清孤儿行）→ 删旧表 →
 //! 改名 → 重建索引，全程一个事务，由 PRAGMA user_version 判版本触发——这套版本
