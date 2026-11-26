@@ -103,12 +103,11 @@ pub(crate) fn decide(view: View<'_>) -> CompactStep {
     // 手段一：机械折叠。够不够小的判据是「压完离压缩线还得差一个热区的余量」，
     // 下一步再长一屏也不会立刻又触线。按比例判（≤ 原来的 3/4）压完可能仍贴着
     // 线，于是每一步都压一次、缓存每步失效
-    if !view.progress.folded {
-        if let Some(plan) = masking::plan(view.messages, cutoff) {
-            if plan.after_tokens + hot <= line {
-                return CompactStep::Mechanical(plan);
-            }
-        }
+    if !view.progress.folded
+        && let Some(plan) = masking::plan(view.messages, cutoff)
+        && plan.after_tokens + hot <= line
+    {
+        return CompactStep::Mechanical(plan);
     }
     // 手段二：同一段交给摘要
     match view.summary_gate {

@@ -134,16 +134,25 @@ pub(super) fn summary_target_tokens(context_budget: u32) -> u32 {
     context_budget / 2
 }
 
+/// 热区的下限：低于它一个并行工具批就能把热区占满（单条工具结果的上限是窗口的
+/// 5%，一批最多 MAX_TOOL_CONCURRENCY 条），压完当场又贴回线上
+const HOT_WINDOW_FLOOR_TOKENS: u32 = 8_000;
+
 /// 热区：从历史尾部往回收算的 token 窗口。热区之前的内容是压缩范围，
 /// 热区边界就是范围边界——机械摘要与 LLM 摘要共用这份口径。
 ///
-/// 它不是独立参数：压缩线之上的工作空间就是热区，这样「压完剩下的正好是
-/// 热区」，两个数说的是同一件事，不给第二个旋钮。夹取只为极端窗口兜底：
-/// 小窗口不能让热区细到一屏都装不下，大窗口也不必让「最近不可压」比缓存块大
+/// 比例不是新旋钮：压缩线之上的工作空间就是热区，热区 = 窗口 − 压缩线（默认
+/// 阈值 0.85 → 窗口的 15%），两个数说的是同一件事。于是「压完离压缩线还差一个
+/// 热区」等价于「压完落在窗口的 70%」——这点余量够下一步再跑一轮工具而不立刻
+/// 回线，也正是 decide 里那条入闸条件。
+///
+/// 只夹下限，不设上限：绝对上限与窗口无关，1M 窗口上热区会只剩 3.2%，落点上限
+/// 被抬到 81.8%，等于根本没留余量（原来那个 32k 就是这么来的）。下限只为小窗口
+/// 兜底：32k 窗口的 15% 只有 4.8k，细到一个并行工具批就占满
 pub(super) fn hot_window_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
     context_budget
         .saturating_sub(compact_line_tokens(context_budget, compact_threshold))
-        .clamp(8_000, 32_000)
+        .max(HOT_WINDOW_FLOOR_TOKENS)
 }
 
 #[cfg(test)]
@@ -168,17 +177,23 @@ mod tests {
         assert_eq!(summary_target_tokens(32_000), 16_000);
     }
 
-    /// 热区由压缩线推导，不给第二个旋钮：阈值 85% → 热区 = 窗口的 15%
+    /// 热区跟着窗口走，没有绝对上限：比例由压缩线推出（阈值 0.85 → 15%）。
+    /// 1M 窗口的热区是 150k 而不是原来的 32k——32k 在 1M 上只占 3.2%，落点上限
+    /// 被抬到 81.8%，等于没留余量
     #[test]
-    fn hot_window_follows_the_compact_line() {
+    fn hot_window_follows_the_window_without_a_cap() {
         assert_eq!(hot_window_tokens(200_000, 0.85), 30_000, "15% of 200k");
-        // 夹取只为极端窗口兜底：小窗口不细于一屏、大窗口不粗于缓存块
-        assert_eq!(hot_window_tokens(32_000, 0.85), 8_000, "小窗口取 8k 下限");
-        assert_eq!(
-            hot_window_tokens(4_000_000, 0.85),
-            32_000,
-            "大窗口取 32k 上限"
-        );
+        assert_eq!(hot_window_tokens(1_000_000, 0.85), 150_000, "15% of 1M");
+        assert_eq!(hot_window_tokens(4_000_000, 0.85), 600_000);
+        // 阈值变了比例跟着变：0.9 时热区就是 10%（同一个式子，不给第二个旋钮）
+        assert_eq!(hot_window_tokens(200_000, 0.9), 20_000);
+    }
+
+    /// 小窗口走下限：32k 的 15% 只有 4.8k，细到一个并行工具批就能占满
+    #[test]
+    fn hot_window_floors_out_on_a_small_window() {
+        assert_eq!(hot_window_tokens(32_000, 0.85), HOT_WINDOW_FLOOR_TOKENS);
+        assert_eq!(hot_window_tokens(16_000, 0.85), HOT_WINDOW_FLOOR_TOKENS);
     }
 
     fn assistant_tool_call(id: &str) -> Message {

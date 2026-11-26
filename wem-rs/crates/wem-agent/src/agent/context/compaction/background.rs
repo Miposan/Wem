@@ -64,7 +64,7 @@ async fn run(
             &messages,
             Some(&request),
             job.provider.as_ref(),
-            request.keep_tail,
+            request.keep_tail_messages,
         ) => Some(r),
     };
     let mut guard = cm.lock().await;

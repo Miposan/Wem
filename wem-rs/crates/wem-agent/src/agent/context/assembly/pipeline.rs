@@ -175,7 +175,7 @@ pub(crate) async fn assemble(
     let summary_request = |system: &str, keep_tail_messages: usize| SummaryRequest {
         system: system.to_string(),
         tools: latest_tools.defs().to_vec(),
-        keep_tail: keep_tail_messages,
+        keep_tail_messages,
     };
     // ── ③ 压缩线：触线就压 ───────────────────────────────────────
     // 两件事各收一处：占了多少只有 ContextUsage::used 一个出口（每圈重新组装后

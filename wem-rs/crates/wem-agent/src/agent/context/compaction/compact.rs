@@ -29,8 +29,9 @@ const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) struct SummaryRequest {
     pub(crate) system: String,
     pub(crate) tools: Vec<crate::agent::provider::ToolDef>,
-    /// 保留尾部条数 = 消息总数 − 被压缩的条数（范围由热区定）
-    pub(crate) keep_tail: usize,
+    /// 保留尾部的消息条数 = 消息总数 − 被压缩的条数（范围由热区定）。
+    /// 单位写进名字：这个数是消息条数，不是工作单元数
+    pub(crate) keep_tail_messages: usize,
 }
 
 /// LLM 摘要（生成失败返回 Err 带原因；历史保持原样）
@@ -41,13 +42,14 @@ pub(crate) async fn summarize(
     messages: &[Message],
     prefix: Option<&SummaryRequest>,
     provider: &dyn Provider,
-    keep_tail: usize,
+    keep_tail_messages: usize,
 ) -> Result<MessageFold, String> {
     let (system, tools) = match prefix {
         Some(prefix) => (prefix.system.as_str(), prefix.tools.as_slice()),
         None => ("", &[][..]),
     };
-    let Some((old_messages, retained_tail)) = select_compact_split(messages, keep_tail) else {
+    let Some((old_messages, retained_tail)) = select_compact_split(messages, keep_tail_messages)
+    else {
         return Err("工作单元太少，无需压缩".to_string());
     };
 
@@ -150,10 +152,10 @@ pub(crate) async fn compact(
     cm.invalidate_compact();
     let messages: Vec<Message> = cm.messages().to_vec();
     // 自动压缩的范围由热区定（随请求带过来）；手动 /compact 没有范围，退回策略值
-    let keep_tail = prefix
-        .map(|prefix| prefix.keep_tail)
+    let keep_tail_messages = prefix
+        .map(|prefix| prefix.keep_tail_messages)
         .unwrap_or_else(|| cm.policy().compact_keep_tail);
-    let fold = summarize(&messages, prefix, provider, keep_tail).await?;
+    let fold = summarize(&messages, prefix, provider, keep_tail_messages).await?;
     // 摘要期间 cm 被独占借用，视图长度不可能变化：过期（判据在 apply_compact
     // 一处判）在这里必然不成立，故不设分支——过期就该在写账本之前被拦下，
     // 而不是写完再报错
