@@ -12,7 +12,7 @@ use syntect::highlighting::{
 };
 use syntect::parsing::SyntaxSet;
 
-use crate::ui::theme;
+use crate::ui::base::theme;
 
 // ─── syntect 全局 ──────────────────────────────────────────────
 

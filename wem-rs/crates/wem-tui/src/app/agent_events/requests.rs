@@ -8,8 +8,8 @@ use wem_protocol::agent::event::{QuestionReply, QuestionResolution};
 use wem_protocol::agent::permission::ApprovalDecision;
 use wem_protocol::agent::run::InboundSource;
 
-use crate::app::agent_comm::Outgoing;
 use crate::app::async_ops::BackendCommand;
+use crate::app::root::agent_comm::Outgoing;
 use crate::app::{App, AppPhase, ChatEntry};
 
 impl App {
@@ -110,7 +110,7 @@ impl App {
 
     /// 提问答案在按键 / 自动解析处立即提交；single-flight 防止同一 ctx 重复发送。
     pub(crate) fn request_question_answer(&mut self) {
-        use crate::app::agent_comm::QuestionAnswer;
+        use crate::app::root::agent_comm::QuestionAnswer;
         if self.phase == AppPhase::Cancelling {
             return;
         }
@@ -162,7 +162,7 @@ impl App {
         }
         // 标 Auto 而不是 Picked：填进去的是推荐项，不是用户的选择
         let answers = q.auto_resolve_answers();
-        q.submitted = Some(crate::app::agent_comm::QuestionAnswer::Auto(answers));
+        q.submitted = Some(crate::app::root::agent_comm::QuestionAnswer::Auto(answers));
     }
 
     /// 提问是否在自动解决倒计时中（run.rs 的 animating 判定）
@@ -235,7 +235,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::agent_comm::QueuedInput;
+    use crate::app::root::agent_comm::QueuedInput;
     use crate::test_support::test_app;
     use std::time::Duration;
 
@@ -264,8 +264,8 @@ mod tests {
     /// 用户可再提交；single-flight 结束后才允许下一次提交。
     #[tokio::test]
     async fn question_send_failure_returns_to_answering() {
-        use crate::app::agent_comm::{PendingQuestionCtx, QuestionAnswer};
         use crate::app::async_ops::{BackendCommand, CommandBus};
+        use crate::app::root::agent_comm::{PendingQuestionCtx, QuestionAnswer};
         use wem_protocol::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
@@ -322,8 +322,8 @@ mod tests {
     /// 「用户选了推荐项」在模型和历史眼里必须分得开
     #[tokio::test]
     async fn auto_resolve_marks_reply_as_auto() {
-        use crate::app::agent_comm::QuestionAnswer;
         use crate::app::async_ops::BackendCommand;
+        use crate::app::root::agent_comm::QuestionAnswer;
 
         let mut app = test_app().await;
         let mut ctx = crate::test_support::question_ctx();

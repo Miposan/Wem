@@ -18,7 +18,10 @@ use crate::app::chat::{
 };
 use crate::app::render_cache::Layout;
 use crate::app::{App, ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus};
-use crate::ui::{layout, streaming, text, theme};
+use crate::ui::base::layout;
+use crate::ui::base::text;
+use crate::ui::base::theme;
+use crate::ui::chat::streaming;
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     // 空对话的欢迎卡（新会话首屏引导；不进消息流，第一条消息发出即消失。

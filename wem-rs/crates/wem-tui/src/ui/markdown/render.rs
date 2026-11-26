@@ -7,7 +7,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::code::render_code_block;
 use super::parse::{MdBlock, ParsedMarkdown};
 use super::table::render_table;
-use crate::ui::theme;
+use crate::ui::base::theme;
 
 // ─── Render（宽度感知）──────────────────────────────────────────
 
@@ -303,9 +303,9 @@ fn main() {
 ";
         for chat_width in [20usize, 24, 40, 80] {
             // 实际口径：markdown 渲染宽 = 聊天区宽 - gutter（见 streaming::body_width）
-            let md_width = crate::ui::streaming::body_width(chat_width);
+            let md_width = crate::ui::chat::streaming::body_width(chat_width);
             let mut md = render_parsed(&parse(text), md_width);
-            crate::ui::streaming::apply_gutter(&mut md, true);
+            crate::ui::chat::streaming::apply_gutter(&mut md, true);
             for line in &md {
                 assert!(
                     line.width() <= chat_width,

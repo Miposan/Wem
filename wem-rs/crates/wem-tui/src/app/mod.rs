@@ -16,7 +16,7 @@
 //! 顶层另有 tool_display.rs：工具展示语义表（ui 也从这里取，方向单一）。
 //! 命令表在 tui 根 commands.rs。
 //!
-//! 各子目录的模块同时按搬家前的路径转出，`crate::app::X` 的既有引用不必改。
+//! 引用一律走真路径（`crate::app::root::env` 这种），不另立搬家前的别名。
 
 pub mod agent_events;
 pub mod async_ops;
@@ -31,16 +31,8 @@ pub mod session;
 pub mod tool_display;
 pub mod units;
 
-// ─── 搬家前的模块路径（crate::app::<mod>）转出 ──────────────────
-
-pub use chat::stream_pacer;
-pub use overlay::config_form;
-pub use root::{agent_comm, env};
-pub use session::ops as session_ops;
-
 // ─── 名字转出 ───────────────────────────────────────────────
 
-pub use chat::stream_pacer::StreamPacer;
 pub use chat::{
     ChatEntry, ChatState, ChatView, ScrollState, ThinkingKey, ToolCallStatus, args_description,
     project_message, summarize_args,

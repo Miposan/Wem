@@ -24,7 +24,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
-use crate::ui::theme;
+use crate::ui::base::theme;
 
 /// 排队区高度（行数）：无排队 = 0；否则 2（首行摘要 + 次行最近一条）
 pub fn height(app: &App) -> u16 {
@@ -82,7 +82,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(vec![
             Span::styled("   ", Style::default()),
             Span::styled(
-                crate::ui::text::truncate_width(&flat, budget),
+                crate::ui::base::text::truncate_width(&flat, budget),
                 Style::default().fg(theme::inactive()),
             ),
         ]));
@@ -92,7 +92,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 }
 
 /// 排队区只列用户输入：机器事件在服务端同样排队，但不可撤回、也不进对话流
-fn user_inputs(app: &App) -> Vec<&crate::app::agent_comm::QueuedInput> {
+fn user_inputs(app: &App) -> Vec<&crate::app::root::agent_comm::QueuedInput> {
     app.agent
         .queued_inputs
         .iter()
@@ -119,8 +119,8 @@ mod tests {
     }
 
     /// 排队条目夹具：用户输入（最常用的一条来源）
-    fn queued(id: &str, text: &str) -> crate::app::agent_comm::QueuedInput {
-        crate::app::agent_comm::QueuedInput {
+    fn queued(id: &str, text: &str) -> crate::app::root::agent_comm::QueuedInput {
+        crate::app::root::agent_comm::QueuedInput {
             id: id.to_string(),
             text: text.to_string(),
             source: wem_protocol::agent::run::InboundSource::User,
@@ -152,7 +152,7 @@ mod tests {
         let mut app = test_app().await;
         app.agent
             .queued_inputs
-            .push(crate::app::agent_comm::QueuedInput {
+            .push(crate::app::root::agent_comm::QueuedInput {
                 id: "t1".into(),
                 text: "background task completed".into(),
                 source: wem_protocol::agent::run::InboundSource::Task { id: "t1".into() },

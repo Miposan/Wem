@@ -14,7 +14,7 @@ use wem_protocol::agent::session::SessionRoster;
 #[cfg(test)]
 use wem_protocol::agent::run::InboundSource;
 
-use crate::app::agent_comm::QueuedInput;
+use crate::app::root::agent_comm::QueuedInput;
 use crate::app::{App, AppPhase, ChatEntry};
 
 /// 取消硬超时：Cancelling 超过此时长仍未收到 Done/Error，强制回 Idle
@@ -470,20 +470,21 @@ impl App {
                 self.phase = AppPhase::WaitingQuestion;
                 self.context_view.close();
                 let n = questions.len();
-                self.agent.pending_question = Some(crate::app::agent_comm::PendingQuestionCtx {
-                    questions,
-                    current: 0,
-                    cursor: 0,
-                    selected: vec![Vec::new(); n],
-                    custom: vec![None; n],
-                    typing: false,
-                    auto_resolution_ms,
-                    auto_resolve_at: auto_resolution_ms
-                        .map(|ms| Instant::now() + Duration::from_millis(ms)),
-                    interacted: false,
-                    submitted: None,
-                    confirm_armed: false,
-                });
+                self.agent.pending_question =
+                    Some(crate::app::root::agent_comm::PendingQuestionCtx {
+                        questions,
+                        current: 0,
+                        cursor: 0,
+                        selected: vec![Vec::new(); n],
+                        custom: vec![None; n],
+                        typing: false,
+                        auto_resolution_ms,
+                        auto_resolve_at: auto_resolution_ms
+                            .map(|ms| Instant::now() + Duration::from_millis(ms)),
+                        interacted: false,
+                        submitted: None,
+                        confirm_armed: false,
+                    });
                 self.main.scroll.auto_follow = true;
             }
             AgentEvent::RunSettled { .. } => {
@@ -589,7 +590,7 @@ mod tests {
                 text: "[sub agent 检索员] 找到了三个候选".into(),
             }],
         );
-        let rebuilt = crate::app::session_ops::rebuild_entries(&[persisted]);
+        let rebuilt = crate::app::session::ops::rebuild_entries(&[persisted]);
         assert!(
             matches!(rebuilt.last(), Some(ChatEntry::SystemInfo { text }) if text == expected),
             "重建路径应投影出同样的条目"

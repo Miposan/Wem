@@ -13,7 +13,8 @@ use unicode_width::UnicodeWidthStr;
 use super::view::LineTarget;
 use crate::app::tool_display::{is_edit_tool, is_known, is_shell_tool};
 use crate::app::{ChatEntry, ChatState, ToolCallStatus};
-use crate::ui::{text, theme};
+use crate::ui::base::text;
+use crate::ui::base::theme;
 
 // ─── 工具卡渲染（单卡 + 探索组）────────────────────────────────
 
@@ -639,7 +640,7 @@ mod tests {
 
     use super::super::view::{LogicalLines, build_entries_lines};
     use crate::test_support::test_app;
-    use crate::ui::layout;
+    use crate::ui::base::layout;
     use ratatui::layout::Rect;
 
     #[test]

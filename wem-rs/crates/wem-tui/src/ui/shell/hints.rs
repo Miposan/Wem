@@ -10,9 +10,9 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::app::config_form::ConfigStage;
+use crate::app::overlay::config_form::ConfigStage;
 use crate::app::{App, OverlayKind};
-use crate::ui::theme;
+use crate::ui::base::theme;
 
 /// 一条提示：键 + 说明
 pub type Hint = (&'static str, &'static str);

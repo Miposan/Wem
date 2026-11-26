@@ -286,7 +286,7 @@ mod tests {
         // 像素级：再渲染一帧，选区行应铺上选区底色（数据有、画面没有也是 bug）
         term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
         let buf = term.backend().buffer();
-        let select_bg = crate::ui::theme::select_bg();
+        let select_bg = crate::ui::base::theme::select_bg();
         let painted = (ca.y..=ca.y)
             .any(|row| (ca.x..ca.x + 40).any(|x| buf[(x, row)].style().bg == Some(select_bg)));
         assert!(painted, "选区应在画面上铺出选区底色");

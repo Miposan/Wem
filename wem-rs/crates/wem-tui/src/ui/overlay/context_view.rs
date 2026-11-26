@@ -20,10 +20,12 @@ use wem_protocol::agent::{
     message::{ContentBlock, Message, MessageKind},
 };
 
-use crate::app::env::{CONTEXT_CRIT_PCT, CONTEXT_WARN_PCT};
+use crate::app::root::env::{CONTEXT_CRIT_PCT, CONTEXT_WARN_PCT};
 use crate::app::{ContextSection, ContextViewState};
 
-use crate::ui::{hints, text, theme};
+use crate::ui::base::text;
+use crate::ui::base::theme;
+use crate::ui::shell::hints;
 
 pub fn render(f: &mut Frame, state: &mut ContextViewState) {
     let area = f.area();
@@ -251,7 +253,7 @@ fn push_environment_heading(lines: &mut Vec<Line<'static>>, title: &str, meta: O
 
 fn push_text(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
     for line in text.lines() {
-        lines.extend(crate::ui::layout::wrap_line(
+        lines.extend(crate::ui::base::layout::wrap_line(
             &Line::from(Span::styled(
                 format!("    {line}"),
                 Style::default().fg(theme::text()),

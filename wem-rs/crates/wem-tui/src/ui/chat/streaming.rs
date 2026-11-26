@@ -19,7 +19,10 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::chat::{FenceRender, StreamingRender};
-use crate::ui::{layout, markdown, text, theme};
+use crate::ui::base::layout;
+use crate::ui::base::text;
+use crate::ui::base::theme;
+use crate::ui::markdown;
 
 /// 助手正文的行首 gutter：首行状态点、续行同宽空格（正文统一从第 3 列起）
 const GUTTER_FIRST: &str = "● ";
@@ -405,7 +408,7 @@ mod tests {
             .filter(|l| {
                 l.spans
                     .iter()
-                    .any(|s| s.style.bg == Some(crate::ui::theme::code_bg()))
+                    .any(|s| s.style.bg == Some(crate::ui::base::theme::code_bg()))
             })
             .map(Line::width)
             .collect();

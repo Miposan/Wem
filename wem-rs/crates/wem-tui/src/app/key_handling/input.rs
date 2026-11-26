@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use crate::app::agent_comm::{FreeText, Outgoing};
-use crate::app::config_form::ConfigStage;
+use crate::app::overlay::config_form::ConfigStage;
+use crate::app::root::agent_comm::{FreeText, Outgoing};
 use crate::app::{App, AppPhase, Modal, ObserveTarget, OverlayKind};
 
 /// 单行语义的文本归一：换行与回车压成空格（过滤词 / 字段值 / 单行答案共用）
@@ -174,8 +174,8 @@ impl App {
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use crate::app::agent_comm::FreeText;
     use crate::app::async_ops::BackendCommand;
+    use crate::app::root::agent_comm::FreeText;
     use crate::app::{AppPhase, ChatEntry, ObserveTarget, OverlayKind};
     use crate::test_support::{ctrl, key, question_ctx, test_app};
 

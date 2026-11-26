@@ -4,7 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::App;
-use crate::app::agent_comm::{FreeText, PendingQuestionCtx, QuestionAnswer};
+use crate::app::root::agent_comm::{FreeText, PendingQuestionCtx, QuestionAnswer};
 
 /// 切换某题的选中项（多选勾选/取消）
 fn toggle_selected(sel: &mut Vec<usize>, idx: usize) {
@@ -41,7 +41,7 @@ fn commit_or_arm(q: &mut PendingQuestionCtx, submit: &mut Option<QuestionAnswer>
 
 /// 切到相邻题：只动游标（答案本来就按题存在数组里，回看不丢任何一题）。
 /// 到边界无操作——不回绕，避免「一路回车到底再回车又回第一题」的意外
-fn switch_question(q: &mut crate::app::agent_comm::PendingQuestionCtx, next: bool) {
+fn switch_question(q: &mut crate::app::root::agent_comm::PendingQuestionCtx, next: bool) {
     let target = if next {
         q.current + 1
     } else {
@@ -57,7 +57,7 @@ fn switch_question(q: &mut crate::app::agent_comm::PendingQuestionCtx, next: boo
 
 /// 进入「其它」自由文本输入态：建编辑位（没有则新建）、光标置尾（接着打字即
 /// 追加），并置 typing。空格 / Enter 落在「其它…」项时调用
-fn enter_free_text(q: &mut crate::app::agent_comm::PendingQuestionCtx, cur: usize) {
+fn enter_free_text(q: &mut crate::app::root::agent_comm::PendingQuestionCtx, cur: usize) {
     let ft = q.custom[cur].get_or_insert_with(FreeText::new);
     ft.move_to_end();
     q.typing = true;
@@ -219,7 +219,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use crate::app::AppPhase;
-    use crate::app::agent_comm::QuestionAnswer;
+    use crate::app::root::agent_comm::QuestionAnswer;
     use crate::test_support::{key, question_ctx, test_app};
 
     // ─── ask_user 升级：单选 / 多选 / 「其它」自由文本 / id 映射 ───

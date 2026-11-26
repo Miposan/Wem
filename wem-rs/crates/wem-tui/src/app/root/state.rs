@@ -6,9 +6,11 @@
 use std::sync::Arc;
 
 use super::{AgentComm, EnvInfo};
+use crate::app::overlay::config_form;
+use crate::app::session::ops as session_ops;
 use crate::app::{
     ChatEntry, ChatState, ChatView, ContextViewState, InputState, LandingState, ObserveTarget,
-    OverlayState, ScrollState, UnitsState, async_ops, config_form, session_ops,
+    OverlayState, ScrollState, UnitsState, async_ops,
 };
 
 // ─── 常量/枚举/辅助 ─────────────────────────────────────────

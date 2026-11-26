@@ -18,7 +18,7 @@ use wem_protocol::agent::provider::{ModelInfo, ProviderInfo, WireApi};
 use wem_protocol::agent::session::{RosterEntry, SessionRoster};
 
 use crate::app::App;
-use crate::app::agent_comm::PendingQuestionCtx;
+use crate::app::root::agent_comm::PendingQuestionCtx;
 use crate::daemon_api::DaemonApi;
 use crate::memory_daemon::MemoryDaemon;
 

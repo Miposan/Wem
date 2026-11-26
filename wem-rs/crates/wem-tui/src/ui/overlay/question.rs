@@ -16,8 +16,8 @@
 
 use crate::app::App;
 use crate::app::input::wrap_rows;
-use crate::ui::text::{fill_bg, truncate_width};
-use crate::ui::theme;
+use crate::ui::base::text::{fill_bg, truncate_width};
+use crate::ui::base::theme;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -388,29 +388,29 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                 "再次提交".to_string()
             };
             push("Enter", &desc, theme::success());
-            let (k, d) = crate::ui::hints::QUESTION_BACK;
+            let (k, d) = crate::ui::shell::hints::QUESTION_BACK;
             push(k, d, theme::error());
         } else if typing {
-            let (k, d) = crate::ui::hints::QUESTION_EDIT;
+            let (k, d) = crate::ui::shell::hints::QUESTION_EDIT;
             push(k, d, theme::accent());
-            let (k, d) = crate::ui::hints::QUESTION_SUBMIT;
+            let (k, d) = crate::ui::shell::hints::QUESTION_SUBMIT;
             push(k, d, theme::success());
-            let (k, d) = crate::ui::hints::QUESTION_BACK;
+            let (k, d) = crate::ui::shell::hints::QUESTION_BACK;
             push(k, d, theme::error());
         } else {
-            let (k1, d1) = crate::ui::hints::QUESTION_SELECT;
+            let (k1, d1) = crate::ui::shell::hints::QUESTION_SELECT;
             push(k1, d1, theme::accent());
             if question.multi_select {
-                let (k, d) = crate::ui::hints::QUESTION_TOGGLE;
+                let (k, d) = crate::ui::shell::hints::QUESTION_TOGGLE;
                 push(k, d, theme::accent());
             }
             if q.questions.len() > 1 {
-                let (k, d) = crate::ui::hints::QUESTION_SWITCH;
+                let (k, d) = crate::ui::shell::hints::QUESTION_SWITCH;
                 push(k, d, theme::accent());
             }
-            let (k2, d2) = crate::ui::hints::QUESTION_CONFIRM;
+            let (k2, d2) = crate::ui::shell::hints::QUESTION_CONFIRM;
             push(k2, d2, theme::success());
-            let (k3, d3) = crate::ui::hints::QUESTION_SKIP;
+            let (k3, d3) = crate::ui::shell::hints::QUESTION_SKIP;
             push(k3, d3, theme::error());
         }
         lines.push(Line::from(hint));
@@ -498,7 +498,7 @@ mod tests {
     /// 自由文本折行分段（字节区间）：短文本一段、长文本按显示宽度切、空文本一段
     #[test]
     fn free_text_wraps_by_display_width() {
-        use crate::app::agent_comm::FreeText;
+        use crate::app::root::agent_comm::FreeText;
         let mk = |t: &str, w: usize| FreeText {
             text: t.into(),
             cursor: t.len(),
@@ -532,7 +532,7 @@ mod tests {
     /// 描述保留在标签后
     #[tokio::test]
     async fn option_rows_use_check_marks_and_quiet_numbers() {
-        use crate::app::agent_comm::PendingQuestionCtx;
+        use crate::app::root::agent_comm::PendingQuestionCtx;
         let mut app = crate::test_support::test_app().await;
         app.agent.pending_question = Some(PendingQuestionCtx {
             questions: vec![wem_protocol::agent::event::UserQuestion {

@@ -280,10 +280,10 @@ pub async fn run(
             // 泵里还有字但未到放字节拍：到下一拍醒来（不靠 needs_redraw 常置
             // 来维持唤醒——那会退化成整条消息期间 60fps 全屏重绘）
             Some(
-                crate::app::stream_pacer::PACE_MIN_INTERVAL.saturating_sub(
+                crate::app::chat::stream_pacer::PACE_MIN_INTERVAL.saturating_sub(
                     last_pace
                         .map(|t| t.elapsed())
-                        .unwrap_or(crate::app::stream_pacer::PACE_MIN_INTERVAL),
+                        .unwrap_or(crate::app::chat::stream_pacer::PACE_MIN_INTERVAL),
                 ),
             )
         } else {
@@ -469,7 +469,7 @@ pub async fn run(
             && !text.trim().is_empty()
         {
             let lines = text.lines().count();
-            if let Err(e) = ui::selection::osc52_copy(&text) {
+            if let Err(e) = ui::base::selection::osc52_copy(&text) {
                 // 失败要留痕（少见且重要）——进主对话流
                 app.main.chat.push_entry(crate::app::ChatEntry::SystemInfo {
                     text: format!("复制失败：{e}"),

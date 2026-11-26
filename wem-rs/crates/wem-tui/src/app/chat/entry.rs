@@ -159,13 +159,13 @@ pub fn summarize_args(name: &str, args: &serde_json::Value) -> String {
     if name == "apply_patch"
         && let Some(patch) = args.get("patch").and_then(|v| v.as_str())
     {
-        return crate::ui::text::truncate_width(&patch_digest(patch), 60);
+        return crate::ui::base::text::truncate_width(&patch_digest(patch), 60);
     }
     // 关键参数键来自工具展示表（与审批卡同一份，键序只有一处定义）
     if let Some((_, v)) = key_arg(name, args) {
-        return crate::ui::text::truncate_width(v, 60);
+        return crate::ui::base::text::truncate_width(v, 60);
     }
-    crate::ui::text::truncate_width(&args.to_string(), 60)
+    crate::ui::base::text::truncate_width(&args.to_string(), 60)
 }
 
 /// 补丁摘要：目标文件数——单文件给路径（读起来知道改了哪儿），多文件给

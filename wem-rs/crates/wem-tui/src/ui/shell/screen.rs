@@ -13,11 +13,19 @@
 use ratatui::{Frame, layout::Rect};
 
 use crate::app::{App, ObserveTarget};
+use crate::ui::base::selection;
+use crate::ui::chat;
 use crate::ui::chat::full_visual_of;
-use crate::ui::{
-    approval, bands, chat, context_view, header, input, observe, picker, question, queue,
-    selection, units,
-};
+use crate::ui::chat::observe;
+use crate::ui::overlay::approval;
+use crate::ui::overlay::context_view;
+use crate::ui::overlay::picker;
+use crate::ui::overlay::question;
+use crate::ui::shell::bands;
+use crate::ui::shell::header;
+use crate::ui::shell::input;
+use crate::ui::shell::queue;
+use crate::ui::shell::units;
 
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
@@ -405,7 +413,7 @@ mod tests {
     #[tokio::test]
     async fn question_panel_sits_below_history() {
         use crate::app::ChatEntry;
-        use crate::app::agent_comm::PendingQuestionCtx;
+        use crate::app::root::agent_comm::PendingQuestionCtx;
         use wem_protocol::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
@@ -488,7 +496,7 @@ mod tests {
     /// 的锚点——不给光标输入法就浮错位），且长文本软折行不被截断（刚敲的字在屏上）
     #[tokio::test]
     async fn question_free_text_cursor_and_wrap() {
-        use crate::app::agent_comm::{FreeText, PendingQuestionCtx};
+        use crate::app::root::agent_comm::{FreeText, PendingQuestionCtx};
         use wem_protocol::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;

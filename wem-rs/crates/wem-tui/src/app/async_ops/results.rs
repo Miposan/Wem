@@ -4,7 +4,8 @@ use wem_protocol::agent::session::SessionSnapshot;
 
 use super::command::{BackendCommand, CommandOutcome, CommandResult};
 
-use crate::app::{App, AppPhase, ChatEntry, session_ops};
+use crate::app::session::ops as session_ops;
+use crate::app::{App, AppPhase, ChatEntry};
 
 impl App {
     /// 应用后台结果。过期会话或非 latest 结果在这里被静默丢弃。
@@ -420,7 +421,7 @@ impl App {
             }
         };
         self.async_state.pending_load = None;
-        let history_window = crate::app::session_ops::HistoryWindow::from_page(
+        let history_window = crate::app::session::ops::HistoryWindow::from_page(
             &session_ops::snapshot_history(&content),
         );
         let entries = history_window.entries();
@@ -534,7 +535,7 @@ impl App {
             )
         });
         self.agent.pending_question = agent.pending_question.as_ref().map(|pending| {
-            crate::app::agent_comm::PendingQuestionCtx::from_snapshot(
+            crate::app::root::agent_comm::PendingQuestionCtx::from_snapshot(
                 pending.questions.clone(),
                 pending.auto_resolution_ms,
             )
@@ -701,7 +702,7 @@ mod tests {
         let session_id = app.agent.session_id.clone();
         app.agent
             .queued_inputs
-            .push(crate::app::agent_comm::QueuedInput {
+            .push(crate::app::root::agent_comm::QueuedInput {
                 id: "q1".into(),
                 text: "排队中".into(),
                 source: wem_protocol::agent::run::InboundSource::User,

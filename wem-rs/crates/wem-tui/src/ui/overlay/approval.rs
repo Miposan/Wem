@@ -25,7 +25,7 @@ use ratatui::{
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::ui::theme;
+use crate::ui::base::theme;
 
 /// 卡片里的一行键位：键带语义色（允许绿 / 拒绝红），说明用常色
 fn hint_row(key: &str, desc: &str, color: ratatui::style::Color) -> Line<'static> {
@@ -164,7 +164,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         let shown = if ctx.expanded {
             value.clone()
         } else {
-            crate::ui::text::truncate_width(value, budget)
+            crate::ui::base::text::truncate_width(value, budget)
         };
         lines.push(Line::from(vec![
             Span::styled(
@@ -183,7 +183,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled("  原因 ", Style::default().fg(theme::subtle())),
             Span::styled(
-                crate::ui::text::truncate_width(&why, content_width.saturating_sub(6)),
+                crate::ui::base::text::truncate_width(&why, content_width.saturating_sub(6)),
                 Style::default().fg(theme::inactive()),
             ),
         ]));
@@ -195,7 +195,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         lines.push(Line::from(Span::styled(
             format!(
                 "  操作 {}",
-                crate::ui::text::truncate_width(&action, content_width)
+                crate::ui::base::text::truncate_width(&action, content_width)
             ),
             Style::default().fg(theme::text()),
         )));
@@ -218,7 +218,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
             let shown = if ctx.expanded {
                 line.to_string()
             } else {
-                crate::ui::text::truncate_width(line, content_width.saturating_sub(4))
+                crate::ui::base::text::truncate_width(line, content_width.saturating_sub(4))
             };
             lines.push(Line::from(Span::styled(
                 format!("    {shown}"),
@@ -230,21 +230,21 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
 
     // 键位条目与提示表同源（hints::APPROVAL_*）；卡片给键上语义色
     // （允许绿 / 拒绝红），所以排版仍在自己手里
-    let (k, d) = crate::ui::hints::APPROVAL_ALLOW;
+    let (k, d) = crate::ui::shell::hints::APPROVAL_ALLOW;
     lines.push(hint_row(k, d, theme::success()));
     if has_always {
-        let (k1, d1) = crate::ui::hints::APPROVAL_ALWAYS_ALLOW;
-        let (k2, d2) = crate::ui::hints::APPROVAL_ALWAYS_DENY;
+        let (k1, d1) = crate::ui::shell::hints::APPROVAL_ALWAYS_ALLOW;
+        let (k2, d2) = crate::ui::shell::hints::APPROVAL_ALWAYS_DENY;
         lines.push(hint_row2(
             (k1, d1, theme::accent()),
             (k2, d2, theme::error()),
         ));
     }
-    let (k, d) = crate::ui::hints::APPROVAL_DENY;
+    let (k, d) = crate::ui::shell::hints::APPROVAL_DENY;
     lines.push(hint_row(k, d, theme::error()));
-    let (k, d) = crate::ui::hints::APPROVAL_FULL;
+    let (k, d) = crate::ui::shell::hints::APPROVAL_FULL;
     lines.push(hint_row(k, d, theme::accent()));
-    let (k, d) = crate::ui::hints::APPROVAL_ABORT;
+    let (k, d) = crate::ui::shell::hints::APPROVAL_ABORT;
     lines.push(hint_row(k, d, theme::subtle()));
 
     // 卡片高度按内容行数定（上下边框 2 + 内边距 2；此前写死 8 行会把

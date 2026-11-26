@@ -60,7 +60,7 @@ pub fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     // 整行底色在断行后要接着铺满：否则软换行的续行只在文字处有底色，色块
     // 收成阶梯（用户消息块长一行就参差）。补白用同色空格，复制时被
     // extract_text 的 trim_end 去掉
-    if let Some(bg) = crate::ui::text::row_bg(line) {
+    if let Some(bg) = crate::ui::base::text::row_bg(line) {
         let pad = Style::default().bg(bg);
         for l in out.iter_mut() {
             let w: usize = l.spans.iter().map(Span::width).sum();
@@ -111,7 +111,7 @@ pub(crate) fn centered_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme;
+    use crate::ui::base::theme;
     use ratatui::style::Style;
     use ratatui::text::Span;
 

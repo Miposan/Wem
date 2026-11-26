@@ -8,7 +8,7 @@
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
-use crate::ui::theme;
+use crate::ui::base::theme;
 
 /// 一行代码按宽度折成若干视觉行，每行补白到 width 并**整行**铺 code_bg。
 ///

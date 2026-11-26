@@ -5,7 +5,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::ui::theme;
+use crate::ui::base::theme;
 
 // ─── 表格渲染 ──────────────────────────────────────────────────
 

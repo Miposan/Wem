@@ -15,9 +15,9 @@ use ratatui::{
 
 use crate::app::render_cache::{CacheKey, Layout};
 use crate::app::{App, ObserveTarget};
-use crate::ui::layout::wrap_line;
-use crate::ui::text::{spinner_char, strip_ansi, truncate_width};
-use crate::ui::theme;
+use crate::ui::base::layout::wrap_line;
+use crate::ui::base::text::{spinner_char, strip_ansi, truncate_width};
+use crate::ui::base::theme;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     if area.height == 0 {
@@ -147,7 +147,7 @@ fn render_task(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool
             // 状态词说中文（与条上的 ✓/✗/⊘、观察标题同一套）；
             // 退出码这类括号信息原样保留
             Some(e) => {
-                let word = crate::ui::units::status_word(&e.status);
+                let word = crate::ui::shell::units::status_word(&e.status);
                 let word = if word.is_empty() {
                     e.status.as_str()
                 } else {
@@ -155,7 +155,7 @@ fn render_task(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool
                 };
                 format!(
                     "💻 {summary} · {word}{}",
-                    crate::ui::units::status_detail(&e.status)
+                    crate::ui::shell::units::status_detail(&e.status)
                 )
             }
             None => format!("💻 {summary}"),

@@ -10,7 +10,7 @@
 //!
 //! frame_probe 是手动基准（跨两面：处理一个字符 + 画一帧），只在 cfg(test) 下编译。
 //!
-//! 各子目录的模块同时按搬家前的路径转出，`crate::ui::X` 的既有引用不必改。
+//! 引用一律走真路径（`crate::ui::base::text` 这种），不另立搬家前的别名。
 
 pub mod base;
 pub mod chat;
@@ -18,14 +18,7 @@ pub mod markdown;
 pub mod overlay;
 pub mod shell;
 
-// ─── 搬家前的模块路径（crate::ui::<mod>）转出 ──────────────────
-
-pub use base::{layout, selection, text, theme};
-pub use chat::{observe, streaming};
-pub use overlay::{approval, config_form, context_view, picker, question};
-pub use shell::{bands, header, hints, input, queue, screen, units};
-
-pub use screen::render;
+pub use shell::screen::render;
 
 #[cfg(test)]
 mod frame_probe;

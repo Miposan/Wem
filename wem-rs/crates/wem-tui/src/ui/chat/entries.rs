@@ -12,7 +12,10 @@ use ratatui::{
 
 use super::view::LineTarget;
 use crate::app::{App, ChatEntry, ChatState, ThinkingKey};
-use crate::ui::{markdown, streaming, text, theme};
+use crate::ui::base::text;
+use crate::ui::base::theme;
+use crate::ui::chat::streaming;
+use crate::ui::markdown;
 
 // ─── 空对话欢迎卡（新会话首屏引导）────────────────────────────
 

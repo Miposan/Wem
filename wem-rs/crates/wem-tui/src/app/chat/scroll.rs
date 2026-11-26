@@ -2,7 +2,7 @@
 
 use ratatui::layout::Rect;
 
-use crate::ui::selection::SelectionState;
+use crate::ui::base::selection::SelectionState;
 
 pub struct ScrollState {
     pub offset: usize,

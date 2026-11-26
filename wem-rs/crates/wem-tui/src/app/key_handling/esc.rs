@@ -147,7 +147,7 @@ mod tests {
         app.phase = AppPhase::Idle;
         app.agent
             .queued_inputs
-            .push(crate::app::agent_comm::QueuedInput {
+            .push(crate::app::root::agent_comm::QueuedInput {
                 id: "q1".into(),
                 text: "排队消息".into(),
                 source: wem_protocol::agent::run::InboundSource::User,

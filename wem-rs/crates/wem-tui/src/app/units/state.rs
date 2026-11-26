@@ -49,12 +49,12 @@ pub struct SubUsage {
 impl SubUsage {
     /// 占用百分比（算式与主视图同一个，缺窗口时回 None）
     pub fn context_percent(&self) -> Option<u32> {
-        crate::app::env::context_percent(self.context_used, self.context_max)
+        crate::app::root::env::context_percent(self.context_used, self.context_max)
     }
 
     /// 缓存命中率：取最近一次请求（与主视图同一个口径；无观测回 None 不显示）
     pub fn cache_hit_percent(&self) -> Option<u32> {
-        crate::app::env::cache_hit_percent(
+        crate::app::root::env::cache_hit_percent(
             self.last_input_tokens as u64,
             self.last_cached_input_tokens as u64,
         )
@@ -470,7 +470,7 @@ impl App {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            let entries = crate::app::session_ops::rebuild_entries(&messages);
+            let entries = crate::app::session::ops::rebuild_entries(&messages);
             let view = self.units.views.entry(agent_id).or_default();
             if view.chat.entries.is_empty() {
                 view.chat.set_entries(entries);

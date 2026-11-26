@@ -2,7 +2,7 @@
 //!
 //! 所有方法都是 impl App 的扩展。通过子 struct 访问字段。
 
-use crate::app::agent_comm::Outgoing;
+use crate::app::root::agent_comm::Outgoing;
 use crate::app::{App, ChatEntry};
 
 /// Slash 命令描述条目——类型与常量来自 wem-protocol::commands（单一来源：
@@ -189,8 +189,8 @@ impl App {
                 }
             }
             "/theme" => {
-                let names = crate::ui::theme::Theme::names();
-                let current = crate::ui::theme::current_name();
+                let names = crate::ui::base::theme::Theme::names();
+                let current = crate::ui::base::theme::current_name();
                 let list: Vec<String> = names
                     .iter()
                     .map(|n| {
@@ -213,16 +213,16 @@ impl App {
                 // 名字先对内置表校验：未命中报错并保持当前（此前静默回退
                 // fresh 还回显「已切换」）；成功才落偏好——退出时写回
                 // tui-state，否则下次启动被打回旧主题
-                if !crate::ui::theme::Theme::names().contains(&name.as_str()) {
+                if !crate::ui::base::theme::Theme::names().contains(&name.as_str()) {
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
                         text: format!(
                             "未知主题「{name}」，可选：{}",
-                            crate::ui::theme::Theme::names().join(" / ")
+                            crate::ui::base::theme::Theme::names().join(" / ")
                         ),
                     });
                 } else {
-                    crate::ui::theme::set(crate::ui::theme::Theme::from_name(&name));
-                    let applied = crate::ui::theme::current_name();
+                    crate::ui::base::theme::set(crate::ui::base::theme::Theme::from_name(&name));
+                    let applied = crate::ui::base::theme::current_name();
                     self.env.theme_name = applied.clone();
                     self.save_state();
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
