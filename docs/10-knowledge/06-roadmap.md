@@ -6,7 +6,7 @@
 
 用的时候会碰到四件事，原因是同一个：文档没有文件，只有数据库里的行。
 
-- 在网页端把一个块缩进到另一个块下面，刷新后它回到最外层。编辑器按「块有父块」写成，后端只存缩进值，接口里没有父块这个参数。见 `wem-daemon/src/ws/knowledge_rpc.rs` 的 `CreateBlockParams`，和 `wem-web/src/renderer/src/api/knowledge.ts` 的 `createBlock`。
+- 在网页端把一个块缩进到另一个块下面，刷新后它回到最外层。编辑器按「块有父块」写成，后端只存缩进值，接口里没有父块这个参数。见 `wem-daemon/src/api/methods/blocks.rs`，和 `wem-web/src/renderer/src/api/knowledge.ts` 的 `createBlock`。
 - 一篇笔记拿不出去。它在数据库里是几十行块记录，没有一个能直接发给别人、放进 git、用别的工具打开的文件。
 - 图片存不下来。上传是一个直接报「未实现」的桩，daemon 没有对应的路由。见 `wem-web/src/renderer/src/api/asset.ts`。
 - VSCode 扩展里没有知识库。接口白名单和通知转发是通的，没有代码在用。
@@ -81,7 +81,7 @@
 - 文档靠文件夹分层，ID 由 daemon 生成。
 - 文件被人直接改了，防抖之后扫一遍，发 document.changed。通知只带工作空间的句柄和文档 ID，不带操作：界面重新拉这一篇，比在协议里再定义一套操作简单，也不会对不上。哪个文件夹能打开成工作空间，见后面的「多个工作空间」。
 - 旧的 SQLite 存储和协议里的平铺模型已经删除。旧库里的文档导出成包的那段代码跑完一次之后也删了，仓库里不留升级路径。
-- 接口的处理在 `wem-daemon` 的 `ws/knowledge_rpc.rs`，知识库服务在 `knowledge.rs`。用例覆盖每个操作、每种失败，以及磁盘上直接改包后一秒内收到通知。
+- 接口的处理在 `wem-daemon` 的 `api/methods/`（按命名空间分文件），知识库服务在 `knowledge/`。用例覆盖每个操作、每种失败，以及磁盘上直接改包后一秒内收到通知。
 - 协议参考里这两组接口已经按新的写。
 
 ### 多个工作空间
