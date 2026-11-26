@@ -103,7 +103,7 @@ pub struct App {
 另一个关键点是：**改状态的入口收得很紧**。想往对话里加一条消息，只有 `ChatState::push_entry` 这一条路可走，而且它顺手会把这条消息的「版本号」加一——画屏幕那层就靠这个版本号判断「哪一块变了」：
 
 ```rust
-// app/chat.rs
+// app/chat/state.rs
 pub fn push_entry(&mut self, entry: ChatEntry) {
     self.entries.push(entry);
     self.rev_seq += 1;
@@ -115,7 +115,7 @@ pub fn push_entry(&mut self, entry: ChatEntry) {
 
 代码里**没有一处直接去改 `entries` 这个数组**，全都是走这个方法。这是故意的。随手改状态的代价是「改的人忘了打标记」，屏幕就停在旧画面上不更新。所以入口只留这一个。
 
-改状态的方法按**触发来源**分文件：`key_handling/` 管键盘（目录里再按「一句话管哪一块」拆成 input / esc / observe / question / landing / overlay），`mouse_ops.rs` 管鼠标，`agent_events.rs` 管 daemon 推过来的事件，`session_ops.rs` 管会话的建立和恢复。你在第一步按的 `a` 走的是 `key_handling/`，而 daemon 推来的一段回复走的是 `agent_events.rs`。
+改状态的方法按**触发来源**分文件：`key_handling/` 管键盘（目录里再按「一句话管哪一块」拆成 input / esc / observe / question / landing / overlay），`mouse_ops.rs` 管鼠标，`agent_events/` 管 daemon 推过来的事件，`session/ops.rs` 管会话的建立和恢复。你在第一步按的 `a` 走的是 `key_handling/`，而 daemon 推来的一段回复走的是 `agent_events/`。
 
 ## `ui/` 这层怎么画
 
@@ -125,7 +125,7 @@ pub fn push_entry(&mut self, entry: ChatEntry) {
 pub fn render(f: &mut Frame, area: Rect, app: &App)  // 读状态，往 area 这块矩形里画
 ```
 
-`ui::render`（在 `screen.rs` 里）是唯一的入口。画一屏时的装配顺序是这样的：
+`ui::render`（在 `shell/screen.rs` 里）是唯一的入口。画一屏时的装配顺序是这样的：
 
 ```mermaid
 flowchart TB
@@ -138,7 +138,7 @@ flowchart TB
     header --> main --> queue --> panel --> input --> units
 ```
 
-底部这一摞区块，每一块**自己报出自己的高度**（报 0 就是不显示），交给 `bands::stack` 从底边往上摆。想加一块或去掉一块，只需要改 `screen.rs` 里那份清单，不用手算每一块的位置。
+底部这一摞区块，每一块**自己报出自己的高度**（报 0 就是不显示），交给 `bands::stack` 从底边往上摆。想加一块或去掉一块，只需要改 `shell/screen.rs` 里那份清单，不用手算每一块的位置。
 
 画屏幕这层**只读** `App`，只有一个例外：它会把几样「画这一屏时才产生出来的东西」写回去：光标该落在哪、输入框占了屏幕上哪一块、哪几行是可以点的。这些东西只有在画的当下才知道，所以由画屏幕这层给出来。它们是这一屏的副产品，不是状态。
 

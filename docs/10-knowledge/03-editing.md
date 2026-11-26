@@ -105,7 +105,7 @@ Wem 自己的界面每一步都带，见第六节。直接调接口时可以不�
 
 找不到文档是 -32001。找不到块是 -32602，它算参数给错了。界面凭 -32002 决定重新读一遍，不是当成失败放弃。
 
-错误码定义在 `wem-protocol/src/jsonrpc.rs`，翻译在 `wem-daemon/src/error.rs`。
+错误码定义在 `wem-protocol/src/jsonrpc.rs`，翻译在 `wem-daemon/src/api/error.rs`。
 
 ## 五、别的窗口怎么知道
 

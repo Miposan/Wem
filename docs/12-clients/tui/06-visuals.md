@@ -35,7 +35,7 @@ header 右侧芯片的显示顺序是「model → ctx% → cache%」，宽度不
 
 ## 状态词只解析一次
 
-子 agent 和后台任务的状态来自 daemon 的字符串。`EntityStatus::parse`（`app/units.rs`）是唯一的解析入口：中文词由 `status_word`、状态字形由 `status_glyph`（这两个在 `ui/units.rs`）、是否在跑由 `EntityStatus::is_running` 派生。
+子 agent 和后台任务的状态来自 daemon 的字符串。`EntityStatus::parse`（`app/units/state.rs`）是唯一的解析入口：中文词由 `status_word`、状态字形由 `status_glyph`（这两个在 `ui/shell/units.rs`）、是否在跑由 `EntityStatus::is_running` 派生。
 
 ```text
 "done (exit 0)"  →  EntityStatus::Completed
@@ -44,11 +44,11 @@ header 右侧芯片的显示顺序是「model → ctx% → cache%」，宽度不
                      └─ is_running     → false
 ```
 
-主 agent 的阶段词由 `phase_label`（`ui/units.rs`）定义，只显示在 header 里；执行单元条上的 main 段只给忙碌字形，不重复抄阶段词。
+主 agent 的阶段词由 `phase_label`（`ui/shell/units.rs`）定义，只显示在 header 里；执行单元条上的 main 段只给忙碌字形，不重复抄阶段词。
 
 ## 键位提示只在浮层和卡片里
 
-模型、历史、回退、配置浮层，以及审批、提问卡片，共用 `ui/hints.rs` 的键位表。浮层底行直接渲染这张表；审批卡和提问卡因为要给键加语义色，保留自己的排版，但条目仍取自同一来源。
+模型、历史、回退、配置浮层，以及审批、提问卡片，共用 `ui/shell/hints.rs` 的键位表。浮层底行直接渲染这张表；审批卡和提问卡因为要给键加语义色，保留自己的排版，但条目仍取自同一来源。
 
 键名写法统一：组合键写成 `Ctrl+O`、`Alt+↑`、`Shift+Enter`；方向键用箭头 `↑↓←→`；翻页写 `PgUp/PgDn`；单键直接写名字（`Enter`、`Esc`、`Tab`、`r`）。
 
@@ -70,7 +70,7 @@ header 右侧芯片的显示顺序是「model → ctx% → cache%」，宽度不
 
 ```text
 ● ▸ Explored ×4
-  └ Read crates/wem-tui/src/app/chat.rs, crates/wem-tui/src/ui/chat.rs
+  └ Read crates/wem-tui/src/app/chat/state.rs, crates/wem-tui/src/ui/chat/view.rs
     Searched tool_group_at
     Listed **/*.rs
 ```

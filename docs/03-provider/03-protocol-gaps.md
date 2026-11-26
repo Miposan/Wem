@@ -37,7 +37,7 @@
 
   `cache_creation` 只有 Anthropic 有；它的 `ephemeral_5m` / `ephemeral_1h` 两档细分本期不单独暴露，加总即可。
 
-- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 event.rs）把服务商的回报放在 `request` 里，带 `cached_input_tokens` / `cache_creation_input_tokens`（`serde(default)`）。请求发出前的那条只有占用估算，没有 `request`：「没有回报」不写成 0，否则界面分不清「命中为零」和「还没回报」。消费方见文末落点表。
+- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 agent/event.rs）把服务商的回报放在 `request` 里，带 `cached_input_tokens` / `cache_creation_input_tokens`（`serde(default)`）。请求发出前的那条只有占用估算，没有 `request`：「没有回报」不写成 0，否则界面分不清「命中为零」和「还没回报」。消费方见文末落点表。
 - **calibrate 锚点**：归一口径下 input_tokens 天然是「模型看到的全量输入」，calibrate 无需再求和；四路分账版本要求的「锚点 = 三者相加」随归一一起消解。
 
 **验收（已过）。** 三家 usage 样例的解析测试（Anthropic 相加归一、OpenAI 子集、deepseek 命中字段）；`cache_hit_percent` 的累计/钳位/reset 测试；状态栏芯片的渲染测试。
@@ -64,8 +64,8 @@
 | 文件 | 改什么 |
 |---|---|
 | wem-agent/src/agent/provider/types.rs | ProviderConfig 加 `cache_key` |
-| wem-protocol/src/provider.rs | ProviderInfo 加 `thinking_field`（serde default） |
-| wem-protocol/src/event.rs | Usage 事件加 `cached_input_tokens` / `cache_creation_input_tokens`（serde default） |
+| wem-protocol/src/agent/provider.rs | ProviderInfo 加 `thinking_field`（serde default） |
+| wem-protocol/src/agent/event.rs | Usage 事件加 `cached_input_tokens` / `cache_creation_input_tokens`（serde default） |
 | wem-agent provider/types.rs | TokenUsage 加两字段 |
 | wem-agent provider/chat_client.rs | delta 三 key 探测；回传 thinking_field；usage 解析 cached 双形态；发 prompt_cache_key |
 | wem-agent provider/responses_client.rs | usage 解析 cached_tokens；发 prompt_cache_key |

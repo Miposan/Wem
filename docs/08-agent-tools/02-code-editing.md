@@ -98,7 +98,7 @@ new file content
 
 ## 共用编辑守卫
 
-`apply_patch` 和 `write_file` 共用 `edit_guard`（`agent/tools/edit_guard.rs`）：
+`apply_patch` 和 `write_file` 共用 `edit_guard`（`agent/tools/layer/edit_guard.rs`）：
 
 | 阶段 | 行为 |
 |---|---|

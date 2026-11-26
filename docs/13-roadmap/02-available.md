@@ -102,7 +102,7 @@
 
 **动作。** 新增 `ask_user` 工具（questions: [{header, question, options:[{label, description}]}]）；复用审批那条等待通道（跟 PermissionRequired 同款：事件 → 客户端浮层 → oneshot 回执）；TUI / Web / VSCode 三端把选项呈现出来供用户点选。
 
-**落点。** tools/（新工具）、tool_executor（复用等待通道）、protocol/event.rs（事件变体）、三端 UI。
+**落点。** tools/（新工具）、tool_executor（复用等待通道）、protocol/agent/event.rs（事件变体）、三端 UI。
 
 **验收。** 让模型处理一个含糊的需求：它调用 ask_user、TUI 出现可选项、选完之后模型继续做且行为符合所选。
 
@@ -118,7 +118,7 @@
 
 ### 1.11 IDE 上下文注入修复
 
-**现状。** 环境快照里有 `ide_context` 字段（`environment.rs` 从 user_context 拷进来），但 `initial_section` 与 `update_section` 两处渲染都不输出它（只输出工作目录 / git / 模式）；`wem-protocol/src/injection.rs` 里 `<wem_context source="ide">` 的渲染函数写好了，却没有任何调用点。采集链路（TUI 的 fetch_ide_context → `session.update_context` RPC → UserContext）整条都是通的，只在最后一步断掉：用户在编辑器里选了一段代码，模型看不到。
+**现状。** 环境快照里有 `ide_context` 字段（`environment.rs` 从 user_context 拷进来），但 `initial_section` 与 `update_section` 两处渲染都不输出它（只输出工作目录 / git / 模式）；`wem-protocol/src/agent/injection.rs` 里 `<wem_context source="ide">` 的渲染函数写好了，却没有任何调用点。采集链路（TUI 的 fetch_ide_context → `session.update_context` RPC → UserContext）整条都是通的，只在最后一步断掉：用户在编辑器里选了一段代码，模型看不到。
 
 **动作。** 在两处 section 接上 ide_context 渲染（复用或对齐 injection.rs 既有的形状）；初始快照进 system，之后的变化走环境更新注入（按环境注入区既有的规则，不落流）。
 
@@ -144,7 +144,7 @@
 
 write_file 已与 apply_patch 走同一套 edit_guard：读前校验、共用快照、落盘后回行级 diff。判据是**内容指纹**：格式化工具原样回写会刷新 mtime 但内容没变，按 mtime 拦是误报。指纹跨 daemon 重启持久化。
 
-**落点。** tools/write_file/、tools/apply_patch/（共用 edit_guard 与 paths）。
+**落点。** tools/builtin/write_file.rs、tools/builtin/apply_patch/（共用 edit_guard 与 paths）。
 
 **验收。** 对没读过的既有文件调用 write_file 被拒并提示先读；往工作目录之外写入被拒；成功写入的结果里带 diff。
 

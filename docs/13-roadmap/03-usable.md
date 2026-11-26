@@ -17,7 +17,7 @@
 
 - **2.1 TUI 完善包**：五项全部落地（工具进度进卡并终态清空、审批卡片带 Command/Path/Patch 关键参数与结构化风险标签、/agents 长任务段可选可操作，Enter 看输出、d 终止（经 `session.task_terminate` / `session.task_output` RPC，与模型侧同一停止/读入口）、token 随会话切换归零、工具卡摘要消费 ToolCallEnd 的 summary 字段）。
 - **2.2 VSCode 端**：新工程 `wem-vscode/`（宿主 + webview + 编辑器集成 + IPC server）。实施出入：全目录 alias 零改动复用 wem-web、electronFS 接缝注入替代 props 化、新增 `session.list_files` RPC。
-- **2.3 撤销**：`sessions/snapshots.rs` 的 SnapshotStore + 编辑工具落盘前的编排（快照出口，轮内去重挂在 AgentLoop 实例）+ `/rewind`（TUI 浮层；恢复前自动存「撤销前」点，撤销自身可再撤销；服务端 SystemNotice 告知模型）。快照不落事件流（附属数据，文件系统为唯一存储）。
+- **2.3 撤销**：`agent/snapshots.rs` 的 SnapshotStore + 编辑工具落盘前的编排（快照出口，轮内去重挂在 AgentLoop 实例）+ `/rewind`（TUI 浮层；恢复前自动存「撤销前」点，撤销自身可再撤销；服务端 SystemNotice 告知模型）。快照不落事件流（附属数据，文件系统为唯一存储）。
 - **2.4 审查**：数据层就绪（快照原文 + patch 结果；hunk 落点记录随 VSCode 端 diff 交互一起做）；交互 UI 归 VSCode 端 v0.2。
 - **2.5 贴图**：协议附件通道（ChatParams.attachments → 会话数据目录物化 → 消息内 Image 块）、投影层统一缩放（超载图重编码 PNG，不再报错让模型自救；read_file 的读取上限放宽到 50MB 防手滑）、TUI 的 `@图片路径` 入口（发送时拆 token 为附件）；Web 端入口（拖拽/粘贴）与 VSCode 端（webview 剪贴板）随各自批次。
 - **2.6 审批补全**：判定链定序（session allow 压在 ask 与危险路径之前）、所有 Ask 生成精确到本次目标的建议、TUI 的 a（始终允许）/d（始终拒绝）就位；Web/VSCode 端浮层随批次。
@@ -27,11 +27,11 @@
 
 五项独立小改，一次做完。
 
-- **工具进度进卡**：`ToolProgress` 事件现在只作为系统提示条插进消息流（`app/agent_events.rs`，注释自认「挂到工具卡片内的进度行待渲染统一时做」）。改成渲染在对应工具卡内部的状态行。
+- **工具进度进卡**：`ToolProgress` 事件现在只作为系统提示条插进消息流（`app/agent_events/`，注释自认「挂到工具卡片内的进度行待渲染统一时做」）。改成渲染在对应工具卡内部的状态行。
 - **审批卡片带命令与路径**：卡片目前显示引擎的中文说明，不显示要执行的具体 command / 要写的 path（用户只能看到消息流里那张截断 60 字节的工具卡）。审批事件本来就带 tool_name 与 args（`event.rs`），客户端解构时丢弃了。改法是在卡片里渲染完整 command / path（截断显示）。
 - **/agents 长任务可操作**：全景里后台任务段只显示 id + 命令，无状态、无输出、无按键（`picker.rs`）。补上状态展示、输出查看（走 task_output 同款入口）、终止键（走 task_terminate）。
 - **token 统计按会话重置**：footer 与 /cost 显示的是 TUI 启动以来累计，切换会话不清零（`env.rs`；没有清零点）。改法是在会话切换、新建路径上重置，或者改从 daemon 的 usage 事件取会话累计。
-- **工具卡摘要消费事件字段**：`ToolCallEnd` 已带 `summary`（工具自报的界面摘要），TUI 仍按工具名分派计算摘要（`agent_events.rs` 注释自认「待渲染统一时做」）。改为直接消费事件字段，落实「客户端不按工具名分派」的设计目标。
+- **工具卡摘要消费事件字段**：`ToolCallEnd` 已带 `summary`（工具自报的界面摘要），TUI 仍按工具名分派计算摘要（`agent_events/` 注释自认「待渲染统一时做」）。改为直接消费事件字段，落实「客户端不按工具名分派」的设计目标。
 
 **验收**：手动过一遍：跑一个带进度的长工具看卡内进度；触发一次危险命令看卡片里有完整命令；/agents 里终止一个后台任务；切换会话后 footer 归零。
 
@@ -60,7 +60,7 @@
 
 - **现状**：读图链路完整（read_file → Image 块 → 三协议投影 → 无 vision 模型降级），但用户没有任何入口把图片交给模型：ChatParams 只有 `message: String`。
 - **动作**：协议层 ChatParams 加附件（图片路径数组）；图片物化到会话数据目录、消息块存路径（与工具结果的 Image 块同构）；三端入口：TUI 粘贴图片路径 / 拖拽（终端能力有限，先支持路径粘贴与 `@` 补全图片文件）、Web 拖拽与粘贴、VSCode webview 剪贴板粘贴（paste 事件直接拿 blob）。上限与缩放策略归 provider 投影层统一（超限自动缩放，不再报错让模型自救）。
-- **落点**：protocol/session.rs、daemon/ws、三端 UI、provider 投影（缩放）。
+- **落点**：protocol/agent/session.rs、daemon/api、三端 UI、provider 投影（缩放）。
 - **验收**：VSCode 面板里 Ctrl+V 一张截图 → 消息带上图片 → 模型（有 vision）描述出图内容；无 vision 的模型收到文字占位不报错。
 
 ## 2.6 审批决定补全
@@ -74,7 +74,7 @@
 
 三处独立小改，与 2.1 同批顺手。
 
-- **错误文案**：daemon 边界把 `format!("{e:?}")` 换 `{e}` 并按场景写面向用户的整句（`handler.rs` 等；如 SessionBusy → 「上一轮还在执行，请等它结束或按 Ctrl+C 中断」）。
+- **错误文案**：daemon 边界把 `format!("{e:?}")` 换 `{e}` 并按场景写面向用户的整句（`api/error.rs` 等；如 SessionBusy → 「上一轮还在执行，请等它结束或按 Ctrl+C 中断」）。
 - **孤儿会话**：创建后从未发消息的会话只有流里的 Meta 行、没有 sessions 索引行，重启后够不到（`manager.rs` 装载依赖索引行）。在会话列表查询里合并这类孤儿，或创建时即写索引行。
 - **后台任务单一来源**：任务清单的内存表与 DB 行两套数据（`list_rows_by_session` 无调用方）。重启后 /agents 看到旧行，模型的 task_list 看不到。启动时把 DB 残留行回灌内存表并标 interrupted，双源合一。
 

@@ -12,7 +12,7 @@
 2. **连接管理**：接住客户端连进来的 WebSocket，转发它们发来的请求、推送它们该收到的事件。
 3. **文件监视**：盯着配置文件看有没有改动，改了就把新配置热重载进来。
 
-自查办法：**打开 `ws/` 目录，里面只该有「转发」和「投影」，看不到任何业务逻辑**，出现业务逻辑就是放错了地方。唯一的例外是配置界面读配置时把 `api_key` 打码：那算转发时做的处理，不算业务，所以留在这一层。
+自查办法：**打开 `api/` 目录，里面只该有「转发」和「投影」，看不到任何业务逻辑**，出现业务逻辑就是放错了地方。唯一的例外是配置界面读配置时把 `api_key` 打码：那算转发时做的处理，不算业务，所以留在这一层。
 
 ## 一个 exe，几个身份
 
@@ -122,7 +122,7 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 | `init` | 初始化序列：配置 → 数据库 → 模型 → 工具 → 运行时 → 知识库（建各部件的唯一入口） |
 | `knowledge` | 知识库服务：所有打开着的工作空间，每个工作空间一把锁、一个盯着它文件夹的监听。打开过的记在数据目录的 `workspaces.json`。文档只从这里改 |
 | `server` | axum 应用（health 路由 + WS 路由）加退休监控（`retirement_watchdog`） |
-| `state` | `DaemonState`：一个持有 `SessionManager` 的薄容器，`ws` 和 `init` 共用 |
+| `state` | `DaemonState`：一个持有 `SessionManager` 的薄容器，`api` 和 `init` 共用 |
 | `api` | 对外接口层：`mod.rs` 是唯一的路由表（方法名 → 处理函数），`error.rs` 把领域错误翻成 JSON-RPC 错误码 |
 | `api/wire` | 连接的生命周期（握手、回环绑定、Origin 校验）、回包形状、订阅与 `epoch+seq` 续传、每连接的发送队列 |
 | `api/methods` | 一个协议命名空间一个文件：`session`、`sessions`、`agent`、`info`（`folders.list` / `server.info`）、`workspaces`、`documents`、`blocks`、`assets`、`audio`、`settings`。每个函数只解参数、调应用层、翻错误 |

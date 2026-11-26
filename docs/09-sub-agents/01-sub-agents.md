@@ -124,7 +124,7 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
 子 Agent 看不到 ask_user
 ```
 
-两张名单对应 `agent/tools/tool_surface.rs` 的 `MAIN_AGENT_EXCLUDED_TOOLS` 与 `SUB_AGENT_EXCLUDED_TOOLS`：白名单能裁掉能力工具，但裁不掉 `send_to_main`，否则子 Agent 跑完交不回结果。
+两张名单对应 `agent/tools/layer/tool_surface.rs` 的 `MAIN_AGENT_EXCLUDED_TOOLS` 与 `SUB_AGENT_EXCLUDED_TOOLS`：白名单能裁掉能力工具，但裁不掉 `send_to_main`，否则子 Agent 跑完交不回结果。
 
 子 Agent 需要用户决策时，通过 `send_to_main` 交给主 Agent，由主 Agent 决定是否提问。
 

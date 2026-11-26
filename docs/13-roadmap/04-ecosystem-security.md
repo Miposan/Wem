@@ -43,7 +43,7 @@
 
 - **现状**：危险文件清单只有 wem.json / shell rc / 若干配置文件（`safety.rs`），.env、.ssh/、.aws/、.npmrc、.netrc、*.pem 都不在；且 shell 系工具没有路径检查：`cat wem.json`、`cat .env` 在 bypass 下全部放行，密钥进上下文再落盘。
 - **动作**：补全敏感文件名与目录清单（.env*、.ssh/**、.aws/**、.npmrc、.netrc、*.pem、*.key）；shell 命令做读取侧识别（cat/type/Get-Content 命中敏感路径 → Confirm）。
-- **落点**：permission/safety.rs、tools/danger.rs。
+- **落点**：permission/safety.rs、permission/danger.rs。
 - **验收**：`shell_exec "cat .env"` 触发询问；read_file 读 .ssh/id_rsa 触发询问（即使 bypass）。
 
 ## 3.3 声明式扩展面
@@ -52,7 +52,7 @@
 
 **动作**：沿工具插件化路线继续推进。下一步做插件 manifest、安装授权与能力代理；Skill、命令和子 agent 分开实现，不混进 Tool Provider。
 
-**落点**：tools/registry、tools/mcp、daemon 装配、protocol 审计字段。
+**落点**：tools/layer/registry.rs、tools/layer/mcp.rs、daemon 装配、protocol 审计字段。
 
 **验收**：MCP server 运行期工具变化后在下一步可见；插件安装前展示能力申请；一个外部工具端到端调用成功并留下来源与版本审计。
 
@@ -72,16 +72,16 @@
 
 ## 3.6 历史检索接线
 
-- **现状**：`AgentMessageLog::search`（sessions/agent_message_log.rs）与 `search_messages`（`session_repo.rs`）有实现、零调用方；无 RPC、无 UI 入口；跨会话检索未做（注释留着 FTS 的位置）。
+- **现状**：`AgentMessageLog::search`（sessions/agent_message_log.rs）与 `search_messages`（`repo/session_repo/`）有实现、零调用方；无 RPC、无 UI 入口；跨会话检索未做（注释留着 FTS 的位置）。
 - **动作**：加 `session.search` RPC（单会话 + 跨会话两档，后者用 FTS5）；TUI 加 `/search` 浮层；VSCode 面板加搜索入口。
-- **落点**：repo（FTS 表）、ws、两端 UI。
+- **落点**：repo（FTS 表）、api、两端 UI。
 - **验收**：搜一个上周用过的词，命中消息可跳回所在会话。
 
 ## 3.7 headless 模式
 
 - **现状**：只有交互式客户端；`wem -p "…"` 不存在，进不了脚本与 CI；`wem --version` 也报错。
 - **动作**：加 `wem run -p "<prompt>"`（复用 daemon RPC，流式输出 stdout，退出码反映成败）；clap 补 version（用既有 GIT_VERSION）。
-- **落点**：wem-cli/main.rs。
+- **落点**：wem/src/main.rs。
 - **验收**：`wem run -p "列一下这个目录"` 在管道里输出结果、退出码 0；出错场景退出码非零。
 
 ## 3.8 端到端测试
@@ -102,7 +102,7 @@
 
 **现状**：工具按 server 来源注册，readOnlyHint 已参与并发分类，HTTP transport 已支持；工具列表仍在启动时发现，重连只恢复既有工具的可用性。`tools/list_changed` 已重新发现工具并按 server 原子替换注册表集合，下一个 Step 消费新 generation，并通知客户端 Session 元数据。
 
-**落点**：tools/mcp.rs、ToolRegistry、daemon 装配、客户端事件。
+**落点**：tools/layer/mcp.rs、ToolRegistry、daemon 装配、客户端事件。
 
 **验收**：MCP server 运行期增加和删除工具，会话下一步的工具声明同步变化；正在执行的旧调用不被中途替换。
 

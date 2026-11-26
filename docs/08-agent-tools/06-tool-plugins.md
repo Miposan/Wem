@@ -81,7 +81,7 @@ Shell backend 由 daemon 配置解析：Windows 默认 PowerShell，可配置 Po
 
 将来真要接交互进程，有三个现成的接入点：
 
-1. 解析侧：`ShellInvocation` 是枚举，加一个变体并在 `invocation.rs` 里解析；工具参数 struct 同步加字段（schema 自动跟随），`facts.rs` 决定把哪些参数当命令事实交给权限引擎。
+1. 解析侧：`ShellInvocation` 是枚举，加一个变体并在 `shell_exec/args.rs` 里解析；工具参数 struct 同步加字段（schema 自动跟随），`shell_exec/facts.rs` 决定把哪些参数当命令事实交给权限引擎。
 2. 任务域：新增 `TaskKind`，并为该实体实现 `TaskOutputSource` 与 `TaskRecord.stop`。登记行、`task_output`、`task_terminate`、完成通知都由现有机制提供，`registry.rs` 不按种类分派。
 3. 资源侧：`ExecutionResources` 加回一个资源槽（`for_session` 里装配），会话销毁时在 `SessionManager::destroy_loaded_session` 补一处清理。
 

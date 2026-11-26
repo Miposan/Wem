@@ -38,7 +38,7 @@
 
 你现在正在观察的那一条会高亮显示。条按终端宽度来排，一个屏幕放不下的会收成 `+N`，但**你选中的那一条一定保证看得见**（需要的时候条自己会滑动露出它）。后台任务结束会立即离开执行单元条；完成通知和登记 id 仍在，`task_output` 也能继续读取结果。登记表会保留最近一段终态用于审计，但不会再把它当成「正在后台运行」。子 agent 结束后进入待机或休眠：待机的留在条上，休眠的不占视觉位，唤醒后自动回来。
 
-条上的状态符号和中文词，都从 `EntityStatus::parse`（`app/units.rs`）这一个解析函数派生，取用它们的 `status_word` / `status_glyph` 在 `ui/units.rs`。
+条上的状态符号和中文词，都从 `EntityStatus::parse`（`app/units/state.rs`）这一个解析函数派生，取用它们的 `status_word` / `status_glyph` 在 `ui/shell/units.rs`。
 
 ## 子 agent 的进度卡
 
@@ -56,7 +56,7 @@
 卡片内容的更新走一个「如果没真的改动，就不推版本号」的方法：
 
 ```rust
-// app/chat.rs
+// app/chat/state.rs
 pub fn update_sub_agent(&mut self, id, f) -> bool {
     // f 返回「到底改没改」
     if f(&mut self.entries[idx]) { self.mark_entry(idx); true } else { false }
@@ -75,11 +75,11 @@ pub fn update_sub_agent(&mut self, id, f) -> bool {
 | **某个子 agent** | **和主对话一样的对话视图** |
 | **某个后台任务** | 那个进程的输出（一段纯文本） |
 
-**「子 agent 用同一个对话视图」是一个特意的决定。** 对话视图是一个有名字的类型 `ChatView`（`app/chat.rs`，对话内容 + 它自己的滚动位置），系统里同时存在好几份：主对话一份，每个子 agent 各一份，走的是**同一套画屏幕的流程**（工具卡片、markdown、折叠、滚动一视同仁）。
+**「子 agent 用同一个对话视图」是一个特意的决定。** 对话视图是一个有名字的类型 `ChatView`（`app/chat/state.rs`，对话内容 + 它自己的滚动位置），系统里同时存在好几份：主对话一份，每个子 agent 各一份，走的是**同一套画屏幕的流程**（工具卡片、markdown、折叠、滚动一视同仁）。
 
 打包成类型之后，多一个子 agent 的视图就是「再建一个 `ChatView`」，而不是「再写一套画屏幕的逻辑」：markdown 渲染、工具卡片折叠、滚动这些只写一遍，不会两边写得不一样。
 
-子 agent 的对话内容，从存档重建出来（`rebuild_entries`，在 `app/session_ops.rs`），之后实时的事件接上去继续更新（`ChatState::apply_event`，在 `app/chat.rs`）：**把事件变成对话内容的逻辑只有一份**。这样同一张工具卡片在恢复历史之后和实时展示时长得一样。
+子 agent 的对话内容，从存档重建出来（`rebuild_entries`，在 `app/session/ops.rs`），之后实时的事件接上去继续更新（`ChatState::apply_event`，在 `app/chat/state.rs`）：**把事件变成对话内容的逻辑只有一份**。这样同一张工具卡片在恢复历史之后和实时展示时长得一样。
 
 ## 切换和操作
 

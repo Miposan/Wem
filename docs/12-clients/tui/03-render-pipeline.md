@@ -38,7 +38,7 @@ fn block_logical(chat, tick, width, region) -> LogicalLines {
 这一步本来可以用 ratatui 自带的能力，但它有个问题：它帮你折了，**却不告诉你折成了几行**。而画屏幕这层恰好需要这个真实的行数来做两件事：一是「一直贴到底部」要算出内容总行数，二是「还有没有内容在屏幕外」的滚动提示要判断有没有溢出。拿不到行数就算不出来，所以 wem-tui 干脆自己数着折：
 
 ```rust
-// ui/layout.rs（做了简化）
+// ui/base/layout.rs（做了简化）
 pub fn wrap_line(line: &Line, width: usize) -> Vec<Line> {
     for ch in span.content.chars() {
         let cw = UnicodeWidthChar::width(ch).unwrap_or(0);   // 一个汉字算 2 列宽
@@ -76,7 +76,7 @@ pub fn wrap_line(line: &Line, width: usize) -> Vec<Line> {
 └─────────────────────────────────────────────┘
 ```
 
-底部这一摞区块各自报出高度（报 0 就是不显示），交给 `bands::stack` 从底边往上排；加一块或去掉一块只改 `screen.rs` 里那份清单。
+底部这一摞区块各自报出高度（报 0 就是不显示），交给 `bands::stack` 从底边往上排；加一块或去掉一块只改 `shell/screen.rs` 里那份清单。
 
 中间那块主区，用一个「虚拟窗口」只取看得见的那一段——对话再长，屏幕上能放下的也就是那么几十行，就只画那几十行。
 
@@ -119,7 +119,7 @@ fn ensure_blocks(chat, tick, width) {
 这个「标记」里放些什么呢？放**所有会影响这一块长相的东西**：
 
 ```rust
-// app/chat.rs
+// app/chat/state.rs
 struct BlockKey {
     width: usize,          // 终端宽度变了 → 要重新折行
     theme: &'static str,   // 换了配色主题 → 颜色要变
@@ -133,7 +133,7 @@ struct BlockKey {
 其中**`revs`（内容版本号）是关键**。每当一条消息的内容被改动，就把**它自己**的版本号加一：
 
 ```rust
-// app/chat.rs
+// app/chat/state.rs
 fn mark_entry(&mut self, idx: usize) {
     self.rev_seq += 1;
     self.entry_rev[idx] = self.rev_seq;   // 这一条变了
@@ -166,7 +166,7 @@ fn mark_entry(&mut self, idx: usize) {
 
 上面那套缓存解决的是「已经发生过的历史」。但**正在生成的那段正文**每一帧都在变长，没法简单地缓存，它每一帧都在变。
 
-TextDelta 到达后先经过一个匀速泵（`app/stream_pacer.rs`，按固定节奏放字）进入这段缓冲。泵只管放出的快慢，下面的两半结构管算的省法。
+TextDelta 到达后先经过一个匀速泵（`app/chat/stream_pacer.rs`，按固定节奏放字）进入这段缓冲。泵只管放出的快慢，下面的两半结构管算的省法。
 
 这段正文分成前后两半处理：
 

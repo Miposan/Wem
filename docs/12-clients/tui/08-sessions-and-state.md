@@ -31,7 +31,7 @@ TUI 自己的偏好存在一个文件里（`~/.wem/tui-state.json`），一共�
 
 这里有一个边界要注意：**TUI 不读 `wem.json`**。它自己只关心连接参数（端口，可以用 `WEM_PORT` 环境变量覆盖），其余配置（用哪个 provider、默认用哪个模型）都是向 daemon 要的。**该谁配的东西归谁配**——主题是 TUI 自己的事，模型的配置是 daemon 的事。
 
-保存统一走 `App::save_state`（`app/session_ops.rs`），拼参数的地方只写一处：`TuiState` 的字段名就是 `tui-state.json` 的键，读写共用一份声明。
+保存统一走 `App::save_state`（`app/session/ops.rs`），拼参数的地方只写一处：`TuiState` 的字段名就是 `tui-state.json` 的键，读写共用一份声明。
 
 ## 配置表单（/config）
 
@@ -49,7 +49,7 @@ TUI 自己的偏好存在一个文件里（`~/.wem/tui-state.json`），一共�
 | 模型 | `/model` | 按 provider 分组的模型列表 |
 | 历史搜索 | `Ctrl+R` | 搜索之前的输入历史 |
 | 回退 | `/rewind` | 会话的快照列表（退回到某个检查点） |
-| 帮助 | `?` | 键位说明（从 `hints.rs` 里取） |
+| 帮助 | `?` | 键位说明（从 `ui/shell/hints.rs` 里取） |
 
 浮层一打开，键盘和鼠标都归它（滚轮滚列表、点击被它吃掉）。
 

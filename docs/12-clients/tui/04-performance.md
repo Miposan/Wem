@@ -16,7 +16,7 @@ TUI 用上一阵就会碰到这几件事：agent 一输出大段代码，界面�
 
 **现象**：agent 一回大段代码（尤其是带语法高亮的代码块），界面就明显卡顿、甚至像死了一样；等代码输出完，又恢复正常。
 
-**定位**。仓库里留了性能测试的地方（`ui/screen.rs` 里的 `perf_sweep`），有一个模拟流式输出的场景，量出来是这样的：
+**定位**。仓库里留了性能测试的地方（`ui/shell/screen.rs` 里的 `perf_sweep`），有一个模拟流式输出的场景，量出来是这样的：
 
 | 场景（120×40 的终端，正文一直涨到 64KB） | 平均每帧 | 最坏每帧 |
 |---|---|---|
@@ -42,7 +42,7 @@ TUI 用上一阵就会碰到这几件事：agent 一输出大段代码，界面�
 **怎么修**：让还没写完的代码围栏**只增量高亮**。做语法高亮的那个库是有状态的——给第 N 行上色，要看前面 N-1 行的语法状态。我们把这份状态**留在跨帧之间**，每一帧只给新增的那几行上色。
 
 ```rust
-// ui/markdown.rs —— 自带语法进度、能给一行单独上色的高亮器
+// ui/markdown/parse.rs —— 自带语法进度、能给一行单独上色的高亮器
 pub struct IncrementalHighlighter {
     hl: HighlightLines<'static>,   // ← 语法状态就存在这里
     bytes: usize, lines: usize, disabled: bool,
@@ -85,10 +85,10 @@ if !cache.matches(&key) { rebuild_everything(); }   // ← 整段历史从头算
 **怎么修**：把缓存的判断范围**缩小到「块」**。给**每一条**一个自己的版本号，缓存判断的时候看「这一块覆盖的那几条的版本号」：
 
 ```rust
-// app/chat.rs —— 每条消息一个版本号
+// app/chat/state.rs —— 每条消息一个版本号
 pub entry_rev: Vec<u64>,   // 每一条都有一个版本号
 
-// ui/chat.rs —— 块的标记里放进「这一块内各条目的版本号」
+// app/chat/blocks.rs —— 块的标记里放进「这一块内各条目的版本号」
 struct BlockKey { revs: Vec<u64>, width, theme, open, span, secs, .. }
 ```
 
@@ -195,7 +195,7 @@ Codex 与 CodeWhale 在 Windows 上用的是同一套时序判定：平台不给
 
 ## 怎么自己量
 
-在 `ui/screen.rs` 的测试模块里，有两个手动的性能测试（平时跑测试不会执行它们）：
+在 `ui/shell/screen.rs` 的测试模块里，有两个手动的性能测试（平时跑测试不会执行它们）：
 
 ```
 cargo test -p wem-tui perf_sweep        -- --ignored --nocapture   # 流式正文 / 流式代码块 / 长对话重建 / 滚动
