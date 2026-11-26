@@ -10,8 +10,8 @@ use super::entry::{
     ChatEntry, ThinkingKey, ToolCallStatus, args_description, group_is_edit, settle_stuck_entries,
     summarize_args, tool_group_at, tool_groups,
 };
-use crate::app::StreamPacer;
-use crate::app::scroll::ScrollState;
+use super::scroll::ScrollState;
+use super::stream_pacer::StreamPacer;
 use crate::app::tool_display::is_edit_tool;
 
 pub struct ChatState {

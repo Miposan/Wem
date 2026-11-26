@@ -1,6 +1,6 @@
 //! ConfigForm 渲染 — /config 模型配置表单（列表 / 编辑 / 选择 三类层）
 //!
-//! 状态机在 app/config_form.rs（按键与数据），本文件只画。
+//! 状态机在 app/overlay/config_form.rs（按键与数据），本文件只画。
 //! 选中行整行反色铺满（与命令补全浮层同一视觉语言）；编辑态行尾光标块。
 
 use ratatui::{
@@ -10,10 +10,10 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-use super::text::{fill_bg, pad_to_width, truncate_width};
-use super::theme;
 use crate::app::App;
 use crate::app::config_form::{ConfigStage, FieldRow, ListRow};
+use crate::ui::text::{fill_bg, pad_to_width, truncate_width};
+use crate::ui::theme;
 
 /// 渲染入口（/config 浮层）
 pub fn render(f: &mut Frame, app: &App) {
@@ -178,7 +178,7 @@ fn render_list(f: &mut Frame, app: &App) {
         )));
         lines.push(Line::raw(""));
     }
-    lines.push(super::hints::line(super::hints::overlay(app)));
+    lines.push(crate::ui::hints::line(crate::ui::hints::overlay(app)));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -418,7 +418,7 @@ fn render_edit(f: &mut Frame, app: &App) {
     // 键位条目与提示表同源（hints::CONFIG_EDIT）：编辑页的键带「已改动
     // 需要保存」的高亮，所以这里仍自己排版
     let dirty = app.config_form.dirty;
-    for (key, desc) in super::hints::CONFIG_EDIT.iter() {
+    for (key, desc) in crate::ui::hints::CONFIG_EDIT.iter() {
         let emphasize = dirty && (*key == "s" || *key == "r");
         push_hint(key, desc, emphasize);
     }
@@ -429,7 +429,7 @@ fn render_edit(f: &mut Frame, app: &App) {
 // ─── 选择层（拉取结果 / 默认模型）─────────────────────────────
 
 fn render_pick(f: &mut Frame, app: &App, title: &str) {
-    let area = super::layout::centered_rect(58, 58, f.area());
+    let area = crate::ui::layout::centered_rect(58, 58, f.area());
     f.render_widget(Clear, area);
     let is_pick_model = app.config_form.stage == ConfigStage::PickModel;
     // 拉取结果层带上 provider 名（知道往哪个 provider 里加）
@@ -510,7 +510,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
         .saturating_sub(2) // 尾部：分隔线 + 键位提示
         .max(1);
     let start =
-        super::picker::window_start(app.config_form.pick_selected, visible.len(), list_rows);
+        crate::ui::picker::window_start(app.config_form.pick_selected, visible.len(), list_rows);
     for (i, id) in visible.iter().enumerate().skip(start).take(list_rows) {
         let selected = i == app.config_form.pick_selected;
         let mut parts = vec![
@@ -534,7 +534,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
 
     lines.push(separator(inner.width));
 
-    lines.push(super::hints::line(super::hints::overlay(app)));
+    lines.push(crate::ui::hints::line(crate::ui::hints::overlay(app)));
     f.render_widget(Paragraph::new(lines), inner);
 }
 

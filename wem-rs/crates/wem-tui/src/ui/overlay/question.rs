@@ -14,10 +14,10 @@
 //!
 //! 交互见 key_handling::handle_question_key。
 
-use super::text::{fill_bg, truncate_width};
-use super::theme;
 use crate::app::App;
 use crate::app::input::wrap_rows;
+use crate::ui::text::{fill_bg, truncate_width};
+use crate::ui::theme;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -388,29 +388,29 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                 "再次提交".to_string()
             };
             push("Enter", &desc, theme::success());
-            let (k, d) = super::hints::QUESTION_BACK;
+            let (k, d) = crate::ui::hints::QUESTION_BACK;
             push(k, d, theme::error());
         } else if typing {
-            let (k, d) = super::hints::QUESTION_EDIT;
+            let (k, d) = crate::ui::hints::QUESTION_EDIT;
             push(k, d, theme::accent());
-            let (k, d) = super::hints::QUESTION_SUBMIT;
+            let (k, d) = crate::ui::hints::QUESTION_SUBMIT;
             push(k, d, theme::success());
-            let (k, d) = super::hints::QUESTION_BACK;
+            let (k, d) = crate::ui::hints::QUESTION_BACK;
             push(k, d, theme::error());
         } else {
-            let (k1, d1) = super::hints::QUESTION_SELECT;
+            let (k1, d1) = crate::ui::hints::QUESTION_SELECT;
             push(k1, d1, theme::accent());
             if question.multi_select {
-                let (k, d) = super::hints::QUESTION_TOGGLE;
+                let (k, d) = crate::ui::hints::QUESTION_TOGGLE;
                 push(k, d, theme::accent());
             }
             if q.questions.len() > 1 {
-                let (k, d) = super::hints::QUESTION_SWITCH;
+                let (k, d) = crate::ui::hints::QUESTION_SWITCH;
                 push(k, d, theme::accent());
             }
-            let (k2, d2) = super::hints::QUESTION_CONFIRM;
+            let (k2, d2) = crate::ui::hints::QUESTION_CONFIRM;
             push(k2, d2, theme::success());
-            let (k3, d3) = super::hints::QUESTION_SKIP;
+            let (k3, d3) = crate::ui::hints::QUESTION_SKIP;
             push(k3, d3, theme::error());
         }
         lines.push(Line::from(hint));

@@ -12,12 +12,12 @@
 
 use ratatui::{Frame, layout::Rect};
 
-use super::chat::full_visual_of;
-use super::{
+use crate::app::{App, ObserveTarget};
+use crate::ui::chat::full_visual_of;
+use crate::ui::{
     approval, bands, chat, context_view, header, input, observe, picker, question, queue,
     selection, units,
 };
-use crate::app::{App, ObserveTarget};
 
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;

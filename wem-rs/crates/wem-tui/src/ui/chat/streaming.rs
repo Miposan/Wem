@@ -18,8 +18,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use super::{layout, markdown, text, theme};
 use crate::app::chat::{FenceRender, StreamingRender};
+use crate::ui::{layout, markdown, text, theme};
 
 /// 助手正文的行首 gutter：首行状态点、续行同宽空格（正文统一从第 3 列起）
 const GUTTER_FIRST: &str = "● ";
@@ -30,13 +30,16 @@ const GUTTER_W: usize = 2;
 
 /// 聊天区宽 → 正文排版宽。全屏唯一口径：markdown 正文、代码框几何、流式围栏
 /// 都从这里取，别再各自 width - 2——少减一次，框线右边就多出两列顶出聊天区，
-/// 而落定那一刻代码块又缩回去（跳一下）
-pub(super) fn body_width(chat_width: usize) -> usize {
+/// 而落定那一刻代码块又缩回去（跳一下）。
+///
+/// 可见范围是 ui 层：这条口径的回归测试在 ui::markdown（正文宽度的另一半），
+/// 而本文件搬进 ui::chat 之后 pub(super) 只到 chat 面，够不着它
+pub(in crate::ui) fn body_width(chat_width: usize) -> usize {
     chat_width.saturating_sub(GUTTER_W).max(1)
 }
 
 /// 流式与完成态共用一份 gutter 形态——否则落定那一刻整段右跳 2 列。
-pub(super) fn apply_gutter(lines: &mut [Line<'static>], first_bullet: bool) {
+pub(in crate::ui) fn apply_gutter(lines: &mut [Line<'static>], first_bullet: bool) {
     for (i, line) in lines.iter_mut().enumerate() {
         let mut spans = std::mem::take(&mut line.spans);
         let mut prefix = if i == 0 && first_bullet {

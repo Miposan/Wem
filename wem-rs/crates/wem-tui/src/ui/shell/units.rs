@@ -14,10 +14,10 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::text::{spinner_char, truncate_width};
-use super::theme;
 use crate::app::units::EntityStatus;
 use crate::app::{App, AppPhase, ObserveTarget};
+use crate::ui::text::{spinner_char, truncate_width};
+use crate::ui::theme;
 
 /// 渲染执行单元条（常驻；渲染时回写段位供鼠标点击命中）
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {

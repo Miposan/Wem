@@ -13,7 +13,7 @@ use ratatui::layout::Rect;
 use wem_protocol::agent::session::SessionRoster;
 use wem_protocol::agent::snapshot::TaskOutputResult;
 
-use super::{ChatView, ScrollState};
+use crate::app::{ChatView, ScrollState};
 
 /// 观察目标：主视图（聊天）/ 某个子 agent / 某个后台任务
 #[derive(Debug, Clone, PartialEq, Eq)]

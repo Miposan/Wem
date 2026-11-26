@@ -23,8 +23,8 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::theme;
 use crate::app::App;
+use crate::ui::theme;
 
 /// 排队区高度（行数）：无排队 = 0；否则 2（首行摘要 + 次行最近一条）
 pub fn height(app: &App) -> u16 {
@@ -82,7 +82,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(vec![
             Span::styled("   ", Style::default()),
             Span::styled(
-                super::text::truncate_width(&flat, budget),
+                crate::ui::text::truncate_width(&flat, budget),
                 Style::default().fg(theme::inactive()),
             ),
         ]));

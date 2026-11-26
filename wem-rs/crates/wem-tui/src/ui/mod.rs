@@ -1,45 +1,29 @@
-//! UI 渲染层
+//! UI 渲染层（纯函数：状态 → Buffer；不持可变状态、不做 async）
 //!
-//! 模块组织：
-//! - screen — 整屏布局与渲染顺序（ui::render 唯一入口）
-//! - header / chat / input — 固定区块
-//! - units — 执行单元条（输入框下方；观察切换入口）
-//! - observe — 观察视图（子 agent 文本流 / 任务输出）
-//! - queue — 排队区（输入框上方一块；运行中入队的消息逐条显示）
-//! - approval — 权限审批全屏卡片
-//! - bands — 底部区块栈（自报高度，从底边往上堆叠）
-//! - question — 提问浮层（ask_user 的逐题选择卡片）
-//! - picker — 会话选择 / 命令补全浮层
-//! - selection — 鼠标选区高亮与文本提取
-//! - streaming — 流式正文的增量渲染（稳定前缀缓存 + 未闭合围栏增量高亮）
-//! - layout — 行级测量（逻辑行 wrap 成视觉行，虚拟滚动数据源）
+//! 按画面面分目录，一个目录一个面：
+//! - base — 基础原语：文本截断 / 行级测量 / 配色 / 鼠标选区
+//! - chat — 对话区：条目、流式正文、工具卡，以及观察视图（子 agent / 任务）
 //! - markdown — markdown 渲染（pulldown-cmark + syntect）
-//! - config_form — 模型配置表单（/config；状态在 app/config_form.rs）
-//! - context_view — 下一次 Step 的 System / Tools / Messages 观察页
-//! - hints — 键位提示的单一来源（输入引导与浮层底行共用）
-//! - text — 展示层文本工具（截断 / 计时 / token 格式化）
-//! - theme — 配色
+//! - overlay — 整块浮起的面：审批卡、提问面板、picker、/config 表单、/context 页
+//! - shell — 外壳与固定控件：整屏布局（ui::render 唯一入口）、顶部状态栏、
+//!   输入框、执行单元条、排队区、键位提示、底部区块栈
+//!
+//! frame_probe 是手动基准（跨两面：处理一个字符 + 画一帧），只在 cfg(test) 下编译。
+//!
+//! 各子目录的模块同时按搬家前的路径转出，`crate::ui::X` 的既有引用不必改。
 
-pub mod approval;
-pub mod bands;
+pub mod base;
 pub mod chat;
-pub mod config_form;
-pub mod context_view;
-pub mod header;
-pub mod hints;
-pub mod input;
-pub mod layout;
 pub mod markdown;
-pub mod observe;
-pub mod picker;
-pub mod question;
-pub mod queue;
-pub mod screen;
-pub mod selection;
-pub mod streaming;
-pub mod text;
-pub mod theme;
-pub mod units;
+pub mod overlay;
+pub mod shell;
+
+// ─── 搬家前的模块路径（crate::ui::<mod>）转出 ──────────────────
+
+pub use base::{layout, selection, text, theme};
+pub use chat::{observe, streaming};
+pub use overlay::{approval, config_form, context_view, picker, question};
+pub use shell::{bands, header, hints, input, queue, screen, units};
 
 pub use screen::render;
 

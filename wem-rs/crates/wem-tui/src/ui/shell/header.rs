@@ -12,9 +12,9 @@ use ratatui::{
 
 use unicode_width::UnicodeWidthStr;
 
-use super::theme;
 use crate::app::App;
 use crate::app::env::{CONTEXT_CRIT_PCT, CONTEXT_WARN_PCT};
+use crate::ui::theme;
 
 pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     if area.height < 1 || area.width < 20 {
@@ -36,11 +36,11 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // 此前它常驻输入框的上边框左角，长起来把边框挤成一条消息、还把输入框
     // 顶得更高；框顶只留与输入本身相关的标签（审批 / 回执）
     if app.phase.is_busy() {
-        let (label, color) = super::units::phase_label(app.phase);
+        let (label, color) = crate::ui::units::phase_label(app.phase);
         let elapsed = app
             .run_started
             .map(|t| t.elapsed())
-            .map(super::text::fmt_elapsed)
+            .map(crate::ui::text::fmt_elapsed)
             .unwrap_or_default();
         // 没有起始时刻（刚进阶段）就不写「· ·」，只留阶段词
         let lead = if spans.is_empty() { " " } else { "  · " };
@@ -49,7 +49,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
             state.push_str(&format!(" · {elapsed}"));
         }
         state.push_str(" · Esc/Ctrl+C 中断");
-        // 静默够久才补一句「为何在等」（判据在 app::stall，这里只拼接）
+        // 静默够久才补一句「为何在等」（判据在 app::root::stall，这里只拼接）
         if let Some(reason) = app.stall_reason() {
             state.push_str(&format!(" · {reason}"));
         }
@@ -155,7 +155,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
             continue;
         }
         let text = if survivors == 1 {
-            super::text::truncate_width(text, budget)
+            crate::ui::text::truncate_width(text, budget)
         } else {
             text.clone()
         };

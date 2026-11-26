@@ -10,7 +10,7 @@ use tokio::sync::broadcast;
 
 use wem_protocol::agent::event::AgentEvent;
 
-use super::input::{
+use crate::app::input::{
     byte_at_display_width, char_end_at, char_start_before, display_col, visual_row_of, wrap_rows,
 };
 use crate::daemon_api::DaemonApi;

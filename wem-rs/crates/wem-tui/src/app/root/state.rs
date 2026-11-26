@@ -1,13 +1,14 @@
 //! App 本体：根状态类型、运行阶段与构造。
 //!
-//! 逻辑按职责分文件 impl（key_handling / agent_events / session_ops /
+//! 逻辑按职责分文件 impl（key_handling / agent_events / session::ops /
 //! mouse_ops），数据放各子 struct——见模块入口的组织说明。
 
 use std::sync::Arc;
 
-use super::{
-    AgentComm, ChatEntry, ChatState, ChatView, ContextViewState, EnvInfo, InputState, LandingState,
-    ObserveTarget, OverlayState, ScrollState, UnitsState, async_ops, config_form, session_ops,
+use super::{AgentComm, EnvInfo};
+use crate::app::{
+    ChatEntry, ChatState, ChatView, ContextViewState, InputState, LandingState, ObserveTarget,
+    OverlayState, ScrollState, UnitsState, async_ops, config_form, session_ops,
 };
 
 // ─── 常量/枚举/辅助 ─────────────────────────────────────────

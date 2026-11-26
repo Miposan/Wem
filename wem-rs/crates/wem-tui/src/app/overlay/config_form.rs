@@ -222,7 +222,7 @@ impl ConfigFormState {
         let needle = self.pick_filter.to_lowercase();
         self.pick_items
             .iter()
-            .filter(|m| super::overlay::fuzzy_contains(m, &needle))
+            .filter(|m| super::fuzzy_contains(m, &needle))
             .map(String::as_str)
             .collect()
     }
@@ -746,7 +746,7 @@ impl App {
     fn handle_config_pick_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
         let len = self.config_form.filtered_pick_items().len();
-        if super::overlay::list_nav_key(
+        if super::list_nav_key(
             key,
             &mut self.config_form.pick_selected,
             len,

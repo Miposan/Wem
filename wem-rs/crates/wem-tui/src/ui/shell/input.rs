@@ -3,7 +3,7 @@
 //! Claude Code 风格：上下两条横线夹住输入内容，上线左角是状态标签
 //! （权限模式、运行状态或审批提示），行内全部留给输入内容。
 
-use super::theme;
+use crate::ui::theme;
 use ratatui::{
     Frame,
     layout::Rect,

@@ -2,7 +2,7 @@
 //!
 //! 启动时的会话列表是独立首屏，不再作为浮层存在。
 
-use super::theme;
+use crate::ui::theme;
 use unicode_width::UnicodeWidthStr;
 
 use ratatui::{
@@ -33,7 +33,7 @@ pub fn render(f: &mut Frame, app: &App) {
     match app.picker.kind {
         OverlayKind::Model => render_model(f, app),
         OverlayKind::Help => render_help(f),
-        OverlayKind::Config => super::config_form::render(f, app),
+        OverlayKind::Config => crate::ui::config_form::render(f, app),
         OverlayKind::History => render_history(f, app),
         OverlayKind::Rewind => render_rewind(f, app),
     }
@@ -41,7 +41,7 @@ pub fn render(f: &mut Frame, app: &App) {
 
 /// /rewind：统一回退点列表（时间倒序；Enter 回退对话与绑定文件）
 fn render_rewind(f: &mut Frame, app: &App) {
-    let area = super::layout::centered_rect(72, 60, f.area());
+    let area = crate::ui::layout::centered_rect(72, 60, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -116,13 +116,13 @@ fn render_rewind(f: &mut Frame, app: &App) {
     }
     lines.push(Line::raw(""));
     // 键位与提示表同源（hints 表）
-    lines.push(super::hints::line(super::hints::overlay(app)));
+    lines.push(crate::ui::hints::line(crate::ui::hints::overlay(app)));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// History：过滤行 + 历史列表（最近优先；Enter 填入输入框）
 fn render_history(f: &mut Frame, app: &App) {
-    let area = super::layout::centered_rect(70, 60, f.area());
+    let area = crate::ui::layout::centered_rect(70, 60, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -174,7 +174,7 @@ fn render_history(f: &mut Frame, app: &App) {
         for (i, &idx) in visible.iter().enumerate().skip(start).take(max_rows) {
             let selected = i == app.picker.selected;
             let marker = if selected { "● " } else { "  " };
-            let text = super::text::truncate_width(&app.input.history[idx], max_w);
+            let text = crate::ui::text::truncate_width(&app.input.history[idx], max_w);
             let style = if selected {
                 Style::default()
                     .fg(theme::text())
@@ -190,7 +190,7 @@ fn render_history(f: &mut Frame, app: &App) {
     }
 
     lines.push(Line::raw(""));
-    lines.push(super::hints::line(super::hints::overlay(app)));
+    lines.push(crate::ui::hints::line(crate::ui::hints::overlay(app)));
 
     f.render_widget(Paragraph::new(lines), inner);
 }
@@ -276,7 +276,7 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
             );
             let meta_w = UnicodeWidthStr::width(meta.as_str());
             let title_budget = w.saturating_sub(2 + meta_w + 2).max(8);
-            let title = super::text::truncate_width(&item.title, title_budget);
+            let title = crate::ui::text::truncate_width(&item.title, title_budget);
             let title_w = UnicodeWidthStr::width(title.as_str());
             let pad = w.saturating_sub(2 + title_w + meta_w).max(2);
             // 选中行：左缘 ▸ + 整行浅底（不是高对比色块），标题加粗
@@ -351,7 +351,7 @@ fn landing_hints(app: &App, key_style: Style, desc_style: Style) -> Line<'static
 
 /// Model：模型列表（当前模型行标注）
 fn render_model(f: &mut Frame, app: &App) {
-    let area = super::layout::centered_rect(50, 60, f.area());
+    let area = crate::ui::layout::centered_rect(50, 60, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -401,14 +401,14 @@ fn render_model(f: &mut Frame, app: &App) {
     }
 
     lines.push(Line::raw(""));
-    lines.push(super::hints::line(super::hints::overlay(app)));
+    lines.push(crate::ui::hints::line(crate::ui::hints::overlay(app)));
 
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Help：按键速查 + 命令列表（只读；与 hints 表同源对齐）
 fn render_help(f: &mut Frame) {
-    let area = super::layout::centered_rect(66, 78, f.area());
+    let area = crate::ui::layout::centered_rect(66, 78, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -453,7 +453,7 @@ fn render_help(f: &mut Frame) {
     ] {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(super::text::pad_to_width(k, 12), key),
+            Span::styled(crate::ui::text::pad_to_width(k, 12), key),
             Span::styled(d, subtle),
         ]));
     }
@@ -470,7 +470,7 @@ fn render_help(f: &mut Frame) {
     ] {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(super::text::pad_to_width(k, 12), key),
+            Span::styled(crate::ui::text::pad_to_width(k, 12), key),
             Span::styled(d, subtle),
         ]));
     }
@@ -488,17 +488,17 @@ fn render_help(f: &mut Frame) {
     ] {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(super::text::pad_to_width(k, 12), key),
+            Span::styled(crate::ui::text::pad_to_width(k, 12), key),
             Span::styled(d, subtle),
         ]));
     }
 
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled("命令", section)));
-    for c in super::super::commands::COMMANDS {
+    for c in crate::commands::COMMANDS {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(super::text::pad_to_width(c.name, 13), key),
+            Span::styled(crate::ui::text::pad_to_width(c.name, 13), key),
             Span::styled(c.desc, subtle),
         ]));
     }
@@ -577,11 +577,13 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
         };
         // 描述截断到统一列宽（显示宽度语义；CJK 一个字两列——按字符
         // 截会溢出边框）
-        let desc: String =
-            super::text::pad_to_width(&super::text::truncate_width(&c.desc, desc_w), desc_w);
+        let desc: String = crate::ui::text::pad_to_width(
+            &crate::ui::text::truncate_width(&c.desc, desc_w),
+            desc_w,
+        );
         let mut spans = vec![
             Span::raw(" "),
-            Span::styled(super::text::pad_to_width(&c.name, name_w), name_style),
+            Span::styled(crate::ui::text::pad_to_width(&c.name, name_w), name_style),
             Span::raw("  "),
             Span::styled(desc, desc_style),
         ];

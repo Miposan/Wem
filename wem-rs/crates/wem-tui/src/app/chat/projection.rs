@@ -3,7 +3,7 @@
 //! 两条渲染路径共用这一份投影，同一条消息无论从哪条路径来都长一个样：
 //! - 实时：handle_agent_event 收到 InputClaimed，按服务端落库的同一形态
 //!   构造消息后投影（agent_events.rs）
-//! - 重建：rebuild_entries 读历史逐条投影（session_ops.rs，恢复会话与
+//! - 重建：rebuild_entries 读历史逐条投影（session::ops，恢复会话与
 //!   子 agent 观察视图的存档装载都走它）
 //!
 //! 此前两条路径各维护一套 match 与过滤，改了这边忘那边——实拍症状是
@@ -12,7 +12,7 @@
 
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, MessageSender};
 
-use super::chat::ChatEntry;
+use super::ChatEntry;
 
 /// 压缩摘要的固定前缀（写入侧见 wem-core compact.rs：内存里是 User 形态，
 /// 落账本时改标 kind = Compact）。它不是谁说的话，是折叠历史的可见替身，
