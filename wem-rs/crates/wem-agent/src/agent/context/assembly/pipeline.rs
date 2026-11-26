@@ -14,7 +14,7 @@ use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
 
 use super::composer::{self, CompositionInput};
 use super::environment::collect_environment;
-use crate::agent::context::compaction::compact::{CompactOutcome, SummaryRequest};
+use crate::agent::context::compaction::compact::SummaryRequest;
 use crate::agent::context::compaction::masking;
 use crate::agent::context::compaction::unit::{compact_line_tokens, hot_window_tokens};
 use crate::agent::context::manager::ContextPreview;
@@ -22,7 +22,6 @@ use crate::agent::context::metering::usage::estimate_tokens;
 use crate::agent::context::{
     AssembleRequest, ContextManager, EnvironmentDelta, ModelContext, PreviewRequest,
 };
-use crate::agent::ledger::HistoryWrite;
 
 pub(crate) async fn preview(
     cm: &ContextManager,
@@ -119,24 +118,10 @@ pub(crate) async fn assemble(
     // ── ⓪ step 边界应用：后台压缩的就绪结果 ──────────────────────
     // 摘要完成于任意时刻，但落 boundary + 折叠必须等配对完整的安全边界
     // （step 开始处：工具结果全就位后）——这就是「无感替换」的应用点。
-    // 过期结果（快照后发生过其他折叠）应用会被守卫拒绝，只记日志
+    // 过期结果（快照后发生过其他折叠）由 apply_compact 在写账本之前拦下，只记日志
     let mut compacted = false;
-    if let Some(outcome) = cm.take_pending_compact() {
-        if outcome.base_len > cm.messages().len() {
-            tracing::warn!(
-                base_len = outcome.base_len,
-                "后台压缩结果已过期（期间发生过其他折叠），丢弃"
-            );
-        } else {
-            persist(HistoryWrite::Compact {
-                summary: outcome.summary.clone(),
-                replaced_messages: outcome.replaced(),
-            })?;
-            if !cm.apply_compact_to_messages(outcome.fold()) {
-                return Err("压缩结果在写入账本后失效".to_string());
-            }
-            compacted = true;
-        }
+    if let Some(fold) = cm.take_pending_compact() {
+        compacted = cm.apply_compact(fold, &persist)?;
     }
 
     // ── ①② 环境层 + 注入区 ────────────────────────────────────────
@@ -203,9 +188,6 @@ pub(crate) async fn assemble(
     let compact_line = compact_line_tokens(cm.context_budget(), cm.policy().compact_threshold);
     let mut mechanical_tried = false;
     let mut previous_estimate = None;
-    // 摘要范围（保留尾部条数）：由热区定，机械清单与 LLM 摘要共用（触线且
-    // 热区外有内容才会走到赋值之后的代码，无需初值）
-    let mut keep_tail;
     let composition = loop {
         let composition =
             compose_current(cm, &inject, &system, &environment_section, &latest_tools)?;
@@ -227,31 +209,26 @@ pub(crate) async fn assemble(
             );
             break composition;
         };
-        keep_tail = cm.messages().len().saturating_sub(plan.replaced);
+        // 机械折叠的产物（检查点消息 + 边界）由压缩规则给出；保留尾部条数由
+        // 边界推出，机械清单与 LLM 摘要共用这个范围
+        let folded_bytes = plan.folded_bytes;
+        let fold = plan.into_fold();
+        let keep_tail = fold.keep_tail();
         // 机械摘要够小就固化它：写一条压缩消息 + 边界，视图随之折叠
         if !mechanical_tried {
             mechanical_tried = true;
-            let tail = estimate_tokens(&cm.messages()[plan.replaced..]);
-            let digest = estimate_tokens(std::slice::from_ref(&Message::user(plan.digest.clone())));
+            let tail = estimate_tokens(&cm.messages()[fold.replaced..]);
+            let digest = estimate_tokens(std::slice::from_ref(&fold.summary));
             // 够不够小的判据：压完离压缩线还得差一个热区的余量——下一步再长
             // 一屏也不会立刻又触线。此前是「≤ 原来的 3/4」，那个比例与压缩线
             // 无关，压完可能仍贴着线，于是每一步都压一次、缓存每步失效
             if tail + digest + hot_tokens <= compact_line {
-                let outcome = CompactOutcome {
-                    summary: Message::user(plan.digest),
-                    keep_tail,
-                    base_len: cm.messages().len(),
-                };
                 tracing::info!(
-                    folded_bytes = plan.folded_bytes,
-                    replaced = plan.replaced,
+                    folded_bytes,
+                    replaced = fold.replaced,
                     "机械压缩：丢弃工具输出与推理，保留对话正文"
                 );
-                persist(HistoryWrite::Compact {
-                    summary: outcome.summary.clone(),
-                    replaced_messages: outcome.replaced(),
-                })?;
-                if cm.apply_compact_to_messages(outcome.fold()) {
+                if cm.apply_compact(fold, &persist)? {
                     compacted = true;
                     continue;
                 }
@@ -346,7 +323,7 @@ mod tests {
     use wem_protocol::agent::message::{ContentBlock, ProviderMessage};
 
     use super::*;
-    use crate::agent::ledger::PersistFn;
+    use crate::agent::ledger::{HistoryWrite, PersistFn};
     use crate::agent::provider::{GenerationEventStream, Provider, ProviderError, ToolDef};
     use crate::agent::tools::{ToolRegistry, ToolRole};
 

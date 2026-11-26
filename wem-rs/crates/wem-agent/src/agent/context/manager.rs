@@ -11,13 +11,13 @@ use wem_protocol::agent::context::UserContext;
 use wem_protocol::agent::context::{CompactStatus, ContextPolicy};
 use wem_protocol::agent::message::Message;
 
-use crate::agent::ledger::PersistFn;
+use crate::agent::ledger::{HistoryWrite, PersistFn};
 use crate::agent::provider::{Provider, TokenUsage};
 use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
 use super::assembly::environment::EnvironmentSnapshot;
 use super::assembly::{folder_doc, pipeline};
-use super::compaction::compact::{self, CompactOutcome};
+use super::compaction::compact;
 use super::entry::ContextEntry;
 use super::message_view::{MessageFold, MessageView};
 use super::metering::usage::{UsageSnapshot, UsageState};
@@ -190,7 +190,7 @@ pub(crate) struct CompactState {
 /// 消费时再与当前代际核对，避免旧任务覆盖清空/回退后的状态。
 struct PendingCompact {
     job_id: u64,
-    outcome: CompactOutcome,
+    fold: MessageFold,
 }
 
 /// 上下文管理器，由 AgentRuntime 持有。MessageView 是历史重放出的有效消息；
@@ -325,19 +325,34 @@ impl ContextManager {
         messages
     }
 
-    /// 应用折叠：消息列表变为折叠消息 + 被保留的尾部 + 快照之后新增的条目。
-    /// 边界由压缩阶段给出；尾部直接取原消息（不复制内容、不改来源）——它就是
-    /// 没参与折叠的那部分。
-    /// 过期守卫：快照长度超过当前长度说明快照之后发生过其他折叠（如窗口
-    /// 上限的同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
-    /// 丢弃返回 false（调用方记日志，不记应用效果）
-    pub(crate) fn apply_compact_to_messages(&mut self, fold: MessageFold) -> bool {
-        if self.message_view.fold(fold) {
-            self.usage_state.reset_anchor();
-            true
-        } else {
-            false
+    /// 应用一次折叠：过期就整笔丢弃（账本与视图都不动），否则先记边界再折视图。
+    /// 返回 false = 这份结果过期，没应用。
+    ///
+    /// 过期（快照比当前视图长 = 期间发生过别的折叠，如窗口上限的同步兜底先落地）
+    /// 必须在写账本之前判：账本是历史事实、视图是它的派生，写了一条「取代到
+    /// 第 N 条」却折不动视图，两边从此不同源——恢复时以账本为准，会得到一份
+    /// 和内存不一致的上下文，没有任何消费者修得回来。所以这里只允许「要么都
+    /// 写、要么都不写」，判据只此一处
+    pub(crate) fn apply_compact(
+        &mut self,
+        fold: MessageFold,
+        persist: &PersistFn,
+    ) -> Result<bool, String> {
+        if !self.message_view.accepts(fold.snapshot_len) {
+            tracing::warn!(
+                snapshot_len = fold.snapshot_len,
+                current_len = self.messages().len(),
+                "压缩结果已过期（快照之后发生过其他折叠），丢弃：账本与视图都不动"
+            );
+            return Ok(false);
         }
+        persist(HistoryWrite::Compact {
+            summary: fold.summary.clone(),
+            replaced_messages: fold.replaced,
+        })?;
+        self.message_view.fold(fold);
+        self.usage_state.reset_anchor();
+        Ok(true)
     }
 
     /// Step 前组装：应用就绪压缩、做预算兜底、准备环境与工具，再交给
@@ -409,12 +424,12 @@ impl ContextManager {
 
     /// 后台摘要成功：只有当前代际的在途任务才能进入待应用槽。
     /// 返回 false 表示结果已因清空、回退、模型/策略切换或其他任务而失效。
-    pub(crate) fn mark_compact_done(&mut self, job_id: u64, outcome: CompactOutcome) -> bool {
+    pub(crate) fn mark_compact_done(&mut self, job_id: u64, fold: MessageFold) -> bool {
         if self.compact_state.in_flight != Some(job_id) || self.compact_state.generation != job_id {
             return false;
         }
         self.compact_state.in_flight = None;
-        self.compact_state.pending = Some(PendingCompact { job_id, outcome });
+        self.compact_state.pending = Some(PendingCompact { job_id, fold });
         true
     }
 
@@ -427,9 +442,9 @@ impl ContextManager {
 
     /// 取待应用结果（assemble 开头调用，取出即消费）。代际不一致的结果
     /// 直接丢弃，避免状态重置后又把旧摘要应用回来。
-    pub(crate) fn take_pending_compact(&mut self) -> Option<CompactOutcome> {
+    pub(crate) fn take_pending_compact(&mut self) -> Option<MessageFold> {
         let pending = self.compact_state.pending.take()?;
-        (pending.job_id == self.compact_state.generation).then_some(pending.outcome)
+        (pending.job_id == self.compact_state.generation).then_some(pending.fold)
     }
 
     /// 压缩状态（快照携带 → Usage 事件 → 状态栏轻量标记）
@@ -799,14 +814,7 @@ mod tests {
         assert_eq!(cm.compact_status(), CompactStatus::Running);
         // 待应用槽非空：同样不调度
         cm.request_summary(request());
-        assert!(cm.mark_compact_done(
-            job_id,
-            CompactOutcome {
-                summary: wem_protocol::agent::message::Message::user("s"),
-                keep_tail: 0,
-                base_len: 10,
-            }
-        ));
+        assert!(cm.mark_compact_done(job_id, MessageFold::new("s".into(), 10, 10)));
         assert!(cm.take_summary_request().is_none());
         assert_eq!(cm.compact_status(), CompactStatus::Pending);
         // 取出即消费（状态回 Idle）
@@ -825,14 +833,7 @@ mod tests {
         let old_job = cm.mark_compact_started();
         cm.clear_conversation();
 
-        assert!(!cm.mark_compact_done(
-            old_job,
-            CompactOutcome {
-                summary: wem_protocol::agent::message::Message::user("old"),
-                keep_tail: 0,
-                base_len: 0,
-            }
-        ));
+        assert!(!cm.mark_compact_done(old_job, MessageFold::new("old".into(), 0, 0)));
         assert!(cm.take_pending_compact().is_none());
         assert_eq!(cm.compact_status(), CompactStatus::Idle);
     }
@@ -845,25 +846,14 @@ mod tests {
         let old_job = cm.mark_compact_started();
 
         cm.observe_run_identity("model-b", Some(&policy));
-        assert!(!cm.mark_compact_done(
-            old_job,
-            CompactOutcome {
-                summary: wem_protocol::agent::message::Message::user("old"),
-                keep_tail: 0,
-                base_len: 0,
-            }
-        ));
+        assert!(!cm.mark_compact_done(old_job, MessageFold::new("old".into(), 0, 0)));
 
         let switched_job = cm.mark_compact_started();
         policy.compact_keep_tail += 1;
         cm.observe_run_identity("model-b", Some(&policy));
         assert!(!cm.mark_compact_done(
             switched_job,
-            CompactOutcome {
-                summary: wem_protocol::agent::message::Message::user("old"),
-                keep_tail: 0,
-                base_len: 0,
-            }
+            MessageFold::new("old".into(), 0, 0)
         ));
     }
 
@@ -983,24 +973,43 @@ mod tests {
         std::fs::remove_dir_all(working_dir).ok();
     }
 
+    /// 记账替身：记下账本上写过哪几个压缩边界（判「该不该写」）
+    fn compact_ledger() -> (PersistFn, Arc<std::sync::Mutex<Vec<usize>>>) {
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = written.clone();
+        let persist: PersistFn = Arc::new(move |write: HistoryWrite| {
+            if let HistoryWrite::Compact {
+                replaced_messages, ..
+            } = write
+            {
+                recorder
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(replaced_messages);
+            }
+            Ok(())
+        });
+        (persist, written)
+    }
+
     #[test]
     fn apply_compact_keeps_messages_added_after_snapshot() {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let mut cm = cm_with(ContextPolicy::default());
         for i in 0..6 {
-            cm.append_message(wem_protocol::agent::message::Message::user(format!("m{i}")));
+            cm.append_message(Message::user(format!("m{i}")));
         }
-        // 后台基于前 6 条做摘要（base_len=6，尾部保 m4/m5），压缩期间又落了 2 条
-        cm.append_message(wem_protocol::agent::message::Message::user("after-1"));
-        let mut after2 = wem_protocol::agent::message::Message::user("after-2");
+        // 后台基于前 6 条做摘要（快照 6 条、取代前 4 条 → 尾部保 m4/m5），
+        // 压缩期间又落了 2 条
+        cm.append_message(Message::user("after-1"));
+        let mut after2 = Message::user("after-2");
         after2.kind = MessageKind::ToolResult;
         cm.append_message(after2);
-        let outcome = CompactOutcome {
-            summary: wem_protocol::agent::message::Message::user("summary"),
-            keep_tail: 2,
-            base_len: 6,
-        };
-        assert!(cm.apply_compact_to_messages(outcome.fold()));
+        let (persist, ledger) = compact_ledger();
+
+        assert!(cm
+            .apply_compact(MessageFold::new("summary".into(), 4, 6), &persist)
+            .unwrap());
         let texts: Vec<String> = cm
             .messages()
             .iter()
@@ -1011,14 +1020,21 @@ mod tests {
         assert_eq!(cm.messages()[0].kind, MessageKind::Compact);
         assert_eq!(cm.messages()[2].kind, MessageKind::User);
         assert_eq!(cm.messages()[4].kind, MessageKind::ToolResult);
+        assert_eq!(
+            *ledger.lock().unwrap_or_else(|e| e.into_inner()),
+            vec![4],
+            "账本记的是被取代的条数"
+        );
 
-        // 过期守卫：base_len 超过当前长度（期间发生过其他折叠）→ 拒绝应用
-        let stale = CompactOutcome {
-            summary: wem_protocol::agent::message::Message::user("stale"),
-            keep_tail: 0,
-            base_len: 999,
-        };
-        assert!(!cm.apply_compact_to_messages(stale.fold()));
+        // 过期守卫：快照比当前视图长（期间发生过其他折叠）→ 账本与视图都不动
+        assert!(!cm
+            .apply_compact(MessageFold::new("stale".into(), 0, 999), &persist)
+            .unwrap());
         assert_eq!(cm.messages().len(), 5, "过期结果不得改动消息列表");
+        assert_eq!(
+            *ledger.lock().unwrap_or_else(|e| e.into_inner()),
+            vec![4],
+            "过期结果不得写账本：判据落在写之前，才没有「账本已写、视图拒收」"
+        );
     }
 }

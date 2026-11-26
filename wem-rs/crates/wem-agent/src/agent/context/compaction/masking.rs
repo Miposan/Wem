@@ -14,6 +14,7 @@
 
 use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
 
+use crate::agent::context::message_view::MessageFold;
 use crate::agent::context::metering::usage::estimate_tokens;
 
 /// 一次机械压缩的产物
@@ -22,8 +23,18 @@ pub(crate) struct FoldPlan {
     pub(crate) digest: String,
     /// 被取代的条数：消息列表前 `replaced` 条进入压缩，之后的是尾部
     pub(crate) replaced: usize,
+    /// 计划基于的消息条数：本次压缩看到的那份列表（折叠边界的另一半）
+    pub(crate) snapshot_len: usize,
     /// 丢弃的正文总字节（日志与统计用）
     pub(crate) folded_bytes: usize,
+}
+
+impl FoldPlan {
+    /// 折进消息视图的形状：一条检查点消息顶替前 replaced 条。边界与快照长度
+    /// 都来自这份计划本身，装配阶段不必再审一遍消息列表
+    pub(crate) fn into_fold(self) -> MessageFold {
+        MessageFold::new(self.digest, self.replaced, self.snapshot_len)
+    }
 }
 
 /// 热区起点：从尾部往回累计 token，超过 `hot_tokens` 的位置。
@@ -118,6 +129,7 @@ pub(crate) fn plan(messages: &[Message], hot_tokens: u32) -> Option<FoldPlan> {
     Some(FoldPlan {
         digest,
         replaced: cutoff,
+        snapshot_len: messages.len(),
         folded_bytes: dropped_bytes,
     })
 }

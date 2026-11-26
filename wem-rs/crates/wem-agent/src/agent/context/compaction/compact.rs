@@ -14,42 +14,12 @@ use super::unit::select_compact_split;
 use crate::agent::context::ContextManager;
 use crate::agent::context::message_view::MessageFold;
 use crate::agent::context::projection::project;
-use crate::agent::ledger::{HistoryWrite, PersistFn};
+use crate::agent::ledger::PersistFn;
 use crate::agent::provider::Provider;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
 const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// 压缩结果：压缩消息（产物）+ 保留尾部条数 + 快照基准长度。
-///
-/// 尾部只记条数、不复制内容：应用时直接取「原视图里最后 keep_tail 条 +
-/// base_len 之后新增的」——它们本来就是视图里的原始消息
-#[derive(Debug, Clone)]
-pub(crate) struct CompactOutcome {
-    pub(crate) summary: Message,
-    pub(crate) keep_tail: usize,
-    pub(crate) base_len: usize,
-}
-
-impl CompactOutcome {
-    /// 被这次压缩取代的条数：账本记的边界，也是视图折叠的起点
-    pub(crate) fn replaced(&self) -> usize {
-        self.base_len.saturating_sub(self.keep_tail)
-    }
-
-    /// 折进消息视图的形状：摘要记为 Compact 消息（下一次压缩靠这个 kind 认出
-    /// 上一版 checkpoint），顶替快照里被取代的那段
-    pub(crate) fn fold(&self) -> MessageFold {
-        let mut summary = self.summary.clone();
-        summary.kind = MessageKind::Compact;
-        MessageFold {
-            summary,
-            replaced: self.replaced(),
-            snapshot_len: self.base_len,
-        }
-    }
-}
 
 /// 一次摘要要复用的请求前缀（system + 工具定义）。
 ///
@@ -72,7 +42,7 @@ pub(crate) async fn summarize(
     prefix: Option<&SummaryRequest>,
     provider: &dyn Provider,
     keep_tail: usize,
-) -> Result<CompactOutcome, String> {
+) -> Result<MessageFold, String> {
     let (system, tools) = match prefix {
         Some(prefix) => (prefix.system.as_str(), prefix.tools.as_slice()),
         None => ("", &[][..]),
@@ -80,7 +50,6 @@ pub(crate) async fn summarize(
     let Some((old_messages, retained_tail)) = select_compact_split(messages, keep_tail) else {
         return Err("工作单元太少，无需压缩".to_string());
     };
-    let retained_tail = retained_tail.to_vec();
 
     // 文件轨迹继承：上一版 checkpoint 里的 Files touched 行 + 本次窗口里的调用
     let checkpoint_at = old_messages
@@ -160,13 +129,12 @@ pub(crate) async fn summarize(
             "压缩摘要里出现伪工具调用标记（保留原文）"
         );
     }
-    let summary_msg = Message::user(format!("[Summary of earlier conversation: {summary}]"));
-
-    Ok(CompactOutcome {
-        summary: summary_msg,
-        keep_tail: retained_tail.len(),
-        base_len: messages.len(),
-    })
+    // 被取代的条数 = 快照里进入摘要的那一段；尾部原样留在视图里，不复制内容
+    Ok(MessageFold::new(
+        format!("[Summary of earlier conversation: {summary}]"),
+        messages.len() - retained_tail.len(),
+        messages.len(),
+    ))
 }
 
 /// 压缩入口：摘要 → 落账（Compact 消息 + 取代边界）→ 折叠管理器自己的内存上下文。
@@ -185,17 +153,12 @@ pub(crate) async fn compact(
     let keep_tail = prefix
         .map(|prefix| prefix.keep_tail)
         .unwrap_or_else(|| cm.policy().compact_keep_tail);
-    let outcome = summarize(&messages, prefix, provider, keep_tail).await?;
-    if outcome.base_len > cm.messages().len() {
-        return Err("压缩结果已过期（上下文与快照不一致）".to_string());
-    }
-    persist(HistoryWrite::Compact {
-        summary: outcome.summary.clone(),
-        replaced_messages: outcome.replaced(),
-    })?;
-    if !cm.apply_compact_to_messages(outcome.fold()) {
-        return Err("压缩结果在写入账本后失效".to_string());
-    }
+    let fold = summarize(&messages, prefix, provider, keep_tail).await?;
+    // 摘要期间 cm 被独占借用，视图长度不可能变化：过期（判据在 apply_compact
+    // 一处判）在这里必然不成立，故不设分支——过期就该在写账本之前被拦下，
+    // 而不是写完再报错
+    let applied = cm.apply_compact(fold, persist)?;
+    debug_assert!(applied, "同步压缩独占 ContextManager，摘要期间视图不会变短");
     Ok(())
 }
 
