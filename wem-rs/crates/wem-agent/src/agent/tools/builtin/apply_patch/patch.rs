@@ -127,13 +127,16 @@ fn parse_update_hunks(lines: &[&str], start: usize) -> (Vec<Hunk>, usize) {
     // 原始行序遍历：context → 两个列表都加；- → 只加 old；+ → 只加 new
     while i < lines.len() {
         let line = lines[i];
+        // 结构行去掉行首空白再判：格式规定顶格写，但粘贴进对话时常被缩进，
+        // 顶层解析、hunk 内容、Add 内容三处必须是同一套判法
+        let marker = line.trim_start();
 
         // 遇到下一个文件操作头或 End Patch → 结束
-        if line.starts_with("*** Update File:")
-            || line.starts_with("*** Add File:")
-            || line.starts_with("*** Delete File:")
-            || line.starts_with("*** End Patch")
-            || line.starts_with("*** End")
+        if marker.starts_with("*** Update File:")
+            || marker.starts_with("*** Add File:")
+            || marker.starts_with("*** Delete File:")
+            || marker.starts_with("*** End Patch")
+            || marker.starts_with("*** End")
         {
             break;
         }
@@ -184,11 +187,12 @@ fn parse_add_content(lines: &[&str], start: usize) -> (String, usize) {
 
     while i < lines.len() {
         let line = lines[i];
-        if line.starts_with("*** Update File:")
-            || line.starts_with("*** Add File:")
-            || line.starts_with("*** Delete File:")
-            || line.starts_with("*** End Patch")
-            || line.starts_with("*** End")
+        let marker = line.trim_start();
+        if marker.starts_with("*** Update File:")
+            || marker.starts_with("*** Add File:")
+            || marker.starts_with("*** Delete File:")
+            || marker.starts_with("*** End Patch")
+            || marker.starts_with("*** End")
         {
             break;
         }
@@ -346,6 +350,38 @@ new content\n\
                 assert!(!hunks[0].new_text.contains("// stale comment"));
             }
             other => panic!("expected Update, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn indented_structural_marker_ends_content_consistently() {
+        // 结构行一律去掉行首空白再判：缩进的文件头是下一个文件的开头，
+        // 不能因为缩进就被当成上一个文件的内容吞掉
+        let patch = "*** Begin Patch\n\
+  *** Add File: a.md\n\
+  first\n\
+  *** Add File: b.md\n\
+  second\n\
+  *** End Patch";
+        let ops = parse_patch(patch).unwrap();
+        assert_eq!(ops.len(), 2, "缩进的文件头要拆成两个操作");
+        match (&ops[0], &ops[1]) {
+            (
+                FileOp::Add {
+                    path: first_path,
+                    content: first_content,
+                },
+                FileOp::Add {
+                    path: second_path,
+                    content: second_content,
+                },
+            ) => {
+                assert_eq!(first_path, "a.md");
+                assert_eq!(second_path, "b.md");
+                assert_eq!(first_content.trim(), "first");
+                assert_eq!(second_content.trim(), "second");
+            }
+            other => panic!("expected two Adds, got {:?}", other),
         }
     }
 
