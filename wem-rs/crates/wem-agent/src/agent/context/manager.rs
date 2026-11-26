@@ -17,7 +17,7 @@ use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
 use super::assembly::environment::EnvironmentSnapshot;
 use super::assembly::{folder_doc, pipeline};
-use super::compaction::compact;
+use super::compaction::{compact, unit::compact_line_tokens};
 use super::entry::ContextEntry;
 use super::message_view::{MessageFold, MessageView};
 use super::metering::usage::{UsageSnapshot, UsageState};
@@ -466,7 +466,7 @@ impl ContextManager {
             .usage_state
             .snapshot(self.context_budget, CompactStatus::Idle, false)
             .used;
-        let line = (self.context_budget as f32 * self.policy.compact_threshold) as u32;
+        let line = compact_line_tokens(self.context_budget, self.policy.compact_threshold);
         if used >= line {
             self.compact_state.no_progress += 1;
             if self.compact_state.no_progress >= self.policy.compact_max_retries {
