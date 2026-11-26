@@ -19,10 +19,12 @@
 //! - use_cases — 每个接口方法一个用例入口
 //! - events — 知识库里发生的事
 
+mod errors;
 mod events;
 mod use_cases;
 mod watch;
 mod workspaces;
 
+pub(crate) use errors::UseCaseError;
 pub(crate) use events::KnowledgeEvent;
 pub(crate) use workspaces::{Knowledge, OpenError};

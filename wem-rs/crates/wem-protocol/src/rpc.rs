@@ -15,7 +15,8 @@
 pub mod methods {
     //! 方法名常量（唯一来源；两侧都引用）
 
-    /// 分组前缀（daemon 的路由用；客户端不需要关心）
+    /// 分组前缀：只给本文件的用例用来钉住「每个方法都归属某个已知前缀」。
+    /// 路由不靠它——daemon 按方法名逐个 match，一处漏接由它自己的完备性测试报出来。
     pub const SESSIONS_PREFIX: &str = "sessions.";
     pub const SESSION_PREFIX: &str = "session.";
     pub const AGENT_PREFIX: &str = "agent.";

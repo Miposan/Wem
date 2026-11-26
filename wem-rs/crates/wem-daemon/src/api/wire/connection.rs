@@ -1,7 +1,7 @@
-//! 连接的生命周期：/ws 入口、Origin 闸门、每条连接的消息循环。
+//! 一条 WS 连接的接收半边：握手闸门、Origin 校验、读写循环。
 //!
-//! 每条连接只有一个 writer 任务持有真实 socket，其他任务只向有界队列投递；
-//! 读到的每条文本按 JSON-RPC 解析后交给 dispatch 或订阅处理。
+//! 写半边在 stream（有界队列 + 独占 socket 的 writer 任务）：每条连接只有一个
+//! writer 握着真实 socket，别的任务只往队列里投递。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,30 +9,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use dashmap::DashMap;
-use futures::sink::SinkExt;
 use futures::stream::StreamExt;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use wem_protocol::jsonrpc::{Id, Request, Response};
-use wem_protocol::rpc::methods as m;
 
-use super::dispatch::dispatch;
-use super::respond::reply;
-use super::subscribe::{
-    ConnectionSubscriptions, agent_subscribe, agent_unsubscribe, session_subscribe,
-    session_unsubscribe,
-};
-
+use super::reply;
+use super::stream::{self, ConnectionSubscriptions, WsSink};
 use crate::DaemonState;
+use crate::api::dispatch;
 use crate::knowledge::Knowledge;
 
-/// 每条连接只有一个 writer 持有真实 socket；其他任务只向这个有界队列投递。
-pub(crate) type WsSink = mpsc::Sender<Message>;
-
-const CONNECTION_OUTBOX: usize = 256;
-
-/// /ws 共享状态：agent runtime + 知识库 + 活跃连接注册表
+/// /ws 共享状态：内核 + 知识库 + 活跃连接注册表（每连接一个发送端）
 #[derive(Clone)]
 pub(crate) struct WsState {
     pub daemon: Arc<DaemonState>,
@@ -42,6 +30,14 @@ pub(crate) struct WsState {
     pub next_conn_id: Arc<AtomicUsize>,
     /// 用户设置持久化（settings.get/set RPC；settings.json 在数据目录）
     pub settings: crate::settings::SettingsState,
+}
+
+/// 一条连接的私有部分：往哪写、握着哪些订阅、什么时候停。
+/// 路由表把它交给需要它的处理函数（订阅要加转发任务，session.send 要回发起方）。
+pub(crate) struct Connection {
+    pub(crate) sink: WsSink,
+    pub(crate) subscriptions: ConnectionSubscriptions,
+    pub(crate) closed: CancellationToken,
 }
 
 /// /ws 入口。daemon 只监听 127.0.0.1——回环绑定是访问边界；另校验 Origin：
@@ -84,28 +80,23 @@ fn origin_allowed(origin: &str) -> bool {
     }
 }
 
-/// 消息循环：每个 Session/Agent 只有在客户端显式订阅后才建立转发任务。
+/// 连接的生命周期：开出发送队列、进注册表、按条读、断开后收拾。
+/// 每个 Session/Agent 只有在客户端显式订阅后才建立转发任务。
 async fn handle_socket(socket: WebSocket, state: WsState) {
-    let (mut socket_sink, mut stream) = socket.split();
-    let (sink, mut outbox) = mpsc::channel(CONNECTION_OUTBOX);
+    let (socket_writer, mut incoming) = socket.split();
+    let closed = CancellationToken::new();
+    let sink = stream::start_writer(socket_writer, closed.clone());
     let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
     state.connections.insert(conn_id, sink.clone());
+    let conn = Connection {
+        sink,
+        subscriptions: ConnectionSubscriptions::new(),
+        closed: closed.clone(),
+    };
 
-    let closed = CancellationToken::new();
-    let subscriptions = ConnectionSubscriptions::new();
-    let writer_closed = closed.clone();
-    tokio::spawn(async move {
-        while let Some(message) = outbox.recv().await {
-            if socket_sink.send(message).await.is_err() {
-                break;
-            }
-        }
-        writer_closed.cancel();
-    });
-
-    while let Some(msg) = stream.next().await {
+    while let Some(msg) = incoming.next().await {
         match msg {
-            Ok(Message::Text(t)) => handle_text(&t, &state, &sink, &subscriptions, &closed).await,
+            Ok(Message::Text(t)) => handle_text(&t, &state, &conn).await,
             Ok(Message::Close(_)) | Err(_) => break,
             _ => continue,
         }
@@ -114,38 +105,25 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
     state.connections.remove(&conn_id);
 }
 
-/// 一条文本消息：解析成 JSON-RPC 请求，按方法分发，应答。
-/// 四个订阅方法管理这条连接的转发任务，走 subscribe；其余走总路由。
-async fn handle_text(
-    text: &str,
-    state: &WsState,
-    sink: &WsSink,
-    subscriptions: &ConnectionSubscriptions,
-    closed: &CancellationToken,
-) {
-    let req: Request = match serde_json::from_str(text) {
-        Ok(r) => r,
-        Err(e) => {
-            reply(
-                sink,
+/// 一条文本消息：解析成 JSON-RPC 请求，按方法名进路由表，应答投回发送队列。
+async fn handle_text(text: &str, state: &WsState, conn: &Connection) {
+    let request: Request = match serde_json::from_str(text) {
+        Ok(request) => request,
+        Err(error) => {
+            reply::send(
+                &conn.sink,
                 Response::error(
                     Id::Num(0),
                     wem_protocol::jsonrpc::PARSE_ERROR,
-                    format!("JSON 解析失败: {e}"),
+                    format!("JSON 解析失败: {error}"),
                 ),
             )
             .await;
             return;
         }
     };
-    let resp = match req.method.as_str() {
-        m::SESSION_SUBSCRIBE => session_subscribe(req, state, sink, subscriptions, closed).await,
-        m::SESSION_UNSUBSCRIBE => session_unsubscribe(req, subscriptions).await,
-        m::AGENT_SUBSCRIBE => agent_subscribe(req, state, sink, subscriptions, closed).await,
-        m::AGENT_UNSUBSCRIBE => agent_unsubscribe(req, subscriptions).await,
-        _ => dispatch(&req, state, sink).await,
-    };
-    reply(sink, resp).await;
+    let response = dispatch(request, state, conn).await;
+    reply::send(&conn.sink, response).await;
 }
 
 #[cfg(test)]

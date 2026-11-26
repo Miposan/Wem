@@ -1,4 +1,7 @@
 //! 配置里的 api_key 打码与还原（agent.config / audio.config 共用）。
+//!
+//! 表单语义只此一份：读的时候原文不发给任何客户端，写的时候「没改动」和
+//! 「清掉」靠打码前缀与空串区分。
 
 use serde_json::Value;
 

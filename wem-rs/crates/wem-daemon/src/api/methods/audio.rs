@@ -1,38 +1,21 @@
-//! audio.* — 语音识别 RPC（transcribe + 状态 + 配置读写）
+//! audio.*：语音识别（转写 + 状态 + 配置读写）。
 //!
-//! 薄分发层：解码参数 → 读配置快照 → 调 wem_agent::audio 统一接口 →
-//! 错误映射。选后端 / key 解析 / 大小校验 / wire 路由的策略全部在 core。
-//! config.read/write 与 agent.config.* 同一表单语义：api_key 打码外泄、
-//! 写回时打码值还原旧 key，原子落盘后同步刷新内存快照。
+//! 薄分发：解参数 → 读配置快照 → 调 wem_agent::audio 统一接口 → 错误映射。
+//! 选后端 / key 解析 / 大小校验 / wire 路由的策略全部在 core。
+//! config.read/write 与 agent.config.* 同一表单语义：api_key 打码外泄、写回时
+//! 打码值还原旧 key，原子落盘后同步刷新内存快照。
 
 use serde_json::{Value, json};
 
-use crate::error::AppError;
-use wem_protocol::agent::audio::{TranscribeParams, TranscribeResponse};
+use wem_protocol::agent::audio::{AudioError, TranscribeParams, TranscribeResponse};
 
-use super::handler::{decode, decode_base64, mask_api_key, restore_api_keys, to_value};
+use super::api_key::{mask_api_key, restore_api_keys};
 use crate::DaemonState;
+use crate::api::error::AppError;
+use crate::api::wire::reply::{decode, decode_base64, to_value};
 
-// ─── 分发 ─────────────────────────────────────────────────────
-
-pub(crate) async fn handle(
-    method: &str,
-    params: &Value,
-    state: &DaemonState,
-) -> Result<Value, AppError> {
-    use wem_protocol::rpc::methods as m;
-    // 与其它组一致：dispatch 传全名，臂直接比常量（改名由编译器兜底）
-    match method {
-        m::AUDIO_TRANSCRIBE => transcribe(params, state).await,
-        m::AUDIO_CONFIG_READ => config_read(),
-        m::AUDIO_CONFIG_WRITE => config_write(params, state).await,
-        m::AUDIO_STATUS => status(state),
-        _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
-    }
-}
-
-/// 当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
-fn status(state: &DaemonState) -> Result<Value, AppError> {
+/// audio.status：当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
+pub(crate) fn status(state: &DaemonState) -> Result<Value, AppError> {
     let cfg = state
         .audio
         .read()
@@ -41,9 +24,8 @@ fn status(state: &DaemonState) -> Result<Value, AppError> {
     to_value(wem_agent::audio::status(&cfg))
 }
 
-// ─── transcribe ───────────────────────────────────────────────
-
-async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
+/// audio.transcribe：整段音频（base64）转成分段文本
+pub(crate) async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
     let p: TranscribeParams = decode(params)?;
     let audio = decode_base64(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
@@ -58,9 +40,8 @@ async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppErr
     to_value(TranscribeResponse { segments })
 }
 
-/// 领域错误 → RPC 错误映射（类别决定错误码，附操作指引）
-fn audio_error(e: wem_protocol::agent::audio::AudioError) -> AppError {
-    use wem_protocol::agent::audio::AudioError;
+/// 领域错误 → 接口错误映射（类别决定错误码，附操作指引）
+fn audio_error(e: AudioError) -> AppError {
     match e {
         AudioError::NotConfigured => AppError::BadRequest(
             "未配置语音识别（设置 → 语音，或放置本地模型到数据根 models/asr/）".to_string(),
@@ -76,9 +57,8 @@ fn audio_error(e: wem_protocol::agent::audio::AudioError) -> AppError {
     }
 }
 
-// ─── 配置读写（表单语义，与 agent.config.* 对齐）──────────────
-
-fn config_read() -> Result<Value, AppError> {
+/// audio.config.read：语音配置表单数据源（api_key 打码成 ***尾4，原文不外泄）
+pub(crate) fn config_read() -> Result<Value, AppError> {
     let mut full = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
     if let Some(providers) = full
         .get_mut("audio")
@@ -94,15 +74,14 @@ fn config_read() -> Result<Value, AppError> {
     to_value(json!({ "audio": full.get("audio").cloned().unwrap_or(json!({})) }))
 }
 
-/// 只覆盖 audio.providers / audio.default 两个字段，文件其余内容原样保留。
-/// api_key 打码值（*** 开头）还原成旧值后原子落盘，同步刷新内存快照
-async fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
+/// audio.config.write：只覆盖 audio.providers / audio.default 两个字段，文件其余
+/// 内容原样保留。api_key 打码值（*** 开头）还原成旧值后原子落盘，同步刷新内存快照
+pub(crate) async fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
     #[derive(serde::Deserialize)]
     struct WriteParams {
         audio: Value,
     }
     let p: WriteParams = decode(params)?;
-
     // 与 agent.config.write 共用同一提交顺序（构建并应用 → 落盘 → 失败回滚）；
     // apply 已同步 state.audio，这里不再自己写一遍
     let (cfg, _) = crate::config_file::edit_section(state, "audio", |old, new| {

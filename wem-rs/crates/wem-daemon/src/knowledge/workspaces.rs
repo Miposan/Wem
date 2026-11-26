@@ -261,3 +261,49 @@ fn read_registry(path: &Path) -> Vec<PathBuf> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Knowledge;
+
+    /// 打开过的工作空间记在清单里：重启照着它再打开一遍。清单里的文件夹这会儿
+    /// 打不开就记一条警告照常起，清单不动它，下次还在
+    #[tokio::test]
+    async fn opened_workspaces_are_remembered_across_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("笔记");
+        std::fs::create_dir_all(&folder).unwrap();
+        let registry = home.path().join("workspaces.json");
+
+        let first = Knowledge::load(&registry);
+        assert!(first.list().is_empty(), "清单还没有，一个工作空间都没有");
+        let info = first.init(&folder).unwrap();
+        assert!(registry.is_file(), "打开过就记进清单");
+        assert!(std::fs::read_to_string(&registry).unwrap().contains("笔记"));
+        assert!(info.root.ends_with("笔记"));
+        assert_eq!(info.name, "笔记");
+        assert!(
+            !info.root.starts_with("\\\\?\\"),
+            "路径是规范之后的，不带长路径前缀: {}",
+            info.root
+        );
+
+        // 重启：照着清单再打开一遍，还是同一个文件夹，句柄是新的
+        let second = Knowledge::load(&registry);
+        let listed = second.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].root, info.root);
+        assert_eq!(listed[0].name, "笔记");
+
+        // 清单里的文件夹这会儿打不开：记一条警告照常起，清单不动它，下次还在
+        let missing = r#"{"workspaces":["Z:/没有这个文件夹"]}"#;
+        std::fs::write(&registry, missing).unwrap();
+        let third = Knowledge::load(&registry);
+        assert!(third.list().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&registry).unwrap(),
+            missing,
+            "清单原样留着"
+        );
+    }
+}

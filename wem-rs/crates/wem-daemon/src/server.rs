@@ -7,21 +7,20 @@ use axum::routing::get;
 use axum::{Json, Router};
 use dashmap::DashMap;
 
-use crate::error::AppError;
+use crate::api::{WsSink, WsState, spawn_knowledge_broadcaster, ws_handler};
 use crate::init::DaemonContext;
-use crate::knowledge::Knowledge;
+use crate::knowledge::{Knowledge, UseCaseError};
 use crate::retirement::retirement_watchdog;
 use crate::settings;
-use crate::ws::{self, WsSink};
 
 /// 构建 Axum 应用（路由 + 状态 + 中间件）。connections 由 run_server 创建
 /// 传入（知识库变更广播 + ws_handler 共享）。
 pub(crate) fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> Router {
-    ws::spawn_knowledge_broadcaster(ctx.knowledge.clone(), connections.clone());
+    spawn_knowledge_broadcaster(ctx.knowledge.clone(), connections.clone());
 
     let ws_routes = Router::new()
-        .route("/ws", get(ws::ws_handler))
-        .with_state(ws::WsState {
+        .route("/ws", get(ws_handler))
+        .with_state(WsState {
             daemon: ctx.daemon_state.clone(),
             knowledge: ctx.knowledge.clone(),
             connections,
@@ -61,7 +60,7 @@ async fn asset(
 ) -> Response {
     match knowledge.asset(&workspace, &doc_id, &asset_id) {
         Ok((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
-        Err(AppError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
+        Err(UseCaseError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
         Err(other) => {
             tracing::warn!(%other, "读资源失败");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

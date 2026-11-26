@@ -1,7 +1,7 @@
 //! Daemon 子进程生命周期管理。
 //!
 //! Windows 子进程不会自动随 daemon 退出。这里把 daemon 放入一个
-//! `KILL_ON_JOB_CLOSE` Job Object：daemon 正常退出或被强杀时，内核关闭 Job
+//! KILL_ON_JOB_CLOSE Job Object：daemon 正常退出或被强杀时，内核关闭 Job
 //! 句柄，由 daemon 派生的 shell / hook / MCP 进程会被一起清理。
 
 #[cfg(target_os = "windows")]

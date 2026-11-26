@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::ws::WsSink;
+use crate::api::WsSink;
 
 /// 退休宽限：客户端全部断开后连续空置这么久就退出。10 秒只遮重连抖动
 ///（TUI 崩溃的自动重连、桌面端热重载都在退避窗口内救回）；超时后客户端

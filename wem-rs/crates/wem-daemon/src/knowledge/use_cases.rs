@@ -9,8 +9,7 @@ use wem_protocol::knowledge::{
     DocumentSummary, Position, SearchHit,
 };
 
-use crate::error::AppError;
-
+use super::UseCaseError;
 use super::events::KnowledgeEvent;
 use super::workspaces::{Knowledge, OpenWorkspace};
 
@@ -20,15 +19,18 @@ const DEFAULT_SEARCH_LIMIT: usize = 50;
 impl Knowledge {
     /// 按句柄要一个打开着的工作空间。句柄对不上是这个工作空间没有打开，
     /// 比如它已经被关掉。
-    fn require(&self, handle: &str) -> Result<Arc<OpenWorkspace>, AppError> {
+    fn require(&self, handle: &str) -> Result<Arc<OpenWorkspace>, UseCaseError> {
         self.opened(handle)
-            .ok_or_else(|| AppError::NotFound(format!("没有打开句柄是 {handle} 的工作空间")))
+            .ok_or_else(|| UseCaseError::NotFound(format!("没有打开句柄是 {handle} 的工作空间")))
     }
 
     // ─── 文档 ───
 
     /// 工作空间里有哪些文档。只碰索引，不等改文档的锁。
-    pub(crate) fn list_documents(&self, handle: &str) -> Result<Vec<DocumentSummary>, AppError> {
+    pub(crate) fn list_documents(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<DocumentSummary>, UseCaseError> {
         let entries = self.require(handle)?.read().index().docs()?;
         Ok(entries.into_iter().map(summary).collect())
     }
@@ -38,7 +40,7 @@ impl Knowledge {
         &self,
         handle: &str,
         doc_id: &str,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         Ok(self
             .require(handle)?
             .edit(|workspace| workspace.open_document(doc_id))?)
@@ -50,7 +52,7 @@ impl Knowledge {
         handle: &str,
         folder: &str,
         title: &str,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         let created = self
             .require(handle)?
             .edit(|workspace| workspace.create(folder, title))?;
@@ -68,7 +70,7 @@ impl Knowledge {
         doc_id: &str,
         version: Option<&str>,
         title: &str,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         let opened = self
             .require(handle)?
             .edit(|workspace| workspace.rename(doc_id, version, title))?;
@@ -86,7 +88,7 @@ impl Knowledge {
         doc_id: &str,
         version: Option<&str>,
         folder: &str,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         let opened = self
             .require(handle)?
             .edit(|workspace| workspace.move_to(doc_id, version, folder))?;
@@ -103,7 +105,7 @@ impl Knowledge {
         handle: &str,
         doc_id: &str,
         version: Option<&str>,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), UseCaseError> {
         self.require(handle)?
             .edit(|workspace| workspace.delete(doc_id, version))?;
         self.announce(KnowledgeEvent::Deleted {
@@ -123,7 +125,7 @@ impl Knowledge {
         version: Option<&str>,
         at: Position,
         block: BlockNode,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         self.edit_block(handle, doc_id, version, |tree| {
             editing::insert(tree, at, block)
         })
@@ -137,7 +139,7 @@ impl Knowledge {
         version: Option<&str>,
         block_id: &str,
         change: BlockChange,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         self.edit_block(handle, doc_id, version, |tree| {
             editing::update(tree, block_id, change)
         })
@@ -151,7 +153,7 @@ impl Knowledge {
         version: Option<&str>,
         block_id: &str,
         to: Position,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         self.edit_block(handle, doc_id, version, |tree| {
             editing::move_node(tree, block_id, to)
         })
@@ -164,7 +166,7 @@ impl Knowledge {
         doc_id: &str,
         version: Option<&str>,
         block_id: &str,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         self.edit_block(handle, doc_id, version, |tree| {
             editing::delete(tree, block_id)
         })
@@ -177,7 +179,7 @@ impl Knowledge {
         doc_id: &str,
         version: Option<&str>,
         operation: impl FnOnce(&mut DocTree) -> Result<(), OpError>,
-    ) -> Result<DocumentSnapshot, AppError> {
+    ) -> Result<DocumentSnapshot, UseCaseError> {
         let opened = self
             .require(handle)?
             .edit(|workspace| workspace.edit(doc_id, version, operation))?;
@@ -197,7 +199,7 @@ impl Knowledge {
         query: &str,
         doc_id: Option<&str>,
         limit: Option<usize>,
-    ) -> Result<Vec<SearchHit>, AppError> {
+    ) -> Result<Vec<SearchHit>, UseCaseError> {
         let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
         Ok(self
             .require(handle)?
@@ -211,7 +213,7 @@ impl Knowledge {
         &self,
         handle: &str,
         block_id: &str,
-    ) -> Result<Vec<Backlink>, AppError> {
+    ) -> Result<Vec<Backlink>, UseCaseError> {
         Ok(self
             .require(handle)?
             .read()
@@ -224,7 +226,7 @@ impl Knowledge {
         &self,
         handle: &str,
         doc_id: &str,
-    ) -> Result<Vec<Backlink>, AppError> {
+    ) -> Result<Vec<Backlink>, UseCaseError> {
         Ok(self
             .require(handle)?
             .read()
@@ -237,7 +239,7 @@ impl Knowledge {
         &self,
         handle: &str,
         block_ids: &[String],
-    ) -> Result<Vec<BlockLookup>, AppError> {
+    ) -> Result<Vec<BlockLookup>, UseCaseError> {
         Ok(self.require(handle)?.read().lookup(block_ids)?)
     }
 
@@ -251,7 +253,7 @@ impl Knowledge {
         version: Option<&str>,
         bytes: Vec<u8>,
         mime: Option<&str>,
-    ) -> Result<AssetsPutResult, AppError> {
+    ) -> Result<AssetsPutResult, UseCaseError> {
         let put = self
             .require(handle)?
             .edit(|workspace| workspace.put_asset(doc_id, version, bytes, mime))?;
@@ -268,7 +270,7 @@ impl Knowledge {
         handle: &str,
         doc_id: &str,
         asset_id: &str,
-    ) -> Result<(String, Vec<u8>), AppError> {
+    ) -> Result<(String, Vec<u8>), UseCaseError> {
         let asset = self.require(handle)?.read().asset(doc_id, asset_id)?;
         Ok((asset.mime().to_string(), asset.bytes))
     }
