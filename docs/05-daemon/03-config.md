@@ -12,7 +12,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 数据根的位置：`WEM_DATA_ROOT` 设了就用它。否则开发模式取仓库根下的 `.wem_develop/`（仓库根是从可执行文件向上找到的含 `.git` 的目录，找不到就退回启动目录），生产模式取用户主目录下的 `.wem/`。开发与生产的判定在 `paths.rs` 的 `is_dev`：`WEM_ENV` 显式指定优先，没设时按编译类型，debug 编译算开发。
 
-读进来之后还会套一层环境变量覆盖（`config_file.rs` 的 `apply_env_overrides`）：`WEM_HOST`、`WEM_CORS_ORIGIN`、`WEM_DB_PATH`、`WEM_DEFAULT_MODEL`、`WEM_PORT`。所以值的优先级是**环境变量 > 文件 > 代码默认**。其中 `WEM_HOST` / `WEM_CORS_ORIGIN` / `WEM_PORT` 写进 `server` 段，而那段目前没有读取点（见下表），写了也不生效。
+读进来之后还会套一层环境变量覆盖（`config_file.rs` 的 `apply_env_overrides`）：`WEM_DB_PATH`、`WEM_DEFAULT_MODEL`。所以值的优先级是**环境变量 > 文件 > 代码默认**。daemon 的监听地址不来自配置文件：它走命令行（`wem daemon --host/--port`），客户端连哪个端口走 `WEM_PORT` 或按构建模式的默认。
 
 两个要知道的边界：
 
@@ -21,11 +21,10 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 ## 文件长什么样
 
-顶层四段，全部可省：缺的字段用默认值，不认识的键静默忽略（所以可以在文件里用 `_comment` 之类的键写说明文字）。
+顶层三段，全部可省：缺的字段用默认值，不认识的键静默忽略（所以可以在文件里用 `_comment` 之类的键写说明文字）。
 
 | 段 | 内容 |
 |---|---|
-| `server` | `port` / `host` / `cors_origin`——**目前没有读取点**：daemon 的监听地址来自命令行（`wem daemon --host/--port`），客户端拿端口走 `WEM_PORT` 或按构建模式的默认（生产 6809，开发构建偏移一档 6810——开发机上 dev daemon 与正式安装的 prod daemon 同时在跑时互不误连）。这段字段现在改了不产生任何效果 |
 | `database` | `path`——数据库文件位置，默认数据根下的 `wem.db`。启动时打开一次，**改了要重启**。 |
 | `agent` | 主体：模型路由、工具、hooks、MCP、上下文策略（逐字段见下） |
 | `audio` | 语音识别：`default`（用哪个 provider）+ `providers` 列表（`id` / `name` / `wire`（`openai` 或 `local`）/ `base_url` / `api_key` / `env_key` / `model`）。生效规则：`default` 指定且存在就用它，否则本地 provider 兜底，再否则第一个 |
@@ -171,5 +170,5 @@ flowchart TB
 
 ## 现状里的边界
 
-- `server` 段三个字段与 `agent.temperature` 目前没有读取点（上文已标注），配置里写了不生效。
+- `agent.temperature` 目前没有读取点（上文已标注），配置里写了不生效。
 - 并发写没有锁：两个客户端（或客户端与手改文件）同时保存，后写的覆盖先写的。

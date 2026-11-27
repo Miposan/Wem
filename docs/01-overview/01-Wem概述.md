@@ -134,7 +134,7 @@ flowchart TB
 | 应用     | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`settings.rs`、`config_file.rs` | 一个用例一个入口                                                                                                              |
 | 执行     | `wem-agent/src/agent/runtime/`                                                                                  | 一轮怎么跑                                                                                                                    |
 | 领域     | `wem-agent/src/agent/` 下 permission、hooks、context、tasks、tools；`wem-knowledge/src/editing/`        | 规则和状态，一个能力一个目录                                                                                                  |
-| 基础设施 | `wem-agent/src/agent/` 下 provider、shell；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/`   | 存、取、发请求、起进程                                                                                                        |
+| 基础设施 | `wem-provider`；`wem-agent/src/agent/` 下 shell；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/`   | 存、取、发请求、起进程                                                                                                        |
 | 共用     | `wem-agent/src/agent/` 顶层的几个文件                                                                           | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                                      |
 | 契约     | `wem-protocol`、`wem-db`                                                                                      | 协议按域分目录（agent、knowledge），不属于任何一域的放顶层                                                                    |
 
@@ -145,7 +145,7 @@ flowchart TB
 ```
 Wem/
 ├── wem-rs/          内核、契约、终端界面：一个 Rust 工作区
-│   ├── crates/       七个 crate
+│   ├── crates/       八个 crate
 │   └── scripts/      从契约生成两个前端的类型，并检查有没有落后
 ├── wem-web/         桌面端
 ├── wem-vscode/      VSCode 插件
@@ -175,6 +175,24 @@ wem-rs/crates/wem-protocol/src/
 
 `wem-db` 只有一个文件：连接怎么开、锁怎么拿。
 
+#### 模型接入：wem-provider
+
+和模型提供方打交道的那一层：三家协议的投影与解析、模型路由、重试退避。它依赖契约（`wem-protocol`）和 HTTP，不认识 agent 内核、产品配置与数据库——依赖清单里出现 `wem-agent` 就说明层被穿破了。
+
+```
+wem-rs/crates/wem-provider/src/
+├── types.rs            共享类型：流式事件、Provider 接口、错误、端点构造参数
+├── usage.rs            各协议的用量分量归一成契约里的一份口径
+├── chat_client.rs      OpenAI Chat Completions
+├── responses_client.rs OpenAI Responses
+├── anthropic_client.rs Anthropic Messages
+├── factory.rs          构造：按 wire 把端点配置变成模型实例
+├── registry.rs         声明与路由：模型名 → 走哪条 wire、上下文预算
+├── discovery.rs        调端点的模型列表接口（配置界面的「从服务商拉取」）
+├── http.rs             共享 HTTP 客户端、header 应用、状态码映射、SSE 拆包
+└── retry.rs            指数退避重试（建立阶段与流内重试共用同一口径）
+```
+
 #### agent：wem-agent
 
 ```
@@ -191,7 +209,6 @@ wem-rs/crates/wem-agent/src/
 │   │                 规格、登记表、可见性、编辑守卫、外部来源）；shared 是被多个工具
 │   │                 共用的概念（paths / source_disclosure）；builtin 是每个
 │   │                 工具一个文件（有多面的工具加同名目录，入口只放声明与转出）
-│   ├── provider/     三家模型协议各一个客户端
 │   ├── permission/   权限引擎
 │   ├── tasks/        后台任务。background/ 按四份外部状态分开：进程句柄、DB 行、
 │   │                 通知节拍、落盘输出
