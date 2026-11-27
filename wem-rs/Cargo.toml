@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/wem-protocol",
+    "crates/wem-provider",
     "crates/wem-db",
     "crates/wem-agent",
     "crates/wem-knowledge",

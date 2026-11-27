@@ -10,7 +10,7 @@
 //! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
 //! Provider 客户端只消费这份冻结产物。
 
-use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
+use wem_protocol::agent::message::Message;
 
 use super::composer::{self, CompositionInput};
 use super::environment::collect_environment;
@@ -44,11 +44,7 @@ pub(crate) async fn preview(
                 environment_section = format!("\n\n{}", env.initial_section());
             }
             EnvironmentDelta::Changed(update) => {
-                inject.push(Message::from_parts(
-                    MessageSender::new(MessageSender::ENVIRONMENT),
-                    MessageKind::Environment,
-                    vec![wem_protocol::agent::message::ContentBlock::Text { text: update }],
-                ));
+                inject.push(Message::environment(update));
             }
             EnvironmentDelta::Unchanged => {}
         }
@@ -136,11 +132,7 @@ pub(crate) async fn assemble(
                 environment_section = format!("\n\n{}", env.initial_section());
             }
             EnvironmentDelta::Changed(update) => {
-                inject.push(Message::from_parts(
-                    MessageSender::new(MessageSender::ENVIRONMENT),
-                    MessageKind::Environment,
-                    vec![wem_protocol::agent::message::ContentBlock::Text { text: update }],
-                ));
+                inject.push(Message::environment(update));
             }
             EnvironmentDelta::Unchanged => {}
         }
@@ -303,12 +295,12 @@ mod tests {
     use wem_protocol::agent::config::AgentConfig;
     use wem_protocol::agent::context::ContextPolicy;
     use wem_protocol::agent::context::UserContext;
-    use wem_protocol::agent::message::{ContentBlock, ProviderMessage};
+    use wem_protocol::agent::message::{ContentBlock, MessageSender, ProviderMessage};
 
     use super::*;
     use crate::agent::ledger::{HistoryWrite, PersistFn};
-    use crate::agent::provider::{GenerationEventStream, Provider, ProviderError, ToolDef};
     use crate::agent::tools::{ToolRegistry, ToolRole};
+    use wem_provider::{GenerationEventStream, Provider, ProviderError, ToolDef};
 
     /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k、
     /// 摘要目标 50k。写死在这里是有意的：阈值只在 compaction 内可见，管线这边
@@ -361,9 +353,8 @@ mod tests {
     /// 只有推理草稿的消息：机械压缩丢掉推理（prose 只取正文），
     /// 所以它属于「折得下去」的内容
     fn reasoning(units: usize) -> Message {
-        Message::from_parts(
+        Message::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
             vec![ContentBlock::Thinking {
                 text: cjk(units),
                 signature: None,
@@ -373,9 +364,8 @@ mod tests {
 
     /// 一条带工具调用的 assistant 消息（机械压缩连同它的结果一起折掉）
     fn tool_call(id: &str) -> Message {
-        Message::from_parts(
+        Message::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
             vec![ContentBlock::ToolUse {
                 id: id.into(),
                 name: "read_file".into(),
@@ -386,9 +376,8 @@ mod tests {
 
     /// 工具输出：机械压缩的主要弃物
     fn tool_result(id: &str, units: usize) -> Message {
-        Message::from_parts(
+        Message::tool_results(
             MessageSender::new(MessageSender::TOOL),
-            MessageKind::ToolResult,
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
                 content: vec![ContentBlock::Text { text: cjk(units) }],
@@ -484,8 +473,7 @@ mod tests {
         let mut cm = ContextManager::with_max(policy(), BUDGET);
         // 上一版压缩摘要（正文 57k）+ 新跑的一轮工具（输出 20k，折得掉）
         // + 最近一段正文（10k，落在热区里，保留）
-        let mut digest = Message::user(cjk(57_000));
-        digest.kind = MessageKind::Compact;
+        let digest = Message::compact(MessageSender::new(MessageSender::USER), cjk(57_000));
         let messages = vec![
             digest,
             tool_call("t1"),

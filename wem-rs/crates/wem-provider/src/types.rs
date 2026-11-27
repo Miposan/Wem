@@ -1,16 +1,16 @@
 //! Provider 类型定义（流式事件 + 错误 + trait）
 //!
 //! 与具体 API（Chat/Responses/Anthropic）无关的共享类型。
-//! 消息模型（Role/ContentBlock/Message）是客户端↔服务端协议，在 wem-protocol。
+//! 消息模型（Role/ContentBlock/Message）与用量回报是客户端↔服务端协议，
+//! 在 wem-protocol；这里只引用，不另立一份。
 
 use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
+use wem_protocol::RequestUsage;
+use wem_protocol::agent::message::{ContentBlock, ProviderMessage};
 use wem_protocol::agent::provider::WireApi;
-
-// 消息模型（协议类型，re-export）
-pub use wem_protocol::agent::message::{ContentBlock, Message, ProviderMessage, Role};
 
 // ─── 工具定义 ──────────────────────────────────────────────
 
@@ -50,67 +50,8 @@ pub enum GenerationEvent {
         signature: String,
     },
     Done {
-        usage: TokenUsage,
+        usage: RequestUsage,
     },
-}
-
-/// Token 用量统计
-///
-/// 字段口径（各 provider 在解析时归一到这里，消费方不按 provider 区分）：
-/// - input_tokens：本次请求的完整 prompt token 数——包含命中缓存与写入
-///   缓存的部分（Anthropic 的 usage.input_tokens 不含这两项，解析时相加）
-/// - cached_input_tokens：其中命中缓存的部分（input_tokens 的子集）
-/// - cache_creation_input_tokens：其中写入缓存的部分（Anthropic 系）
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-pub struct TokenUsage {
-    pub input_tokens: u32,
-    pub output_tokens: u32,
-    #[serde(default)]
-    pub cached_input_tokens: u32,
-    #[serde(default)]
-    pub cache_creation_input_tokens: u32,
-}
-
-/// 协议里的请求用量：事件带给界面的那一份
-impl From<TokenUsage> for wem_protocol::RequestUsage {
-    fn from(usage: TokenUsage) -> Self {
-        Self {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cached_input_tokens: usage.cached_input_tokens,
-            cache_creation_input_tokens: usage.cache_creation_input_tokens,
-        }
-    }
-}
-
-impl TokenUsage {
-    /// Some compatible proxies return an empty usage object. Treating that as a
-    /// real zero would replace a valid local context estimate with 0%.
-    pub fn has_any(&self) -> bool {
-        self.input_tokens > 0
-            || self.output_tokens > 0
-            || self.cached_input_tokens > 0
-            || self.cache_creation_input_tokens > 0
-    }
-
-    /// 从 Anthropic 口径的原始分量构造：Anthropic 的 input_tokens 不含
-    /// 命中与写入缓存的部分，这里归一成「完整 prompt 数」——这是 TokenUsage
-    /// 的唯一口径，解析器一律经这里构造，别在外面各自相加
-    pub fn from_anthropic_parts(
-        raw_input_tokens: u32,
-        cached_input_tokens: u32,
-        cache_creation_input_tokens: u32,
-        output_tokens: u32,
-    ) -> Self {
-        Self {
-            input_tokens: raw_input_tokens
-                .saturating_add(cached_input_tokens)
-                .saturating_add(cache_creation_input_tokens),
-            output_tokens,
-            cached_input_tokens,
-            cache_creation_input_tokens,
-        }
-    }
 }
 
 // ─── Provider 构造参数 ──────────────────────────────────────
@@ -311,7 +252,7 @@ fn parse_retry_after_ms(value: &str) -> Option<u64> {
     Some(millis.max(0) as u64)
 }
 
-impl super::retry::Retryable for ProviderError {
+impl crate::retry::Retryable for ProviderError {
     fn is_retryable(&self) -> bool {
         match self {
             ProviderError::Network(_) => true,
@@ -364,11 +305,6 @@ pub trait Provider: Send + Sync {
         tools: &[ToolDef],
     ) -> Result<String, ProviderError>;
 }
-
-// ─── 模型名规范化 ──────────────────────────────────────────
-
-// normalize_model 定义在 wem-protocol::provider（模型名规范跟着模型条目定义走），
-// 此处经 provider/mod.rs re-export，各 wire 实现沿用 super::normalize_model 引用。
 
 // ─── 图片块物化（多模态投影共用）───────────────────────────
 
@@ -491,7 +427,7 @@ pub(super) fn no_vision_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::provider::retry::Retryable;
+    use crate::retry::Retryable;
 
     /// 529 过载必须可重试：它就是「稍后再试」的信号，不是失败
     #[test]

@@ -353,7 +353,7 @@ impl Session {
             cm.messages()
                 .iter()
                 .rev()
-                .find(|m| m.kind == MessageKind::Assistant)
+                .find(|m| m.kind() == MessageKind::Assistant)
                 .and_then(|m| m.text_content().map(str::to_string))
                 .map(|t| crate::text::truncate_chars(t.trim(), 400))
                 .unwrap_or_else(|| "(无文本输出)".into())

@@ -61,7 +61,7 @@ pub(crate) fn plan(messages: &[Message], cutoff: usize) -> Option<FoldPlan> {
     let mut dropped_errors = 0usize;
     let mut dropped_reasoning = 0usize;
     for message in &messages[..cutoff] {
-        for block in &message.content {
+        for block in message.content() {
             match block {
                 ContentBlock::Thinking { .. } => dropped_reasoning += 1,
                 ContentBlock::ToolResult {
@@ -99,7 +99,7 @@ pub(crate) fn plan(messages: &[Message], cutoff: usize) -> Option<FoldPlan> {
         };
         digest.push_str(&format!(
             "\n[{}] {}\n",
-            source_label(message.kind),
+            source_label(message.kind()),
             text.trim()
         ));
         kept += 1;
@@ -132,7 +132,7 @@ pub(crate) fn plan(messages: &[Message], cutoff: usize) -> Option<FoldPlan> {
 /// 都是过程或附件，不进来）；空白正文视为没有正文
 fn prose(message: &Message) -> Option<String> {
     let text: String = message
-        .content
+        .content()
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text { text } => Some(text.as_str()),
@@ -164,9 +164,8 @@ mod tests {
     use wem_protocol::agent::message::MessageSender;
 
     fn tool_result(id: &str, text: &str, is_error: bool) -> Message {
-        Message::from_parts(
+        Message::tool_results(
             MessageSender::new(MessageSender::TOOL),
-            MessageKind::ToolResult,
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
                 content: vec![ContentBlock::Text {
@@ -179,9 +178,8 @@ mod tests {
     }
 
     fn read_call(id: &str, path: &str) -> Message {
-        Message::from_parts(
+        Message::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
             vec![ContentBlock::ToolUse {
                 id: id.into(),
                 name: "read_file".into(),
@@ -260,9 +258,8 @@ mod tests {
     /// 推理草稿只计数、不留正文
     #[test]
     fn digest_drops_reasoning_but_counts_it() {
-        let thinking = Message::from_parts(
+        let thinking = Message::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
             vec![ContentBlock::Thinking {
                 text: "我应该先读一下".into(),
                 signature: None,
@@ -278,8 +275,7 @@ mod tests {
     /// 整段前缀换一遍（缓存全废、账本多一条记录）。这种历史只有摘要压得下去
     #[test]
     fn plan_returns_none_when_nothing_can_be_dropped() {
-        let mut digest = Message::user("字".repeat(60_000));
-        digest.kind = MessageKind::Compact;
+        let digest = Message::compact(MessageSender::new(MessageSender::USER), "字".repeat(60_000));
         let messages = vec![digest, Message::user("字".repeat(10_000))];
 
         assert!(

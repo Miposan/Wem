@@ -23,18 +23,18 @@ fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
         let start = index;
         // 工具调用与其结果必须同进同出：以「带 ToolUse 的 assistant 消息」
         // 起头时，把紧随其后的工具结果一起吞进本单元
-        let is_tool_batch = messages[index].kind == MessageKind::Assistant
+        let is_tool_batch = messages[index].kind() == MessageKind::Assistant
             && messages[index]
-                .content
+                .content()
                 .iter()
                 .any(|block| matches!(block, ContentBlock::ToolUse { .. }));
         index += 1;
 
         if is_tool_batch {
             while index < messages.len()
-                && messages[index].kind == MessageKind::ToolResult
+                && messages[index].kind() == MessageKind::ToolResult
                 && messages[index]
-                    .content
+                    .content()
                     .iter()
                     .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
             {
@@ -112,7 +112,7 @@ pub(super) fn hot_boundary(messages: &[Message], hot_tokens: u32) -> Option<usiz
         0 if messages.len() > 1 => 1,
         index => index,
     };
-    while cutoff < messages.len() && messages[cutoff].kind == MessageKind::ToolResult {
+    while cutoff < messages.len() && messages[cutoff].kind() == MessageKind::ToolResult {
         cutoff += 1;
     }
     (cutoff > 0 && cutoff < messages.len()).then_some(cutoff)
@@ -197,11 +197,10 @@ mod tests {
     }
 
     fn assistant_tool_call(id: &str) -> Message {
-        Message::from_parts(
+        Message::assistant_blocks(
             wem_protocol::agent::message::MessageSender::new(
                 wem_protocol::agent::message::MessageSender::ASSISTANT,
             ),
-            MessageKind::Assistant,
             vec![ContentBlock::ToolUse {
                 id: id.into(),
                 name: "read_file".into(),
@@ -211,11 +210,10 @@ mod tests {
     }
 
     fn tool_result(id: &str) -> Message {
-        Message::from_parts(
+        Message::tool_results(
             wem_protocol::agent::message::MessageSender::new(
                 wem_protocol::agent::message::MessageSender::TOOL,
             ),
-            MessageKind::ToolResult,
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
                 content: vec![ContentBlock::Text { text: "ok".into() }],
@@ -256,7 +254,7 @@ mod tests {
 
         assert_eq!(old.len(), 4);
         assert_eq!(tail.len(), 2, "尾部必须是完整的一轮调用+结果");
-        assert_eq!(tail[0].kind, MessageKind::Assistant);
+        assert_eq!(tail[0].kind(), MessageKind::Assistant);
     }
 
     /// keep_tail 按消息条数算：数够条数再向前让位到单元起点。
@@ -289,8 +287,12 @@ mod tests {
     /// 摘要永远发不出去
     #[test]
     fn hot_boundary_takes_a_giant_first_message_into_the_range() {
-        let mut digest = Message::user("字".repeat(60_000));
-        digest.kind = MessageKind::Compact;
+        let digest = Message::compact(
+            wem_protocol::agent::message::MessageSender::new(
+                wem_protocol::agent::message::MessageSender::USER,
+            ),
+            "字".repeat(60_000),
+        );
         let messages = vec![digest, Message::user("字".repeat(10_000))];
 
         assert_eq!(hot_boundary(&messages, 15_000), Some(1));
@@ -310,8 +312,7 @@ mod tests {
         let messages = vec![Message::user("字".repeat(100_000))];
         assert_eq!(hot_boundary(&messages, 15_000), None, "只有一条：没得压");
 
-        let mut result = Message::user("字".repeat(100_000));
-        result.kind = MessageKind::ToolResult;
+        let result = Message::tool_result("call-1", "字".repeat(100_000), false);
         let messages = vec![Message::user("字".repeat(100_000)), result];
         assert_eq!(
             hot_boundary(&messages, 15_000),
@@ -323,8 +324,7 @@ mod tests {
     /// 边界落在工具结果上时向前让位：调用与结果整轮一起压，不留孤儿结果
     #[test]
     fn hot_boundary_does_not_split_tool_pairs() {
-        let mut result = Message::user("字".repeat(20_000));
-        result.kind = MessageKind::ToolResult;
+        let result = Message::tool_result("call-1", "字".repeat(20_000), false);
         let messages = vec![
             Message::user("字".repeat(20_000)),
             assistant_tool_call("a"),

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 use wem_protocol::agent::event::{AgentEvent, Phase};
-use wem_protocol::agent::message::{ContentBlock, Message};
+
 use wem_protocol::agent::run::RunOutcome;
 use wem_protocol::agent::session::SessionRoster;
 
@@ -372,16 +372,11 @@ impl App {
                 // RPC（不经事件），此分支只匹配服务端 push 的 InputClaimed
                 if let Some(pos) = self.agent.queued_inputs.iter().position(|q| q.id == id) {
                     let queued = self.agent.queued_inputs.remove(pos);
-                    // 与历史重建同一份投影：按服务端落库的同一形态（identity 给的
+                    // 与历史重建同一份投影：按服务端落库的同一形态（来源定下的
                     // kind + sender，入队时带标签的文本）构造消息，显示决策只在
                     // project_message 里。机器事件（任务完成 / 定时唤醒 / 进度
                     // 报告）在那里投影为 None——进上下文不进对话流
-                    let (kind, sender) = source.identity();
-                    let message = Message::from_parts(
-                        sender,
-                        kind,
-                        vec![ContentBlock::Text { text: queued.text }],
-                    );
+                    let message = source.message(queued.text);
                     if let Some(entry) = crate::app::project_message(&message) {
                         // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、
                         // 不发 RunSettled，上一轮回复还留在流式缓冲里；而流式
@@ -581,15 +576,8 @@ mod tests {
             "实时路径应投影为带名字的单行"
         );
 
-        // 服务端落库的同一形态（identity + 入队文本）交给历史重建
-        let (kind, sender) = source.identity();
-        let persisted = Message::from_parts(
-            sender,
-            kind,
-            vec![ContentBlock::Text {
-                text: "[sub agent 检索员] 找到了三个候选".into(),
-            }],
-        );
+        // 服务端落库的同一形态（同一份来源 → 消息）交给历史重建
+        let persisted = source.message("[sub agent 检索员] 找到了三个候选");
         let rebuilt = crate::app::session::ops::rebuild_entries(&[persisted]);
         assert!(
             matches!(rebuilt.last(), Some(ChatEntry::SystemInfo { text }) if text == expected),

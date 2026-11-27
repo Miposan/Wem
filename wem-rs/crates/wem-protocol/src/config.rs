@@ -32,20 +32,10 @@ pub fn default_port() -> u16 {
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
-    pub server: ServerConfig,
     pub database: DatabaseConfig,
     pub agent: AgentSettings,
     /// 语音识别（ASR）provider 配置（audio 段；缺省无语音能力）
     pub audio: crate::agent::audio::AudioConfig,
-}
-
-/// 服务端监听配置
-#[derive(Debug, Deserialize)]
-#[serde(default)]
-pub struct ServerConfig {
-    pub port: u16,
-    pub host: String,
-    pub cors_origin: String,
 }
 
 /// 数据库路径
@@ -234,16 +224,6 @@ pub struct AgentSettings {
     /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
     #[serde(default)]
     pub context_policy: crate::agent::context::ContextPolicy,
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            port: DEFAULT_PORT,
-            host: "0.0.0.0".to_string(),
-            cors_origin: String::new(),
-        }
-    }
 }
 
 impl Default for DatabaseConfig {

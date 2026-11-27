@@ -12,11 +12,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
-use wem_agent::agent::provider::{
-    GenerationEvent, GenerationEventStream, ModelRegistry, Provider, ProviderConfig, ProviderError,
-    TokenUsage,
-};
 use wem_agent::agent::sessions::{SessionManager, SessionManagerConfig};
+use wem_protocol::RequestUsage;
+use wem_provider::{
+    GenerationEvent, GenerationEventStream, ModelRegistry, Provider, ProviderConfig, ProviderError,
+};
 
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
 
@@ -62,13 +62,13 @@ impl Provider for MockProvider {
         &self,
         _system: &str,
         messages: &[wem_protocol::agent::message::ProviderMessage],
-        _tools: &[wem_agent::agent::provider::ToolDef],
+        _tools: &[wem_provider::ToolDef],
     ) -> Result<GenerationEventStream, ProviderError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
         let done = || {
             Ok(GenerationEvent::Done {
-                usage: TokenUsage {
+                usage: RequestUsage {
                     input_tokens: 10,
                     output_tokens: 5,
                     ..Default::default()
@@ -127,7 +127,7 @@ impl Provider for MockProvider {
         &self,
         _system: &str,
         _messages: &[wem_protocol::agent::message::ProviderMessage],
-        _tools: &[wem_agent::agent::provider::ToolDef],
+        _tools: &[wem_provider::ToolDef],
     ) -> Result<String, ProviderError> {
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())
@@ -939,7 +939,7 @@ async fn duplicate_request_id_is_delivered_once() {
         .iter()
         .filter(|entry| match entry {
             wem_protocol::agent::snapshot::AgentHistoryEntry::Message { message, .. } => {
-                message.kind == MessageKind::User && message.text_content() == Some("只处理一次")
+                message.kind() == MessageKind::User && message.text_content() == Some("只处理一次")
             }
             _ => false,
         })

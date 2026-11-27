@@ -28,10 +28,10 @@ use crate::agent::tools::result::tool_message_budget;
 fn constrain_tool_results(messages: &mut [Message], context_budget: u32) {
     for message in messages
         .iter_mut()
-        .filter(|message| message.kind == MessageKind::ToolResult)
+        .filter(|message| message.kind() == MessageKind::ToolResult)
     {
         let lengths: Vec<usize> = message
-            .content
+            .content()
             .iter()
             .map(|block| match block {
                 ContentBlock::ToolResult { content, .. } => content
@@ -46,7 +46,7 @@ fn constrain_tool_results(messages: &mut [Message], context_budget: u32) {
             .collect();
         let limit = tool_message_budget(context_budget, lengths.len());
         let limits = fair_result_limits(&lengths, limit);
-        for (block, block_limit) in message.content.iter_mut().zip(limits) {
+        for (block, block_limit) in message.content_mut().iter_mut().zip(limits) {
             if let ContentBlock::ToolResult {
                 content, artifact, ..
             } = block
@@ -149,20 +149,23 @@ pub(crate) fn sanitize_model_messages(messages: &mut Vec<Message>, context_budge
     constrain_tool_results(messages, context_budget);
     normalize_tool_inputs(messages);
     ensure_tool_pairing(messages);
-    messages.retain(|message| !message.content.is_empty());
+    messages.retain(|message| !message.content().is_empty());
 }
 
 /// fork/deferred agent 的上下文转交只需结构安全；额度由目标 Agent 自己应用。
 pub(crate) fn sanitize_transferred_messages(messages: &mut Vec<Message>) {
     normalize_tool_inputs(messages);
     ensure_tool_pairing(messages);
-    messages.retain(|message| !message.content.is_empty());
+    messages.retain(|message| !message.content().is_empty());
 }
 
 /// 工具调用历史必须能被下一轮原样重放。旧记录或异常输出里的非对象参数
 /// 统一包进对象，并保留原值供模型判断，而不是把非法 JSON 形状发给 provider。
 fn normalize_tool_inputs(messages: &mut [Message]) {
-    for block in messages.iter_mut().flat_map(|message| &mut message.content) {
+    for block in messages
+        .iter_mut()
+        .flat_map(|message| message.content_mut().iter_mut())
+    {
         let ContentBlock::ToolUse { input, .. } = block else {
             continue;
         };
@@ -189,7 +192,7 @@ fn ensure_tool_pairing(messages: &mut [Message]) {
     // 方向一：孤儿 tool_use
     let mut i = 0;
     while i < messages.len() {
-        if messages[i].kind != MessageKind::Assistant {
+        if messages[i].kind() != MessageKind::Assistant {
             i += 1;
             continue;
         }
@@ -197,7 +200,7 @@ fn ensure_tool_pairing(messages: &mut [Message]) {
         let covered: HashSet<String> = messages
             .get(i + 1)
             .map(|next| {
-                next.content
+                next.content()
                     .iter()
                     .filter_map(|b| match b {
                         ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
@@ -206,7 +209,7 @@ fn ensure_tool_pairing(messages: &mut [Message]) {
                     .collect()
             })
             .unwrap_or_default();
-        messages[i].content.retain(|b| match b {
+        messages[i].content_mut().retain(|b| match b {
             ContentBlock::ToolUse { id, .. } => covered.contains(id),
             _ => true,
         });
@@ -215,14 +218,14 @@ fn ensure_tool_pairing(messages: &mut [Message]) {
 
     // 方向二：孤儿 tool_result（上一条消息里没有对应 tool_use）
     for i in 0..messages.len() {
-        if messages[i].kind != MessageKind::ToolResult {
+        if messages[i].kind() != MessageKind::ToolResult {
             continue;
         }
         let available: HashSet<String> = if i == 0 {
             HashSet::new()
         } else {
             messages[i - 1]
-                .content
+                .content()
                 .iter()
                 .filter_map(|b| match b {
                     ContentBlock::ToolUse { id, .. } => Some(id.clone()),
@@ -230,7 +233,7 @@ fn ensure_tool_pairing(messages: &mut [Message]) {
                 })
                 .collect()
         };
-        for block in messages[i].content.iter_mut() {
+        for block in messages[i].content_mut().iter_mut() {
             if let ContentBlock::ToolResult { tool_use_id, .. } = block
                 && !available.contains(tool_use_id)
             {
@@ -264,21 +267,21 @@ mod tests {
         ensure_tool_pairing(&mut messages);
         assert!(
             !messages[0]
-                .content
+                .content()
                 .iter()
                 .any(|b| matches!(b, ContentBlock::ToolUse { .. })),
             "没有紧邻结果的 tool_use 要移除"
         );
         assert!(
             messages[2]
-                .content
+                .content()
                 .iter()
                 .all(|b| !matches!(b, ContentBlock::ToolResult { .. })),
             "失去调用的 tool_result 不能留在输出里（服务端会 400）"
         );
         assert!(
             messages[2]
-                .content
+                .content()
                 .iter()
                 .any(|b| matches!(b, ContentBlock::Text { .. })),
             "换成一行业务备注，别让模型完全看不见这里发生过什么"
@@ -290,17 +293,16 @@ mod tests {
     fn pairing_keeps_intact_pairs() {
         let mut messages = vec![tool_use_msg(&["A", "B"]), tool_result_msg(&["A", "B"])];
         ensure_tool_pairing(&mut messages);
-        let uses = messages[0].content.len();
-        let results = messages[1].content.len();
+        let uses = messages[0].content().len();
+        let results = messages[1].content().len();
         assert_eq!((uses, results), (2, 2), "完好的一对不能被拆");
     }
 
     fn tool_use_msg(ids: &[&str]) -> Message {
-        Message::from_parts(
+        Message::assistant_blocks(
             wem_protocol::agent::message::MessageSender::new(
                 wem_protocol::agent::message::MessageSender::ASSISTANT,
             ),
-            MessageKind::Assistant,
             ids.iter()
                 .map(|id| ContentBlock::ToolUse {
                     id: id.to_string(),
@@ -321,18 +323,17 @@ mod tests {
 
     /// 一条 ToolResult 消息：同一步的全部结果装在同一条里（并行批次）
     fn tool_result_message(blocks: Vec<ContentBlock>) -> Message {
-        Message::from_parts(
+        Message::tool_results(
             wem_protocol::agent::message::MessageSender::new(
                 wem_protocol::agent::message::MessageSender::TOOL,
             ),
-            MessageKind::ToolResult,
             blocks,
         )
     }
 
     /// 第 index 个结果的正文（截断说明与正文在同一块里）
     fn result_text(message: &Message, index: usize) -> &str {
-        let ContentBlock::ToolResult { content, .. } = &message.content[index] else {
+        let ContentBlock::ToolResult { content, .. } = &message.content()[index] else {
             panic!("应仍是 ToolResult");
         };
         let ContentBlock::Text { text } = &content[0] else {
@@ -342,7 +343,7 @@ mod tests {
     }
 
     fn tool_use_ids(msg: &Message) -> Vec<&str> {
-        msg.content
+        msg.content()
             .iter()
             .filter_map(|b| match b {
                 ContentBlock::ToolUse { id, .. } => Some(id.as_str()),
@@ -381,7 +382,7 @@ mod tests {
             tool_use_msg(&["null", "raw"]),
             tool_result_msg(&["null", "raw"]),
         ];
-        for (block, input) in messages[0].content.iter_mut().zip([
+        for (block, input) in messages[0].content_mut().iter_mut().zip([
             serde_json::Value::Null,
             serde_json::Value::String(r#"{"files":"#.into()),
         ]) {
@@ -394,7 +395,7 @@ mod tests {
         sanitize_model_messages(&mut messages, 100_000);
 
         let inputs: Vec<&serde_json::Value> = messages[0]
-            .content
+            .content()
             .iter()
             .map(|block| {
                 let ContentBlock::ToolUse { input, .. } = block else {
@@ -539,7 +540,7 @@ mod tests {
             preview,
             "预览远小于出口额度，不该再被切"
         );
-        let ContentBlock::ToolResult { artifact: kept, .. } = &messages[0].content[0] else {
+        let ContentBlock::ToolResult { artifact: kept, .. } = &messages[0].content()[0] else {
             panic!("应仍是 ToolResult");
         };
         assert_eq!(kept.as_ref(), Some(&artifact), "出口清洗不能丢全文引用");
@@ -607,14 +608,14 @@ mod tests {
         let text = result_text(&msgs[0], 0);
         assert!(text.chars().count() < 30_000, "超长 Text 应被截断");
         assert!(text.contains("[truncated:"), "应标注截断");
-        let ContentBlock::ToolResult { content, .. } = &msgs[0].content[0] else {
+        let ContentBlock::ToolResult { content, .. } = &msgs[0].content()[0] else {
             panic!("应仍是 ToolResult");
         };
         assert!(
             matches!(content[1], ContentBlock::Image { .. }),
             "Image 块不截"
         );
-        let ContentBlock::Text { text } = &msgs[1].content[0] else {
+        let ContentBlock::Text { text } = &msgs[1].content()[0] else {
             panic!()
         };
         assert_eq!(text.chars().count(), 30_000, "User 来源的消息不截");

@@ -3,7 +3,7 @@
 //! 历史事实在 AgentMessageLog；这里只保存恢复、追加和折叠后的有效消息。
 //! 它不包含 system prompt 或工具声明，那些内容在 ModelContext 组装时加入。
 
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::agent::message::{Message, MessageSender};
 
 #[derive(Default)]
 pub(crate) struct MessageView {
@@ -28,11 +28,10 @@ pub(crate) struct MessageFold {
 impl MessageFold {
     /// 压缩产物：正文变成一条检查点消息，记下它取代到哪一条、基于多长的快照。
     ///
-    /// 来源固定为 Compact，两个产出方（机械折叠、LLM 摘要）不必各写一遍：
+    /// 种类固定为 Compact，两个产出方（机械折叠、LLM 摘要）不必各写一遍：
     /// 下一次摘要靠这个 kind 认出上一版检查点，账本重放也按它划边界。
     pub(crate) fn new(summary: String, replaced: usize, snapshot_len: usize) -> Self {
-        let mut summary = Message::user(summary);
-        summary.kind = MessageKind::Compact;
+        let summary = Message::compact(MessageSender::new(MessageSender::USER), summary);
         Self {
             summary,
             replaced,

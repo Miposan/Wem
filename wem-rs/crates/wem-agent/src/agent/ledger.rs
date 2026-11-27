@@ -11,6 +11,8 @@ use wem_protocol::agent::run::RunEnded;
 pub(crate) enum HistoryWrite {
     Message(Message),
     Compact {
+        /// 必须是 Compact 消息（Message::compact 构造）：重放靠种类认出压缩
+        /// 边界，写入侧不改它的种类
         summary: Message,
         /// 被取代的前导消息条数（从当前消息列表头部算起）；0 = 只写了压缩消息。
         /// 账本据此换算成边界 seq，尾部内容不复制

@@ -53,13 +53,15 @@ use tokio::sync::Mutex;
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
 use crate::agent::permission::PermissionEngine;
 use wem_protocol::agent::config::AgentKind;
-use wem_protocol::agent::message::{MessageKind, MessageSender};
+use wem_protocol::agent::message::MessageSender;
 use wem_protocol::agent::run::{RunEnded, RunOutcome};
 
 use crate::agent::ledger::{HistoryWrite, InputCommand};
-use crate::agent::provider::retry::{self, RetryPolicy};
-use crate::agent::provider::{ContentBlock, GenerationEvent, Message, ProviderError, TokenUsage};
+use wem_protocol::RequestUsage;
 use wem_protocol::agent::event::{AgentEvent, AgentRunState, Phase};
+use wem_protocol::agent::message::{ContentBlock, Message};
+use wem_provider::retry::{self, RetryPolicy};
+use wem_provider::{GenerationEvent, ProviderError, has_any};
 
 use super::agent::RuntimeDeps;
 use super::tool_executor::ToolCallOutcome;
@@ -192,7 +194,7 @@ struct StepInput {
     // 怎么调（本步定格）
     model: String,
     /// 本 Turn 解析出的 Provider；None = 模型未注册
-    provider: Option<Arc<dyn crate::agent::provider::Provider>>,
+    provider: Option<Arc<dyn wem_provider::Provider>>,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + AgentToolSet）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
@@ -203,7 +205,7 @@ struct StepInput {
 /// 外部修改会话模型或思考档位只影响下一个 Turn。
 struct TurnModel {
     model: String,
-    provider: Option<Arc<dyn crate::agent::provider::Provider>>,
+    provider: Option<Arc<dyn wem_provider::Provider>>,
     context_budget: u32,
     agent_config: wem_protocol::agent::config::AgentConfig,
 }
@@ -214,7 +216,7 @@ struct ModelOutput {
     thinking: String,                   // 思考链全文（工具步必须回传，见 message.rs 头注释）
     thinking_signature: Option<String>, // 思考签名（Anthropic 系；落盘后原样回传）
     tool_calls: Vec<PendingToolCall>,   // LLM 请求的工具调用列表
-    usage: Option<TokenUsage>,          // 本次调用的 token 用量（供状态栏显示）
+    usage: Option<RequestUsage>,        // 本次调用的 token 用量（供状态栏显示）
 }
 
 /// 一次消息的循环执行体：每条消息新建实例，跑完即弃（Session 的 start_chat
@@ -662,11 +664,8 @@ impl AgentLoop {
         if !text.is_empty() {
             content_blocks.push(ContentBlock::Text { text });
         }
-        let message = Message::from_parts(
-            MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
-            content_blocks,
-        );
+        let message =
+            Message::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), content_blocks);
         self.persist_message(message).await
     }
 
@@ -679,7 +678,7 @@ impl AgentLoop {
         turn: &TurnModel,
         state: &mut LoopState,
     ) -> Result<(), AgentError> {
-        let reported = output.usage.as_ref().copied().filter(TokenUsage::has_any);
+        let reported = output.usage.as_ref().copied().filter(has_any);
         if let Some(usage) = reported {
             self.context_manager.lock().await.calibrate(usage);
             self.deps
@@ -715,15 +714,12 @@ impl AgentLoop {
                 malformed.join("；")
             )));
         }
-        let notice = Message::from_parts(
+        let notice = Message::notice(
             MessageSender::new("runtime-nudge"),
-            MessageKind::Notice,
-            vec![ContentBlock::Text {
-                text: format!(
-                    "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{}。请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。",
-                    malformed.join("；")
-                ),
-            }],
+            format!(
+                "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{}。请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。",
+                malformed.join("；")
+            ),
         );
         self.persist_message(notice).await?;
         let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
@@ -782,12 +778,9 @@ impl AgentLoop {
         state.send_to_main_nudges += 1;
         // 发送者用专属名而不是 system：投影层按「Notice 且非 system」隐藏机器催促，
         // 它是对模型的私话，不进对话流
-        let nudge = Message::from_parts(
+        let nudge = Message::notice(
             MessageSender::new("runtime-nudge"),
-            MessageKind::Notice,
-            vec![ContentBlock::Text {
-                text: "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string(),
-            }],
+            "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.",
         );
         self.persist_message(nudge).await?;
         Ok(true)
@@ -949,14 +942,14 @@ impl AgentLoop {
     /// 占用立刻跟上本步组装后的样子）与本步完成后。reported 是服务商对刚完成
     /// 那次请求的回报：请求发出前没有回报；服务商没给用量的也不算回报——
     /// 一份全 0 的「回报」会把界面上一次的真实数字冲掉
-    async fn broadcast_usage(&self, reported: Option<TokenUsage>) {
+    async fn broadcast_usage(&self, reported: Option<RequestUsage>) {
         let snap = self.context_manager.lock().await.snapshot();
         let _ = self.deps.event_tx.send(AgentEvent::Usage {
             context_used: snap.used,
             context_max: snap.max,
             compact: snap.compact,
             by_kind: snap.by_kind,
-            request: reported.map(wem_protocol::RequestUsage::from),
+            request: reported,
         });
     }
 
@@ -981,7 +974,7 @@ impl AgentLoop {
     /// 优先（注册表查不到时回退会话当前模型）。
     async fn maybe_schedule_compact(
         &self,
-        provider: &Option<Arc<dyn crate::agent::provider::Provider>>,
+        provider: &Option<Arc<dyn wem_provider::Provider>>,
         agent_config: &wem_protocol::agent::config::AgentConfig,
     ) {
         let Some(session_provider) = provider.clone() else {
@@ -1068,7 +1061,7 @@ impl AgentLoop {
             // 官方文档明说 parallel_tool_calls 参数被忽略），Begin 开槽、Delta 按 id 找槽
             // 拼参、End 收槽——单槽会在并行流下把前一个调用的参数静默丢弃
             let mut pending_calls: Vec<PendingToolCall> = Vec::new();
-            let mut usage: Option<TokenUsage> = None;
+            let mut usage: Option<RequestUsage> = None;
             let mut stream_error: Option<ProviderError> = None;
 
             loop {
@@ -1210,11 +1203,8 @@ impl AgentLoop {
             });
         }
 
-        let msg = Message::from_parts(
-            MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
-            content_blocks,
-        );
+        let msg =
+            Message::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), content_blocks);
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1238,11 +1228,7 @@ impl AgentLoop {
                 artifact: None,
             })
             .collect();
-        let msg = Message::from_parts(
-            MessageSender::new(MessageSender::TOOL),
-            MessageKind::ToolResult,
-            content,
-        );
+        let msg = Message::tool_results(MessageSender::new(MessageSender::TOOL), content);
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1271,11 +1257,7 @@ impl AgentLoop {
             })
             .collect();
         {
-            let msg = Message::from_parts(
-                MessageSender::new(MessageSender::TOOL),
-                MessageKind::ToolResult,
-                content,
-            );
+            let msg = Message::tool_results(MessageSender::new(MessageSender::TOOL), content);
             self.persist_message(msg).await?;
         }
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），

@@ -213,7 +213,10 @@ mod tests {
     fn build_config_fills_defaults() {
         let config = super::build_config(&serde_json::json!({})).expect("空配置可构建");
         assert!(config.agent.providers.is_empty());
-        assert_eq!(config.server.port, wem_protocol::config::DEFAULT_PORT);
+        assert!(
+            !config.database.path.is_empty(),
+            "数据库路径有默认值（数据根下的 wem.db）"
+        );
     }
 
     /// 写 mcp 一节只动这一节：段里别的字段原值保留

@@ -8,6 +8,13 @@
 //! 普通文字、思考链、工具调用、工具结果、图片各是一种块，可以混在同一条消息里；
 //! 清空、回退和运行结束是历史索引操作，不属于 Message。
 //!
+//! ## 构造纪律
+//!
+//! 种类决定内容块的合法形状：用户消息装正文与图片，助手消息装思考、正文与
+//! 工具调用，工具结果消息装结果块（至少一条），其余种类只有正文。这条约束
+//! 由唯一构造入口（impl Message 的各构造函数）守着，字段不开放；改写历史
+//! （截断正文、丢过程块、修工具配对）走 content_mut，它不改种类。
+//!
 //! ## 工具配对铁律
 //!
 //! AI 与工具的配合在数据上是一问一答，靠 id 配对：
@@ -229,6 +236,31 @@ impl MessageKind {
             Self::User | Self::Assistant | Self::ToolResult | Self::SubAgent | Self::Notice
         )
     }
+
+    /// 该种类能不能装这个内容块。构造纪律只有这一份：Message::build 照它核，
+    /// 文本类种类至少有正文这一条由各自的构造入口保证（参数就是正文）
+    fn accepts(self, block: &ContentBlock) -> bool {
+        match self {
+            // 用户消息：正文 + 附件图片
+            Self::User => matches!(
+                block,
+                ContentBlock::Text { .. } | ContentBlock::Image { .. }
+            ),
+            // 助手消息：思考链 + 正文 + 工具调用
+            Self::Assistant => matches!(
+                block,
+                ContentBlock::Text { .. }
+                    | ContentBlock::Thinking { .. }
+                    | ContentBlock::ToolUse { .. }
+            ),
+            // 工具结果：一条消息装的就是结果块本身
+            Self::ToolResult => matches!(block, ContentBlock::ToolResult { .. }),
+            // 注入类与系统提示：只有正文（模型据此区分「谁在说」靠 sender）
+            Self::Environment | Self::Hook | Self::Compact | Self::SubAgent | Self::Notice => {
+                matches!(block, ContentBlock::Text { .. })
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for MessageKind {
@@ -247,16 +279,18 @@ impl std::fmt::Display for MessageKind {
 }
 
 /// 一条 Agent 信息。盘上和消息窗口都只使用这个结构。
+// 字段私有：种类与内容块能不能搭配，由下面各构造函数说了算（见文件头
+// 「构造纪律」）；反序列化不设防——历史数据按当时写下的样子还原
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Message {
     /// 谁发出了这条消息。该字段开放，供来源、工具和插件扩展。
-    pub sender: MessageSender,
+    sender: MessageSender,
     /// 消息在上下文中的语义类别。该字段封闭，驱动 Provider 投影和历史重放。
-    pub kind: MessageKind,
-    pub content: Vec<ContentBlock>,
+    kind: MessageKind,
+    content: Vec<ContentBlock>,
     /// UTC Unix 毫秒。用于排序、时间范围筛选和索引；展示层负责转本地时间。
     #[ts(type = "number")]
-    pub created_at_ms: i64,
+    created_at_ms: i64,
 }
 
 /// 上下文里的元素：角色 + 内容块。发给模型的那一份，来源已剥。
@@ -268,11 +302,126 @@ pub struct ProviderMessage {
 }
 
 impl Message {
-    pub fn from_parts(
+    // ─── 构造 ─────────────────────────────────────────────
+    //
+    // 每个种类一个入口，种类与内容形状在入口处配好。发送者在构造时定下：
+    // 单一声部的种类（用户 / 助手 / 工具 / 环境 / hook）不暴露它，带来源的
+    // 种类（notice / sub_agent / compact）与块式入口按参数收。
+
+    /// 用户输入的正文
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::build(
+            MessageSender::new(MessageSender::USER),
+            MessageKind::User,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    }
+
+    /// 用户消息的块式形态（正文 + 附件图片）。发送者是来源：排队输入回到
+    /// 历史时挂 agent:<id>，客户端与内核按它区分谁说的
+    pub fn user_blocks(sender: impl Into<MessageSender>, blocks: Vec<ContentBlock>) -> Self {
+        Self::build(sender, MessageKind::User, blocks)
+    }
+
+    /// 助手回复的正文
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self::build(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    }
+
+    /// 助手消息的块式形态（思考 + 正文 + 工具调用）
+    pub fn assistant_blocks(sender: impl Into<MessageSender>, blocks: Vec<ContentBlock>) -> Self {
+        Self::build(sender, MessageKind::Assistant, blocks)
+    }
+
+    /// 纯文字工具结果（常见路径的便捷构造，内部包成 Text 子块）
+    pub fn tool_result(
+        tool_use_id: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+    ) -> Self {
+        Self::tool_results(
+            MessageSender::new(MessageSender::TOOL),
+            vec![ContentBlock::ToolResult {
+                tool_use_id: tool_use_id.into(),
+                content: vec![ContentBlock::Text {
+                    text: content.into(),
+                }],
+                is_error,
+                artifact: None,
+            }],
+        )
+    }
+
+    /// 一条工具结果消息装多个结果块：一步的全部结果合并在一条里（并行批次
+    /// 必须同序）、带图片、带 artifact 的都走这里，块由调用方拼
+    pub fn tool_results(sender: impl Into<MessageSender>, blocks: Vec<ContentBlock>) -> Self {
+        Self::build(sender, MessageKind::ToolResult, blocks)
+    }
+
+    /// 环境注入（工作目录、时间这类现场变化）
+    pub fn environment(text: impl Into<String>) -> Self {
+        Self::build(
+            MessageSender::new(MessageSender::ENVIRONMENT),
+            MessageKind::Environment,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    }
+
+    /// hook 注入（生命周期钩子的附加说明）
+    pub fn hook(text: impl Into<String>) -> Self {
+        Self::build(
+            MessageSender::new(MessageSender::HOOK),
+            MessageKind::Hook,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    }
+
+    /// 压缩摘要（折叠历史的替身）。发送者随来源：内存里的检查点挂 user
+    /// （与折叠前的形态一致），账本重放与测试里也有 system 形态
+    pub fn compact(sender: impl Into<MessageSender>, text: impl Into<String>) -> Self {
+        Self::build(
+            sender,
+            MessageKind::Compact,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    }
+
+    /// 子 agent 交回启动者的汇报（发送者是那个子 agent 的 id）
+    pub fn sub_agent(sender: impl Into<MessageSender>, text: impl Into<String>) -> Self {
+        Self::build(
+            sender,
+            MessageKind::SubAgent,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    }
+
+    /// 系统提示、任务通知、机器催促（发送者即来源标记：system / timer /
+    /// task:<id> / runtime-nudge…）
+    pub fn notice(sender: impl Into<MessageSender>, text: impl Into<String>) -> Self {
+        Self::build(
+            sender,
+            MessageKind::Notice,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    }
+
+    /// 唯一内核：四个字段在这里凑齐，顺手核对种类与内容块的搭配。
+    /// 不合法是调用方的 bug，debug 构建（含全部测试）当场停下，线上不为它
+    /// 付运行期分支。工具结果不许空：空的结果块列表在线上就是个孤儿结果
+    fn build(
         sender: impl Into<MessageSender>,
         kind: MessageKind,
         content: Vec<ContentBlock>,
     ) -> Self {
+        debug_assert!(
+            content.iter().all(|block| kind.accepts(block))
+                && (kind != MessageKind::ToolResult || !content.is_empty()),
+            "{kind} 不接受这些内容块: {content:?}"
+        );
         Self {
             sender: sender.into(),
             kind,
@@ -281,62 +430,35 @@ impl Message {
         }
     }
 
-    pub fn user(text: impl Into<String>) -> Self {
-        Self::from_parts(
-            MessageSender::new(MessageSender::USER),
-            MessageKind::User,
-            vec![ContentBlock::Text { text: text.into() }],
-        )
+    // ─── 读 ───────────────────────────────────────────────
+
+    pub fn sender(&self) -> &MessageSender {
+        &self.sender
     }
 
-    pub fn assistant(text: impl Into<String>) -> Self {
-        Self::from_parts(
-            MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
-            vec![ContentBlock::Text { text: text.into() }],
-        )
+    pub fn kind(&self) -> MessageKind {
+        self.kind
     }
 
-    pub fn assistant_tool_calls(calls: Vec<ContentBlock>) -> Self {
-        Self::from_parts(
-            MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
-            calls,
-        )
+    pub fn content(&self) -> &[ContentBlock] {
+        &self.content
     }
 
-    /// 纯文字工具结果（常见路径的便捷构造，内部包成 Text 块）
-    pub fn tool_result(
-        tool_use_id: impl Into<String>,
-        content: impl Into<String>,
-        is_error: bool,
-    ) -> Self {
-        Self::tool_result_blocks(
-            tool_use_id.into(),
-            vec![ContentBlock::Text {
-                text: content.into(),
-            }],
-            is_error,
-        )
+    /// 改写块内容：丢弃过程块、截断正文、修工具调用与结果的配对都在这上面
+    /// 做（历史重写不改种类，也不该把块换成该种类不接受的类型）
+    pub fn content_mut(&mut self) -> &mut Vec<ContentBlock> {
+        &mut self.content
     }
 
-    /// 块式工具结果（含图片时用；合法子块 Text / Image）
-    pub fn tool_result_blocks(
-        tool_use_id: impl Into<String>,
-        content: Vec<ContentBlock>,
-        is_error: bool,
-    ) -> Self {
-        let tool_use_id = tool_use_id.into();
-        Self::from_parts(
-            MessageSender::new(MessageSender::TOOL),
-            MessageKind::ToolResult,
-            vec![ContentBlock::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-                artifact: None,
-            }],
-        )
+    pub fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+
+    /// 按原始时刻落库（重放、导入、构造历史用）：构造入口只给「现在」，
+    /// 时间不参与种类与内容的纪律，所以只开放这一个字段
+    pub fn with_created_at_ms(mut self, created_at_ms: i64) -> Self {
+        self.created_at_ms = created_at_ms;
+        self
     }
 
     pub fn text_content(&self) -> Option<&str> {
@@ -429,19 +551,38 @@ mod tests {
 
     #[test]
     fn message_keeps_custom_sender_kind_and_timestamp() {
-        let mut message = Message::from_parts(
-            MessageSender::source("shell"),
-            MessageKind::Notice,
-            vec![ContentBlock::Text {
-                text: "command finished".into(),
-            }],
-        );
-        message.created_at_ms = 1234;
+        let message = Message::notice(MessageSender::source("shell"), "command finished")
+            .with_created_at_ms(1234);
 
         let encoded = serde_json::to_string(&message).unwrap();
         let decoded: Message = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded.sender.as_str(), "source:shell");
-        assert_eq!(decoded.kind, MessageKind::Notice);
-        assert_eq!(decoded.created_at_ms, 1234);
+        assert_eq!(decoded.sender().as_str(), "source:shell");
+        assert_eq!(decoded.kind(), MessageKind::Notice);
+        assert_eq!(decoded.created_at_ms(), 1234);
+    }
+
+    /// 序列化形状是跨进程与 TS 的约定：四个字段平铺，一个不多一个不少
+    #[test]
+    fn message_serializes_as_a_flat_record() {
+        let encoded = serde_json::to_value(Message::user("hi").with_created_at_ms(7)).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "sender": "user",
+                "kind": "user",
+                "content": [{ "type": "text", "text": "hi" }],
+                "created_at_ms": 7,
+            })
+        );
+    }
+
+    /// 种类与内容块的搭配在构造入口就把关：错配在 debug 构建里当场停下
+    #[test]
+    #[should_panic(expected = "不接受这些内容块")]
+    fn tool_result_rejects_a_bare_text_block() {
+        let _ = Message::tool_results(
+            MessageSender::new(MessageSender::TOOL),
+            vec![ContentBlock::Text { text: "x".into() }],
+        );
     }
 }

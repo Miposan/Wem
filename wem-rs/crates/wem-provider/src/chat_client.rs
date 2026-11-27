@@ -17,9 +17,12 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use super::{
-    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
-    ProviderMessage, Role, TokenUsage, ToolDef, normalize_model,
+use wem_protocol::RequestUsage;
+use wem_protocol::agent::message::{ContentBlock, ProviderMessage, Role};
+use wem_protocol::agent::provider::normalize_model;
+
+use crate::{
+    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
 };
 
 /// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
@@ -42,7 +45,7 @@ impl ChatClient {
             .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = super::http::shared_client().clone();
+        let http = crate::http::shared_client().clone();
         Self {
             http,
             config: cfg,
@@ -54,7 +57,7 @@ impl ChatClient {
     /// - api_key 为空（ollama/vLLM 等本地 provider 不需要 key，发空 Bearer 会被严格网关 401）
     /// - http_headers 已含 Authorization（用户接管鉴权，避免同名 header 冲突）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = super::http::apply_headers(req, &self.config.http_headers);
+        let req = crate::http::apply_headers(req, &self.config.http_headers);
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
@@ -84,13 +87,13 @@ impl ChatClient {
                     let mut deferred_images: Vec<Value> = Vec::new();
                     for block in &msg.content {
                         match block {
-                            super::ContentBlock::Text { text } => {
+                            ContentBlock::Text { text } => {
                                 out.push(json!({ "role": "user", "content": text }));
                             }
-                            super::ContentBlock::Image { path } => {
+                            ContentBlock::Image { path } => {
                                 deferred_images.push(chat_image_message(path, vision));
                             }
-                            super::ContentBlock::ToolResult {
+                            ContentBlock::ToolResult {
                                 tool_use_id,
                                 content,
                                 ..
@@ -102,7 +105,7 @@ impl ChatClient {
                                 let text = content
                                     .iter()
                                     .filter_map(|b| match b {
-                                        super::ContentBlock::Text { text } => Some(text.as_str()),
+                                        ContentBlock::Text { text } => Some(text.as_str()),
                                         _ => None,
                                     })
                                     .collect::<Vec<_>>()
@@ -113,7 +116,7 @@ impl ChatClient {
                                     "content": text,
                                 }));
                                 for sub in content {
-                                    if let super::ContentBlock::Image { path } = sub {
+                                    if let ContentBlock::Image { path } = sub {
                                         deferred_images.push(chat_image_message(path, vision));
                                     }
                                 }
@@ -127,13 +130,13 @@ impl ChatClient {
                     let has_tool = msg
                         .content
                         .iter()
-                        .any(|b| matches!(b, super::ContentBlock::ToolUse { .. }));
+                        .any(|b| matches!(b, ContentBlock::ToolUse { .. }));
                     // 思考链回传（deepseek 官方规矩，见 message.rs 头注释）
                     let thinking_text: String = msg
                         .content
                         .iter()
                         .filter_map(|b| match b {
-                            super::ContentBlock::Thinking { text, .. } => Some(text.as_str()),
+                            ContentBlock::Thinking { text, .. } => Some(text.as_str()),
                             _ => None,
                         })
                         .collect::<Vec<_>>()
@@ -145,10 +148,8 @@ impl ChatClient {
                         let mut tool_calls: Vec<Value> = Vec::new();
                         for block in &msg.content {
                             match block {
-                                super::ContentBlock::Text { text } => {
-                                    text_parts.push(text.as_str())
-                                }
-                                super::ContentBlock::ToolUse { id, name, input } => {
+                                ContentBlock::Text { text } => text_parts.push(text.as_str()),
+                                ContentBlock::ToolUse { id, name, input } => {
                                     tool_calls.push(json!({
                                         "id": id,
                                         "type": "function",
@@ -251,7 +252,7 @@ impl ChatClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = super::http::send(
+        let resp = crate::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -264,7 +265,7 @@ impl ChatClient {
         // byte stream → SSE → 解析每个 chunk → GenerationEvent（一个 chunk 可产出多个事件）。
         // 解析器跨 chunk 有状态（tool_calls 的 index→id 映射），用 Mutex 持有
         let parser = std::sync::Mutex::new(ChatStreamParser::new());
-        Ok(super::http::sse_stream(resp, move |data| {
+        Ok(crate::http::sse_stream(resp, move |data| {
             match parser.lock() {
                 Ok(mut parser) => parser.parse_event(data),
                 Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
@@ -305,7 +306,7 @@ impl Provider for ChatClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = super::http::send(
+        let resp = crate::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -332,9 +333,9 @@ impl Provider for ChatClient {
 fn chat_image_message(path: &str, vision: bool) -> Value {
     // 非 vision 模型发图会被 400，降级为文字占位（模型仍能从文件读取结果文字部分了解情况）
     if !vision {
-        return json!({ "role": "user", "content": super::no_vision_text() });
+        return json!({ "role": "user", "content": crate::no_vision_text() });
     }
-    match super::read_image_data(path) {
+    match crate::read_image_data(path) {
         Ok(img) => json!({
             "role": "user",
             "content": [{
@@ -344,7 +345,7 @@ fn chat_image_message(path: &str, vision: bool) -> Value {
         }),
         Err(e) => json!({
             "role": "user",
-            "content": super::image_unavailable_text(path, &e),
+            "content": crate::image_unavailable_text(path, &e),
         }),
     }
 }
@@ -384,7 +385,7 @@ impl ChatStreamParser {
         // [DONE] 标记：usage 应已在前一个 chunk 发出；若无则补空 Done
         if data.trim() == "[DONE]" {
             events.push(Ok(GenerationEvent::Done {
-                usage: TokenUsage {
+                usage: RequestUsage {
                     input_tokens: 0,
                     output_tokens: 0,
                     ..Default::default()
@@ -471,7 +472,7 @@ impl ChatStreamParser {
             && !u.is_null()
         {
             events.push(Ok(GenerationEvent::Done {
-                usage: TokenUsage {
+                usage: RequestUsage {
                     input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as u32,
                     output_tokens: u["completion_tokens"].as_u64().unwrap_or(0) as u32,
                     cached_input_tokens: u["prompt_tokens_details"]["cached_tokens"]
@@ -491,7 +492,6 @@ impl ChatStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::provider::ContentBlock;
 
     #[test]
     fn parse_text_delta() {
@@ -581,7 +581,6 @@ mod tests {
     #[test]
     fn convert_thinking_roundtrip() {
         // 工具轮 assistant（含思考）→ 回传 reasoning_content 顶层字段（deepseek 官方规矩）
-        use crate::agent::provider::ContentBlock;
         let msgs = vec![ProviderMessage {
             role: Role::Assistant,
             content: vec![
@@ -603,10 +602,10 @@ mod tests {
 
     #[test]
     fn image_projection_vision_on_off() {
-        let path = crate::agent::provider::test_support::write_test_png("wem_test_chat.png");
+        let path = crate::test_support::write_test_png("wem_test_chat.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
-            content: vec![crate::agent::provider::ContentBlock::Image { path: path.clone() }],
+            content: vec![ContentBlock::Image { path: path.clone() }],
         }];
         // vision=true：content 数组 + image_url 块（data URL 内嵌 base64）
         let on = ChatClient::convert_messages("sys", &msgs, true);
@@ -628,16 +627,16 @@ mod tests {
     #[test]
     fn tool_result_image_split_to_user_message() {
         // 工具结果里的图片：文字进 role:tool（字符串），图拆相邻 user 消息发
-        let path = crate::agent::provider::test_support::write_test_png("wem_test_chat_tool.png");
+        let path = crate::test_support::write_test_png("wem_test_chat_tool.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
-            content: vec![crate::agent::provider::ContentBlock::ToolResult {
+            content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
                 content: vec![
-                    crate::agent::provider::ContentBlock::Text {
+                    ContentBlock::Text {
                         text: "(image: a.png, 0.1 KB)".into(),
                     },
-                    crate::agent::provider::ContentBlock::Image { path: path.clone() },
+                    ContentBlock::Image { path: path.clone() },
                 ],
                 is_error: false,
                 artifact: None,
@@ -658,7 +657,7 @@ mod tests {
         // 同一轮双工具结果（配对铁律：合并在一条 user 消息），第一个带图：
         // 图片消息必须排在全部 tool 消息之后——OpenAI 严格校验 assistant(tool_calls)
         // 后紧跟 tool 消息，中间插 user 会 400
-        let path = crate::agent::provider::test_support::write_test_png("wem_test_chat_multi.png");
+        let path = crate::test_support::write_test_png("wem_test_chat_multi.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![

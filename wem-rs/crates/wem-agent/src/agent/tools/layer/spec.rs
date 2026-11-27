@@ -1,8 +1,8 @@
 //! 工具的模型可见规格与所属应用。
 
-use crate::agent::provider::ToolDef;
 use crate::agent::source_id::SourceId;
 use serde::{Deserialize, Serialize};
+use wem_provider::ToolDef;
 
 /// 来源的控制面状态。当前由注册表与配置派生，后续 Provider 可扩展。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

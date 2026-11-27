@@ -33,9 +33,12 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use super::{
-    ContentBlock, GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
-    ProviderMessage, Role, TokenUsage, ToolDef, normalize_model,
+use wem_protocol::RequestUsage;
+use wem_protocol::agent::message::{ContentBlock, ProviderMessage, Role};
+use wem_protocol::agent::provider::normalize_model;
+
+use crate::{
+    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
 };
 
 /// OpenAI Responses API 客户端
@@ -53,7 +56,7 @@ impl ResponsesClient {
             .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = super::http::shared_client().clone();
+        let http = crate::http::shared_client().clone();
         Self {
             http,
             config: cfg,
@@ -63,7 +66,7 @@ impl ResponsesClient {
 
     /// 加 Authorization Bearer（api_key 为空 / http_headers 已接管鉴权时不加）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = super::http::apply_headers(req, &self.config.http_headers);
+        let req = crate::http::apply_headers(req, &self.config.http_headers);
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
@@ -228,7 +231,7 @@ impl ResponsesClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = super::http::send(
+        let resp = crate::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -240,7 +243,7 @@ impl ResponsesClient {
 
         // byte stream → SSE → 每个 data 解析成 GenerationEvent（一个事件可产出多个事件）
         let mut parser = ResponseStreamState::default();
-        Ok(super::http::sse_stream(resp, move |data| {
+        Ok(crate::http::sse_stream(resp, move |data| {
             parser.parse(data)
         }))
     }
@@ -254,10 +257,10 @@ fn responses_image_message(path: &str, vision: bool) -> Value {
     if !vision {
         return json!({
             "role": "user",
-            "content": [{ "type": "input_text", "text": super::no_vision_text() }],
+            "content": [{ "type": "input_text", "text": crate::no_vision_text() }],
         });
     }
-    match super::read_image_data(path) {
+    match crate::read_image_data(path) {
         Ok(img) => json!({
             "role": "user",
             "content": [{
@@ -269,7 +272,7 @@ fn responses_image_message(path: &str, vision: bool) -> Value {
             "role": "user",
             "content": [{
                 "type": "input_text",
-                "text": super::image_unavailable_text(path, &e),
+                "text": crate::image_unavailable_text(path, &e),
             }],
         }),
     }
@@ -305,7 +308,7 @@ impl Provider for ResponsesClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = super::http::send(
+        let resp = crate::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -434,7 +437,7 @@ impl ResponseStreamState {
                 let message = json["response"]["error"]["message"]
                     .as_str()
                     .unwrap_or("response.failed");
-                events.push(Err(super::api_error(0, message.to_string())));
+                events.push(Err(crate::api_error(0, message.to_string())));
                 self.clear_calls();
             }
             _ => {} // 忽略创建/进行中/内容块等事件
@@ -521,9 +524,9 @@ impl ResponseStreamState {
     }
 }
 
-fn response_usage(event: &Value) -> TokenUsage {
+fn response_usage(event: &Value) -> RequestUsage {
     let usage = &event["response"]["usage"];
-    TokenUsage {
+    RequestUsage {
         input_tokens: usage["input_tokens"].as_u64().unwrap_or(0) as u32,
         output_tokens: usage["output_tokens"].as_u64().unwrap_or(0) as u32,
         cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]
@@ -783,7 +786,7 @@ mod tests {
     }
     #[test]
     fn image_message_vision_on_off() {
-        let path = crate::agent::provider::test_support::write_test_png("wem_test_responses.png");
+        let path = crate::test_support::write_test_png("wem_test_responses.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
@@ -811,8 +814,7 @@ mod tests {
     #[test]
     fn tool_result_image_split_to_user_message() {
         // 工具结果图片：output 只装文字，图拆相邻 user 消息（function_call_output 塞不进图）
-        let path =
-            crate::agent::provider::test_support::write_test_png("wem_test_responses_tool.png");
+        let path = crate::test_support::write_test_png("wem_test_responses_tool.png");
         let msgs = vec![ProviderMessage::tool_result_blocks(
             "call_1",
             vec![
@@ -833,7 +835,7 @@ mod tests {
     fn multi_tool_round_images_flush_after_all_outputs() {
         // 同一轮双工具结果，第一个带图：图片 user 消息必须在全部
         // function_call_output 之后（output 要紧跟对应的 function_call）
-        let path = crate::agent::provider::test_support::write_test_png("wem_test_resp_multi.png");
+        let path = crate::test_support::write_test_png("wem_test_resp_multi.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![

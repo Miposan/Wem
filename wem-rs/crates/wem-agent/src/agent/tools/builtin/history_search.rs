@@ -143,9 +143,9 @@ fn push_record(output: &mut String, label: &str, offset: i64, record: &HistoryRe
     output.push_str(&format!(
         "[{label} {offset:+}] seq={} time={} sender={} kind={}\n",
         record.seq,
-        message.created_at_ms,
-        message.sender.as_str(),
-        message.kind
+        message.created_at_ms(),
+        message.sender().as_str(),
+        message.kind()
     ));
     let mut content = String::new();
     write_message_content(&mut content, message);
@@ -155,7 +155,7 @@ fn push_record(output: &mut String, label: &str, offset: i64, record: &HistoryRe
 }
 
 fn write_message_content(out: &mut String, message: &Message) {
-    for block in &message.content {
+    for block in message.content() {
         match block {
             ContentBlock::Text { text } => {
                 out.push_str(text);

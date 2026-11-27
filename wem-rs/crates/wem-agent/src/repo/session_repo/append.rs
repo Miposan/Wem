@@ -56,24 +56,24 @@ pub(crate) fn append_in_transaction(
          RETURNING seq",
         params![
             agent_id,
-            message.kind.to_string(),
+            message.kind().to_string(),
             payload,
             now,
-            message.created_at_ms
+            message.created_at_ms()
         ],
         |row| row.get(0),
     )?;
     if let Some(session_id) = session_id {
         // 首条用户消息即物化索引行（materialize 缺行才建，folder 从配置取一次）；
         // 其余消息只在索引行已存在时计入
-        let indexed = if message.kind == MessageKind::User {
+        let indexed = if message.kind() == MessageKind::User {
             materialize(conn, agent_id, session_id, now)?;
             true
         } else {
             exists(conn, session_id)?
         };
         if indexed {
-            if message.kind.is_history_visible() {
+            if message.kind().is_history_visible() {
                 let title = first_text(message);
                 conn.execute(
                     "UPDATE sessions
@@ -122,9 +122,11 @@ fn write_history_in_transaction(
             summary,
             replaced_messages,
         } => {
-            let mut summary = summary.clone();
-            summary.kind = MessageKind::Compact;
-            let summary_seq = append_in_transaction(conn, agent_id, session_id, &summary, now)?;
+            debug_assert!(
+                summary.kind() == MessageKind::Compact,
+                "压缩摘要必须是 Compact 消息：重放靠种类认出压缩边界"
+            );
+            let summary_seq = append_in_transaction(conn, agent_id, session_id, summary, now)?;
             // 边界 = 当前视图里被取代的最后一条的 seq。视图头不一定对齐磁盘
             // 行 0（上一版压缩消息就在最前），按行号换算从第二次压缩起就会
             // 错位——重放视图取 seq，与读取侧同一套规则
@@ -243,7 +245,7 @@ fn touch_session(
 
 /// 消息首块文本（title 派生：首条 user 消息截 80 字符）
 fn first_text(msg: &Message) -> String {
-    for block in &msg.content {
+    for block in msg.content() {
         if let ContentBlock::Text { text } = block {
             let t = text.trim().replace('\n', " ");
             if !t.is_empty() {

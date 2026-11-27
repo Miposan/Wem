@@ -134,7 +134,7 @@ impl SessionManager {
         Self::assemble(
             None,
             SessionManagerConfig::default(),
-            crate::agent::provider::ModelRegistry::empty(),
+            wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
         )
@@ -146,7 +146,7 @@ impl SessionManager {
     pub fn with_db(
         db: crate::repo::Db,
         config: SessionManagerConfig,
-        registry: crate::agent::provider::ModelRegistry,
+        registry: wem_provider::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
@@ -156,7 +156,7 @@ impl SessionManager {
     fn assemble(
         db: Option<crate::repo::Db>,
         config: SessionManagerConfig,
-        registry: crate::agent::provider::ModelRegistry,
+        registry: wem_provider::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
@@ -965,7 +965,7 @@ mod tests {
         let mgr = SessionManager::with_db(
             crate::repo::init_memory_db(),
             SessionManagerConfig::default(),
-            crate::agent::provider::ModelRegistry::empty(),
+            wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
         );

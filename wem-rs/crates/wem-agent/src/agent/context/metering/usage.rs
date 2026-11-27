@@ -241,9 +241,9 @@ fn tally_messages<'a>(
     for message in messages {
         let tokens = estimate_tokens(std::slice::from_ref(message));
         total += tokens;
-        match by_kind.iter_mut().find(|(kind, _)| *kind == message.kind) {
+        match by_kind.iter_mut().find(|(kind, _)| *kind == message.kind()) {
             Some((_, value)) => *value += tokens,
-            None => by_kind.push((message.kind, tokens)),
+            None => by_kind.push((message.kind(), tokens)),
         }
     }
     by_kind.sort_by_key(|(_, value)| std::cmp::Reverse(*value));
@@ -254,7 +254,7 @@ fn tally_messages<'a>(
 pub(crate) fn estimate_tokens(messages: &[Message]) -> u32 {
     let mut total = 0u32;
     for msg in messages {
-        for block in &msg.content {
+        for block in msg.content() {
             match block {
                 ContentBlock::Text { text } => total += estimate_text_tokens(text),
                 // 思考链占真实 token（工具轮还会回传），按同口径估算
@@ -290,8 +290,8 @@ pub(crate) fn estimate_tokens(messages: &[Message]) -> u32 {
 mod tests {
     use super::{ContextEntry, ContextUsage, Message, RECENT_USAGE_SNAPSHOT_LIMIT};
     use crate::agent::estimate::estimate_tools;
-    use crate::agent::provider::ToolDef;
     use wem_protocol::agent::context::CompactStatus;
+    use wem_provider::ToolDef;
 
     /// 估算到 1 字 1 token 的一段正文（CJK 按字计）
     fn prose(units: usize) -> Message {

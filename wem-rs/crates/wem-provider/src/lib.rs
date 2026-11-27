@@ -1,0 +1,38 @@
+//! wem-provider — 和模型提供方打交道的那一层
+//!
+//! 三种 wire 实现（协议差异全部收敛在这里）：
+//! - chat_client — OpenAI Chat Completions（WireApi::Chat）：glm/kimi/qwen
+//! - responses_client — OpenAI Responses（WireApi::Responses）：deepseek（默认）
+//! - anthropic_client — Anthropic Messages（WireApi::AnthropicMessages）：Claude
+//!
+//! 其余文件各管一件事：
+//! - types — 共享类型（流式事件、Provider trait、错误、构造参数）
+//! - usage — 各协议的用量分量归一成 protocol 的 RequestUsage
+//! - factory — 构造：按 wire 把端点配置变成 Provider 实例
+//! - registry — 声明与路由：模型名 → 走哪条 wire、上下文预算
+//! - discovery — 调端点的模型列表接口
+//! - http — 共享 HTTP 客户端、header 应用、状态码到错误的映射、SSE 拆包
+//! - retry — 指数退避重试（Provider 调用的建立阶段与 loop 的流内重试共用同一退避口径）
+//!
+//! 模块只收「已解析的输入」（ProviderConfig / ProviderInfo），不认识产品配置
+//! （wem.json、AgentSettings）；从配置到输入的过程在产品侧装配（agent::endpoints）。
+
+#![warn(unreachable_pub)]
+
+pub mod anthropic_client;
+pub mod chat_client;
+pub mod discovery;
+pub mod factory;
+pub mod http;
+pub mod registry;
+pub mod responses_client;
+pub mod retry;
+#[cfg(test)]
+pub mod test_support;
+pub mod types;
+mod usage;
+
+pub use factory::build_provider;
+pub use registry::ModelRegistry;
+pub use types::*;
+pub use usage::{from_anthropic_parts, has_any};

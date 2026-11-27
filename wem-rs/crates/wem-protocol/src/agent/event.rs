@@ -59,8 +59,10 @@ impl AgentRunState {
     }
 }
 
-/// 服务商对一次请求的回报：这次请求的输入输出，以及输入里命中和新建缓存的部分
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+/// 服务商对一次请求的回报：这次请求的输入输出，以及输入里命中和新建缓存的部分。
+/// 各协议的原始分量在 wem-provider 归一成这个口径（input 含命中与写入缓存），
+/// 解析器构造它，界面读它出线
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, TS)]
 pub struct RequestUsage {
     pub input_tokens: u32,
     pub output_tokens: u32,

@@ -8,7 +8,7 @@
 use wem_protocol::agent::provider::ProviderInfo;
 use wem_protocol::config::AgentSettings;
 
-use crate::agent::provider::{ModelRegistry, ProviderConfig};
+use wem_provider::{ModelRegistry, ProviderConfig};
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
@@ -29,7 +29,7 @@ fn build_endpoints(cfg: &AgentSettings) -> Result<Vec<EndpointRoute>, String> {
         let headers = merge_headers(cfg, &info);
         if let Some((name, _)) = headers
             .iter()
-            .find(|(name, value)| !crate::agent::provider::http::is_valid_header(name, value))
+            .find(|(name, value)| !wem_provider::http::is_valid_header(name, value))
         {
             return Err(format!(
                 "provider '{}' 的 HTTP header '{name}' 名字或值非法",

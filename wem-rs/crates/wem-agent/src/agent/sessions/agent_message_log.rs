@@ -257,7 +257,7 @@ fn message_matches(message: &Message, needle_lower: &str) -> bool {
 
 fn searchable_text(message: &Message) -> String {
     let mut out = String::new();
-    for block in &message.content {
+    for block in message.content() {
         match block {
             ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => {
                 out.push_str(text);
@@ -303,12 +303,9 @@ mod tests {
         log.append(&Message::user("keep src/old_path.rs in mind"))
             .unwrap();
         log.write(&HistoryWrite::Compact {
-            summary: Message::from_parts(
-                MessageSender::SYSTEM,
-                MessageKind::Compact,
-                vec![ContentBlock::Text {
-                    text: "Earlier work was summarized.".into(),
-                }],
+            summary: Message::compact(
+                MessageSender::new(MessageSender::SYSTEM),
+                "Earlier work was summarized.",
             ),
             replaced_messages: 1,
         })
@@ -332,7 +329,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].hit.seq, 0);
         assert_eq!(hits[0].after.len(), 1);
-        assert_eq!(hits[0].after[0].message.kind, MessageKind::Compact);
+        assert_eq!(hits[0].after[0].message.kind(), MessageKind::Compact);
     }
 
     #[test]
@@ -358,9 +355,8 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let main = AgentMessageLog::new("agent-main".into(), Some(db.clone()));
         let sub = AgentMessageLog::new("agent-sub".into(), Some(db));
-        main.append(&Message::from_parts(
+        main.append(&Message::assistant_blocks(
             MessageSender::ASSISTANT,
-            MessageKind::Assistant,
             vec![
                 ContentBlock::Thinking {
                     text: "trace-needle".into(),

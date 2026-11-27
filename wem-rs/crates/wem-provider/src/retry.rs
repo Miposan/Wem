@@ -40,8 +40,8 @@ impl RetryPolicy {
     }
 
     /// 第 attempt 次重试的等待（指数退避 + ±20% 抖动）。retry() 与 loop 层
-    /// 的流内重试共用同一退避口径
-    pub(crate) fn backoff(&self, attempt: u32) -> Duration {
+    /// 的流内重试共用同一退避口径——后者在 agent 侧，所以这个口子是对外的
+    pub fn backoff(&self, attempt: u32) -> Duration {
         jitter(self.delay_for_attempt(attempt))
     }
 }

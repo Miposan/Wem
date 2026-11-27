@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, mpsc};
 
-use wem_protocol::agent::message::{ContentBlock, Message};
+use wem_protocol::agent::message::Message;
 
 use crate::agent::source_id::SourceId;
 
@@ -322,9 +322,9 @@ impl Notice {
     }
 
     /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份
-    ///（kind + sender）由 source.identity() 决定。主 agent（inject_and_start）
-    /// 与子 agent（deliver_to_sub_agent）两条投递路径共用——标签拼写与
-    /// 消息形态只此一份，不会漂移
+    ///（kind + sender）由来源自己定（InboundSource::message）。主 agent
+    ///（inject_and_start）与子 agent（deliver_to_sub_agent）两条投递路径共用
+    /// ——标签拼写与消息形态只此一份，不会漂移
     pub fn to_message(&self) -> Message {
         let label = self.source.label();
         let text = if label.is_empty() {
@@ -332,8 +332,7 @@ impl Notice {
         } else {
             format!("{label} {}", self.text)
         };
-        let (kind, sender) = self.source.identity();
-        Message::from_parts(sender, kind, vec![ContentBlock::Text { text }])
+        self.source.message(text)
     }
 }
 
@@ -585,7 +584,7 @@ impl TaskRegistry {
 pub fn interruption_notice(
     running: &[Arc<TaskRecord>],
 ) -> Option<wem_protocol::agent::message::Message> {
-    use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, MessageSender};
+    use wem_protocol::agent::message::{Message, MessageSender};
     if running.is_empty() {
         return None;
     }
@@ -594,16 +593,13 @@ pub fn interruption_notice(
         // 每条都带 id：重跑与 task_output 靠它认任务，光有摘要认不出来
         .map(|task| format!("- {}（{}）", task.summary, task.id))
         .collect();
-    Some(Message::from_parts(
+    Some(Message::notice(
         MessageSender::new("system"),
-        MessageKind::Notice,
-        vec![ContentBlock::Text {
-            text: format!(
-                "[system] daemon 退休：以下后台任务被中断，不会产生结果（客户端断开后进程退出）。\
-                 需要时请重新运行：\n{}",
-                lines.join("\n")
-            ),
-        }],
+        format!(
+            "[system] daemon 退休：以下后台任务被中断，不会产生结果（客户端断开后进程退出）。\
+             需要时请重新运行：\n{}",
+            lines.join("\n")
+        ),
     ))
 }
 

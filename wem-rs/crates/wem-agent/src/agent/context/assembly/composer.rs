@@ -38,7 +38,7 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
             content: input.runtime,
         });
     }
-    entries.extend(messages.into_iter().map(|message| match message.kind {
+    entries.extend(messages.into_iter().map(|message| match message.kind() {
         MessageKind::Environment => ContextEntry::Runtime {
             initial: false,
             content: message.text_content().unwrap_or_default().to_string(),
@@ -87,15 +87,7 @@ mod tests {
     #[test]
     fn static_headers_come_first_and_dynamic_updates_stay_in_the_tail() {
         let registry = crate::agent::tools::ToolRegistry::new();
-        let update = Message::from_parts(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::ENVIRONMENT,
-            ),
-            MessageKind::Environment,
-            vec![wem_protocol::agent::message::ContentBlock::Text {
-                text: "<environment-update>drift</environment-update>".into(),
-            }],
-        );
+        let update = Message::environment("<environment-update>drift</environment-update>");
         let context = compose(CompositionInput {
             messages: vec![Message::user("q"), Message::assistant("a"), update],
             system: "STATIC".into(),
@@ -270,20 +262,18 @@ mod tests {
             &[],
             0,
         );
-        let call = Message::from_parts(
+        let call = Message::assistant_blocks(
             wem_protocol::agent::message::MessageSender::new(
                 wem_protocol::agent::message::MessageSender::ASSISTANT,
             ),
-            MessageKind::Assistant,
             vec![wem_protocol::agent::message::ContentBlock::ToolUse {
                 id: "call-1".into(),
                 name: "shell_exec".into(),
                 input: serde_json::json!({}),
             }],
         );
-        let result = Message::from_parts(
+        let result = Message::tool_results(
             wem_protocol::agent::message::MessageSender::tool("shell_exec"),
-            MessageKind::ToolResult,
             vec![wem_protocol::agent::message::ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),
                 content: vec![wem_protocol::agent::message::ContentBlock::Text {

@@ -199,7 +199,7 @@ pub(super) fn fold_entries(
 ) -> Vec<(i64, Message)> {
     let summaries = rows
         .iter()
-        .filter(|row| row.message.kind == MessageKind::Compact)
+        .filter(|row| row.message.kind() == MessageKind::Compact)
         .map(|row| (row.seq, row.message.clone()))
         .collect::<std::collections::HashMap<_, _>>();
     let mut out: Vec<(i64, Message)> = Vec::new();
@@ -210,7 +210,8 @@ pub(super) fn fold_entries(
         action_idx += 1;
     }
     for row in rows {
-        if row.message.kind != MessageKind::Environment && row.message.kind != MessageKind::Compact
+        if row.message.kind() != MessageKind::Environment
+            && row.message.kind() != MessageKind::Compact
         {
             out.push((row.seq, row.message.clone()));
         }
@@ -246,7 +247,7 @@ fn apply_action_to_view(
             // 整段换掉时会复活），取代范围按视图位置解释：旧压缩消息随
             // 下一次压缩一律消隐
             out.retain(|(seq, message)| {
-                message.kind != MessageKind::Compact && seq > replaced_through_seq
+                message.kind() != MessageKind::Compact && seq > replaced_through_seq
             });
             out.insert(0, (*summary_seq, summary.clone()));
         }
@@ -293,7 +294,8 @@ fn display_rows<'a>(rows: &'a [MessageRow], actions: &[HistoryActionRow]) -> Vec
         action_idx += 1;
     }
     for row in rows {
-        if row.message.kind != MessageKind::Environment && row.message.kind != MessageKind::Compact
+        if row.message.kind() != MessageKind::Environment
+            && row.message.kind() != MessageKind::Compact
         {
             out.push(row);
         }
@@ -338,7 +340,7 @@ pub fn history_page(
     let actions = load_actions(conn, agent_id)?;
     let summaries = rows
         .iter()
-        .filter(|row| row.message.kind == MessageKind::Compact)
+        .filter(|row| row.message.kind() == MessageKind::Compact)
         .map(|row| (row.seq, row.message.clone()))
         .collect::<std::collections::HashMap<_, _>>();
     let mut entries = Vec::new();
@@ -349,7 +351,8 @@ pub fn history_page(
         action_idx += 1;
     }
     for row in rows {
-        if row.message.kind != MessageKind::Environment && row.message.kind != MessageKind::Compact
+        if row.message.kind() != MessageKind::Environment
+            && row.message.kind() != MessageKind::Compact
         {
             entries.push(AgentHistoryEntry::Message {
                 seq: row.seq,
@@ -404,7 +407,7 @@ fn is_tool_result_entry(entry: &AgentHistoryEntry) -> bool {
     let AgentHistoryEntry::Message { message, .. } = entry else {
         return false;
     };
-    message.kind == MessageKind::ToolResult
+    message.kind() == MessageKind::ToolResult
 }
 
 fn apply_action_to_entries(
@@ -507,7 +510,7 @@ struct ToolPairCursor {
 
 impl ToolPairCursor {
     fn observe(&mut self, message: &Message) {
-        for block in &message.content {
+        for block in message.content() {
             match block {
                 ContentBlock::ToolUse { id, .. } => {
                     if !self.results.remove(id) {
@@ -543,13 +546,13 @@ pub fn rewind_candidates(
     for row in display_rows(&rows, &actions) {
         pairs.observe(&row.message);
         let message = &row.message;
-        if !matches!(message.kind, MessageKind::User | MessageKind::Assistant) {
+        if !matches!(message.kind(), MessageKind::User | MessageKind::Assistant) {
             continue;
         }
         if !pairs.complete() {
             continue;
         }
-        let prefix = if message.kind == MessageKind::User {
+        let prefix = if message.kind() == MessageKind::User {
             "用户"
         } else {
             "助手"
@@ -558,7 +561,7 @@ pub fn rewind_candidates(
         let target_seq = row.seq;
         let point = RewindPoint {
             id: format!("seq-{target_seq}"),
-            kind: if message.kind == MessageKind::User {
+            kind: if message.kind() == MessageKind::User {
                 RewindPointKind::UserMessage
             } else {
                 RewindPointKind::AssistantMessage
@@ -584,7 +587,7 @@ pub(crate) fn tool_pairs_complete(messages: &[Message]) -> bool {
     let mut uses: HashSet<&str> = HashSet::new();
     let mut results: HashSet<&str> = HashSet::new();
     for m in messages {
-        for b in &m.content {
+        for b in m.content() {
             match b {
                 ContentBlock::ToolUse { id, .. } => {
                     uses.insert(id.as_str());
@@ -681,12 +684,18 @@ mod tests {
     use crate::agent::ledger::HistoryWrite;
     use wem_protocol::agent::message::MessageSender;
 
+    /// 回退动作写下的装饰行：正文为空，不参与「视图里还剩哪些对话」的断言
     fn empty_notice() -> Message {
-        Message::from_parts(
-            MessageSender::new(MessageSender::SYSTEM),
-            MessageKind::Notice,
-            Vec::new(),
-        )
+        Message::notice(MessageSender::new(MessageSender::SYSTEM), "")
+    }
+
+    /// 视图里的对话正文：空正文（回退动作的装饰行）不算对话内容
+    fn view_texts(messages: &[Message]) -> Vec<&str> {
+        messages
+            .iter()
+            .filter_map(|message| message.text_content())
+            .filter(|text| !text.is_empty())
+            .collect()
     }
 
     fn search_timeline(
@@ -752,7 +761,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::user("summary"),
+                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
                 // 取代前 4 条（m0..m3），保留尾部 m4、m5
                 replaced_messages: snapshot.len() - 2,
             },
@@ -801,7 +810,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::user("summary"),
+                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
                 // 只取代回退后视图的第一条，边界落在 seq 0
                 replaced_messages: 1,
             },
@@ -845,7 +854,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::user("summary"),
+                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
                 replaced_messages: 4,
             },
             "t",
@@ -894,7 +903,10 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::user("x".repeat(100_000)),
+                summary: Message::compact(
+                    MessageSender::new(MessageSender::USER),
+                    "x".repeat(100_000),
+                ),
                 replaced_messages: 1,
             },
             "t",
@@ -1013,7 +1025,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::user("S1"),
+                summary: Message::compact(MessageSender::new(MessageSender::USER), "S1"),
                 replaced_messages: 4,
             },
             "t",
@@ -1025,7 +1037,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::user("S2"),
+                summary: Message::compact(MessageSender::new(MessageSender::USER), "S2"),
                 replaced_messages: 2,
             },
             "t",
@@ -1065,7 +1077,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::user("summary"),
+                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
                 replaced_messages: 0,
             },
             "t",
@@ -1116,7 +1128,7 @@ mod tests {
 
         // 有效视图 = A, B, D（C 被回退掉，D 续上）
         let derived = effective_messages(&conn, "s1").unwrap();
-        let texts: Vec<&str> = derived.iter().filter_map(|m| m.text_content()).collect();
+        let texts = view_texts(&derived);
         assert_eq!(
             texts,
             vec!["A", "B", "D"],
@@ -1136,7 +1148,7 @@ mod tests {
             .into_iter()
             .map(|row| row.message)
             .collect();
-        let shown_texts: Vec<&str> = shown.iter().filter_map(|m| m.text_content()).collect();
+        let shown_texts = view_texts(&shown);
         assert_eq!(
             shown_texts,
             vec!["A", "B", "D"],
@@ -1170,18 +1182,16 @@ mod tests {
         let conn = crate::repo::init::lock_db(&db);
 
         // 一轮完整工具交互：assistant tool_use + tool_result
-        let use_msg = Message::from_parts(
+        let use_msg = Message::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
-            MessageKind::Assistant,
             vec![ContentBlock::ToolUse {
                 id: "call_1".into(),
                 name: "read_file".into(),
                 input: serde_json::json!({}),
             }],
         );
-        let result_msg = Message::from_parts(
+        let result_msg = Message::tool_results(
             MessageSender::new(MessageSender::TOOL),
-            MessageKind::ToolResult,
             vec![ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
                 content: vec![ContentBlock::Text { text: "ok".into() }],
@@ -1275,7 +1285,7 @@ mod tests {
         .unwrap();
 
         let derived = effective_messages(&conn, "s1").unwrap();
-        let texts: Vec<&str> = derived.iter().filter_map(|m| m.text_content()).collect();
+        let texts = view_texts(&derived);
         assert_eq!(texts, vec!["A"], "多条回退按序折叠: {derived:?}");
         assert!(seq_c > seq_b, "测试前提：seq 单调递增");
     }

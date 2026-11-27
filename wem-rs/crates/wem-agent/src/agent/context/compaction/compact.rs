@@ -15,7 +15,7 @@ use crate::agent::context::ContextManager;
 use crate::agent::context::message_view::MessageFold;
 use crate::agent::context::projection::project;
 use crate::agent::ledger::PersistFn;
-use crate::agent::provider::Provider;
+use wem_provider::Provider;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
@@ -28,7 +28,7 @@ const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub(crate) struct SummaryRequest {
     pub(crate) system: String,
-    pub(crate) tools: Vec<crate::agent::provider::ToolDef>,
+    pub(crate) tools: Vec<wem_provider::ToolDef>,
     /// 保留尾部的消息条数 = 消息总数 − 被压缩的条数（范围由热区定）。
     /// 单位写进名字：这个数是消息条数，不是工作单元数
     pub(crate) keep_tail_messages: usize,
@@ -56,7 +56,7 @@ pub(crate) async fn summarize(
     // 文件轨迹继承：上一版 checkpoint 里的 Files touched 行 + 本次窗口里的调用
     let checkpoint_at = old_messages
         .iter()
-        .rposition(|message| message.kind == MessageKind::Compact);
+        .rposition(|message| message.kind() == MessageKind::Compact);
     let files = checkpoint_at
         .map(|at| {
             merge_file_paths(
@@ -196,7 +196,7 @@ fn extract_file_paths(messages: &[Message]) -> String {
     use std::collections::BTreeSet;
     let mut paths = BTreeSet::new();
     for msg in messages {
-        for block in &msg.content {
+        for block in msg.content() {
             if let ContentBlock::ToolUse { name, input, .. } = block {
                 if name == "apply_patch" {
                     if let Some(patch) = input.get("patch").and_then(|v| v.as_str()) {
@@ -278,13 +278,14 @@ mod tests {
 
     #[test]
     fn checkpoint_files_merge_with_new_tool_paths() {
-        let mut checkpoint = Message::user("Files touched in this conversation: old.rs, shared.rs");
-        checkpoint.kind = MessageKind::Compact;
+        let checkpoint = Message::compact(
+            MessageSender::new(MessageSender::USER),
+            "Files touched in this conversation: old.rs, shared.rs",
+        );
         let messages = [
             checkpoint,
-            Message::from_parts(
+            Message::assistant_blocks(
                 MessageSender::new(MessageSender::ASSISTANT),
-                MessageKind::Assistant,
                 vec![ContentBlock::ToolUse {
                     id: "t".into(),
                     name: "read_file".into(),
@@ -295,7 +296,7 @@ mod tests {
 
         let at = messages
             .iter()
-            .rposition(|message| message.kind == MessageKind::Compact)
+            .rposition(|message| message.kind() == MessageKind::Compact)
             .unwrap();
         let merged = merge_file_paths(
             &extract_checkpoint_paths(&messages[at]),

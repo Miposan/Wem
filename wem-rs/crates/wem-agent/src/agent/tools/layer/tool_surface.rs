@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::agent::estimate::estimate_tool;
-use crate::agent::provider::ToolDef;
 use crate::agent::source_id::SourceId;
+use wem_provider::ToolDef;
 
 use super::registry::{ToolEntry, ToolRegistry};
 

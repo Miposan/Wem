@@ -50,5 +50,5 @@ pub use agent::snapshot::{
     AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, AgentUsageSnapshot, TaskOutputResult,
 };
 pub use agent::stats::{StatsSnapshot, ToolStat};
-pub use config::{AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig};
+pub use config::{AgentSettings, Config, DatabaseConfig, McpServerConfig};
 pub use knowledge::{BlockProps, BlockType};

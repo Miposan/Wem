@@ -8,11 +8,11 @@ use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ProviderM
 /// ToolResult 里的 artifact 引用补进正文头部：模型看到的是「输出被截断、
 /// 全文在哪个文件」，而不是一份没头没尾的结果。
 pub(crate) fn project(message: &Message) -> ProviderMessage {
-    let role = match message.kind {
+    let role = match message.kind() {
         MessageKind::Assistant => Role::Assistant,
         _ => Role::User,
     };
-    let mut content = message.content.clone();
+    let mut content = message.content().to_vec();
     for block in &mut content {
         if let ContentBlock::ToolResult {
             content: result,

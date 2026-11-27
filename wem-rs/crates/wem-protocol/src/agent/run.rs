@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::agent::message::Message;
+
 use super::config::MAIN_AGENT_ID;
 
 /// 排队等待投递的一条输入。
@@ -110,27 +112,25 @@ impl InboundSource {
         }
     }
 
-    /// 消息身份（进历史后仍可辨来源）：消息类别 + 发送者
-    pub fn identity(
-        &self,
-    ) -> (
-        crate::agent::message::MessageKind,
-        crate::agent::message::MessageSender,
-    ) {
-        use crate::agent::message::{MessageKind, MessageSender};
+    /// 该来源的一条入站文本消息（进历史后仍可辨来源）。
+    ///
+    /// 来源与消息身份（类别 + 发送者）的对应只此一份：服务端落库与客户端
+    /// 实时投影都从它取，两边不会各判各的
+    pub fn message(&self, text: impl Into<String>) -> Message {
+        use crate::agent::message::{ContentBlock, MessageSender};
+        let text = text.into();
         match self {
-            Self::User => (MessageKind::User, MessageSender::agent(MAIN_AGENT_ID)),
-            Self::Task { id } => (
-                MessageKind::Notice,
-                MessageSender::new(format!("task:{id}")),
+            Self::User => Message::user_blocks(
+                MessageSender::agent(MAIN_AGENT_ID),
+                vec![ContentBlock::Text { text }],
             ),
-            Self::TaskProgress { id } => (
-                MessageKind::Notice,
-                MessageSender::new(format!("task-progress:{id}")),
-            ),
-            Self::SubAgent { id, .. } => (MessageKind::SubAgent, MessageSender::agent(id)),
-            Self::Timer => (MessageKind::Notice, MessageSender::new("timer")),
-            Self::System => (MessageKind::Notice, MessageSender::new("system")),
+            Self::Task { id } => Message::notice(MessageSender::new(format!("task:{id}")), text),
+            Self::TaskProgress { id } => {
+                Message::notice(MessageSender::new(format!("task-progress:{id}")), text)
+            }
+            Self::SubAgent { id, .. } => Message::sub_agent(MessageSender::agent(id), text),
+            Self::Timer => Message::notice(MessageSender::new("timer"), text),
+            Self::System => Message::notice(MessageSender::new("system"), text),
         }
     }
 }
@@ -138,6 +138,7 @@ impl InboundSource {
 #[cfg(test)]
 mod tests {
     use super::InboundSource;
+    use crate::agent::message::MessageKind;
 
     /// 任务进度是过程信息：不唤醒空闲 agent（否则后台任务自己把自己叫醒，
     /// 又装回了自激循环），也不进对话流（人类不想读机器心跳）。
@@ -149,9 +150,9 @@ mod tests {
         assert!(!source.shown_in_chat());
         assert_eq!(source.priority(), 2);
         assert_eq!(source.label(), "[task bg-1 progress]");
-        let (kind, sender) = source.identity();
-        assert_eq!(kind, crate::agent::message::MessageKind::Notice);
-        assert_eq!(sender.as_str(), "task-progress:bg-1");
+        let message = source.message("60%");
+        assert_eq!(message.kind(), MessageKind::Notice);
+        assert_eq!(message.sender().as_str(), "task-progress:bg-1");
 
         // 对照组：完成通知必须能叫醒人，否则「任务跑完了没人管」
         let done = InboundSource::Task { id: "bg-1".into() };

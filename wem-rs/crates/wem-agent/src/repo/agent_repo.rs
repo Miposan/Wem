@@ -404,7 +404,7 @@ mod tests {
                 .collect();
         assert_eq!(messages.len(), 1, "释放不能删除已有对话记录");
         assert_eq!(
-            messages[0].kind,
+            messages[0].kind(),
             wem_protocol::agent::message::MessageKind::User
         );
     }

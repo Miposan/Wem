@@ -4387,6 +4387,7 @@ dependencies = [
  "uuid",
  "wem-db",
  "wem-protocol",
+ "wem-provider",
 ]
 
 [[package]]
@@ -4411,6 +4412,7 @@ dependencies = [
  "wem-agent",
  "wem-knowledge",
  "wem-protocol",
+ "wem-provider",
  "windows-sys 0.61.2",
 ]
 
@@ -4453,6 +4455,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "wem-provider"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64",
+ "chrono",
+ "eventsource-stream",
+ "futures",
+ "image",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "wem-protocol",
+]
+
+[[package]]
 name = "wem-tui"
 version = "0.1.0"
 dependencies = [
@@ -4474,6 +4495,7 @@ dependencies = [
  "uuid",
  "wem-agent",
  "wem-protocol",
+ "wem-provider",
 ]
 
 [[package]]

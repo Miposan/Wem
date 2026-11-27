@@ -35,9 +35,12 @@ use reqwest::Client; // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{
-    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
-    ProviderMessage, TokenUsage, ToolDef, normalize_model,
+use wem_protocol::agent::message::{ContentBlock, ProviderMessage, Role};
+use wem_protocol::agent::provider::normalize_model;
+
+use crate::from_anthropic_parts;
+use crate::{
+    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
 };
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
@@ -74,7 +77,7 @@ pub struct AnthropicClient {
 impl AnthropicClient {
     /// 构造：ProviderConfig（端点参数）
     pub fn new(cfg: ProviderConfig) -> Self {
-        let client = super::http::shared_client().clone();
+        let client = crate::http::shared_client().clone();
         Self {
             client,
             config: cfg,
@@ -101,7 +104,7 @@ impl AnthropicClient {
         url: &str,
         body: &MessagesRequest,
     ) -> Result<reqwest::Response, ProviderError> {
-        let request = super::http::apply_headers(self.client.post(url), &self.config.http_headers);
+        let request = crate::http::apply_headers(self.client.post(url), &self.config.http_headers);
         request
             .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", "2023-06-01")
@@ -109,7 +112,7 @@ impl AnthropicClient {
             .json(body)
             .send()
             .await
-            .map_err(super::network_error)
+            .map_err(crate::network_error)
     }
 
     /// 发送消息请求并读取完整响应体（非流式用）。非 2xx 报错；
@@ -122,15 +125,15 @@ impl AnthropicClient {
         let resp = self.post_messages(url, body).await?;
         let status = resp.status();
         if !status.is_success() {
-            let retry_after = super::response_retry_after(&resp);
+            let retry_after = crate::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(super::http::status_error(
+            return Err(crate::http::status_error(
                 status.as_u16(),
                 retry_after.as_deref(),
                 body_text,
             ));
         }
-        resp.text().await.map_err(super::network_error)
+        resp.text().await.map_err(crate::network_error)
     }
 
     /// 将内部 Message 列表转换为 Anthropic API 要求的 JSON 格式
@@ -154,17 +157,17 @@ impl AnthropicClient {
         messages
             .iter()
             // 过滤掉 System 角色消息（system prompt 已在请求体顶层）
-            .filter(|m| m.role != super::Role::System)
+            .filter(|m| m.role != Role::System)
             .filter_map(|m| {
                 let role = match m.role {
-                    super::Role::User | super::Role::System => "user",
-                    super::Role::Assistant => "assistant",
+                    Role::User | Role::System => "user",
+                    Role::Assistant => "assistant",
                 };
                 let blocks: Vec<serde_json::Value> = m
                     .content
                     .iter()
                     .filter_map(|b| match b {
-                        super::ContentBlock::Thinking { text, signature } => {
+                        ContentBlock::Thinking { text, signature } => {
                             if !replay_thinking || (text.trim().is_empty() && signature.is_none()) {
                                 // 不回传（短途请求），或空思考且无签名：跳过
                                 None
@@ -187,19 +190,17 @@ impl AnthropicClient {
                                 Some(serde_json::json!({ "type": "text", "text": text }))
                             }
                         }
-                        super::ContentBlock::Text { text } => Some(serde_json::json!({
+                        ContentBlock::Text { text } => Some(serde_json::json!({
                             "type": "text",
                             "text": text,
                         })),
-                        super::ContentBlock::ToolUse { id, name, input } => {
-                            Some(serde_json::json!({
-                                "type": "tool_use",
-                                "id": id,
-                                "name": name,
-                                "input": input,
-                            }))
-                        }
-                        super::ContentBlock::ToolResult {
+                        ContentBlock::ToolUse { id, name, input } => Some(serde_json::json!({
+                            "type": "tool_use",
+                            "id": id,
+                            "name": name,
+                            "input": input,
+                        })),
+                        ContentBlock::ToolResult {
                             tool_use_id,
                             content,
                             is_error,
@@ -210,11 +211,11 @@ impl AnthropicClient {
                             let subs: Vec<serde_json::Value> = content
                                 .iter()
                                 .filter_map(|b| match b {
-                                    super::ContentBlock::Text { text } => Some(serde_json::json!({
+                                    ContentBlock::Text { text } => Some(serde_json::json!({
                                         "type": "text",
                                         "text": text,
                                     })),
-                                    super::ContentBlock::Image { path } => {
+                                    ContentBlock::Image { path } => {
                                         Some(anthropic_image_block(path, vision))
                                     }
                                     _ => None,
@@ -227,9 +228,7 @@ impl AnthropicClient {
                                 "is_error": is_error,
                             }))
                         }
-                        super::ContentBlock::Image { path } => {
-                            Some(anthropic_image_block(path, vision))
-                        }
+                        ContentBlock::Image { path } => Some(anthropic_image_block(path, vision)),
                     })
                     .collect();
                 if blocks.is_empty() {
@@ -354,17 +353,17 @@ fn anthropic_image_block(path: &str, vision: bool) -> serde_json::Value {
     if !vision {
         return serde_json::json!({
             "type": "text",
-            "text": super::no_vision_text(),
+            "text": crate::no_vision_text(),
         });
     }
-    match super::read_image_data(path) {
+    match crate::read_image_data(path) {
         Ok(img) => serde_json::json!({
             "type": "image",
             "source": { "type": "base64", "media_type": img.mime, "data": img.base64 },
         }),
         Err(e) => serde_json::json!({
             "type": "text",
-            "text": super::image_unavailable_text(path, &e),
+            "text": crate::image_unavailable_text(path, &e),
         }),
     }
 }
@@ -413,13 +412,13 @@ impl Provider for AnthropicClient {
         // 去断点重发一次——缓存是优化不是依赖，不接受优化时退回无缓存请求
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let retry_after = super::response_retry_after(&resp);
+            let retry_after = crate::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
             if status_code == 400 && body_text.contains("cache_control") {
                 let plain = self.build_body(system, messages, vision, &sdk_tools, false, true);
                 resp = self.post_messages(&endpoints[endpoint_idx], &plain).await?;
             } else {
-                return Err(super::http::status_error(
+                return Err(crate::http::status_error(
                     status_code,
                     retry_after.as_deref(),
                     body_text,
@@ -428,9 +427,9 @@ impl Provider for AnthropicClient {
         }
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let retry_after = super::response_retry_after(&resp);
+            let retry_after = crate::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(super::http::status_error(
+            return Err(crate::http::status_error(
                 status_code,
                 retry_after.as_deref(),
                 body_text,
@@ -441,7 +440,7 @@ impl Provider for AnthropicClient {
         // 共享 http::sse_stream：byte stream → SSE → 解析器（跨事件有状态：
         // content block index → tool_use id 映射，用 Mutex 持有）
         let parser = std::sync::Mutex::new(AnthropicStreamParser::new());
-        Ok(super::http::sse_stream(resp, move |data| {
+        Ok(crate::http::sse_stream(resp, move |data| {
             parser
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -557,8 +556,8 @@ impl AnthropicStreamParser {
         }
         self.done_emitted = true;
         Some(Ok(GenerationEvent::Done {
-            // 归一（input 含缓存）的口径住在 TokenUsage 上——解析器只交原始分量
-            usage: TokenUsage::from_anthropic_parts(
+            // 归一（input 含缓存）的口径只此一份——解析器只交原始分量
+            usage: from_anthropic_parts(
                 self.input_tokens,
                 self.cached_input_tokens,
                 self.cache_creation_input_tokens,
@@ -695,7 +694,7 @@ impl AnthropicStreamParser {
                 let msg = json["error"]["message"]
                     .as_str()
                     .unwrap_or("Anthropic stream error");
-                events.push(Err(super::api_error(500, msg.to_string())));
+                events.push(Err(crate::api_error(500, msg.to_string())));
             }
             _ => {} // message_start / ping 等忽略
         }
@@ -710,7 +709,7 @@ mod tests {
 
     #[test]
     fn image_block_vision_on_off() {
-        let path = crate::agent::provider::test_support::write_test_png("wem_test_anthropic.png");
+        let path = crate::test_support::write_test_png("wem_test_anthropic.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
@@ -734,8 +733,7 @@ mod tests {
     fn tool_result_sub_blocks_stay_in_same_message() {
         // 工具结果子块：Text 直通 + Image 物化，全部留在同一条 user 消息的
         // tool_result.content 数组里（Anthropic 原生支持，无需拆消息）
-        let path =
-            crate::agent::provider::test_support::write_test_png("wem_test_anthropic_tool.png");
+        let path = crate::test_support::write_test_png("wem_test_anthropic_tool.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {

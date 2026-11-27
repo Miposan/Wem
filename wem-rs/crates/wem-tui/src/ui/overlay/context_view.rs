@@ -216,7 +216,7 @@ fn render_environment(
                 lines.push(Line::raw(""));
             }
             ContextEntry::Hook(message) => {
-                push_environment_heading(&mut lines, "HOOK", Some(&message.sender.to_string()));
+                push_environment_heading(&mut lines, "HOOK", Some(&message.sender().to_string()));
                 let preview = content_summary(message, width.saturating_sub(4), &tool_names);
                 push_text(&mut lines, &preview, width.saturating_sub(4));
                 lines.push(Line::raw(""));
@@ -269,7 +269,7 @@ fn message_lines(
     width: usize,
     tool_names: &HashMap<String, String>,
 ) -> [Line<'static>; 2] {
-    let time = format_timestamp(message.created_at_ms);
+    let time = format_timestamp(message.created_at_ms());
     let sender_width = width.saturating_sub(25).clamp(10, 22);
     let (identity, detail) = message_identity(message);
     let mut header = vec![
@@ -286,7 +286,7 @@ fn message_lines(
     if let Some(detail) = detail {
         header.push(Span::styled(
             format!(" · {detail}"),
-            kind_style(message.kind),
+            kind_style(message.kind()),
         ));
     }
     let summary = content_summary(message, width.saturating_sub(8), tool_names);
@@ -301,11 +301,11 @@ fn message_lines(
 }
 
 fn message_identity(message: &Message) -> (String, Option<&'static str>) {
-    match (message.sender.as_str(), message.kind) {
+    match (message.sender().as_str(), message.kind()) {
         ("user", MessageKind::User) => ("user".into(), None),
         ("assistant", MessageKind::Assistant)
             if message
-                .content
+                .content()
                 .iter()
                 .any(|block| matches!(block, ContentBlock::ToolUse { .. })) =>
         {
@@ -346,7 +346,7 @@ fn content_summary(
         Context,
     }
 
-    let mut blocks = message.content.iter().collect::<Vec<_>>();
+    let mut blocks = message.content().iter().collect::<Vec<_>>();
     blocks.sort_by_key(|block| match block {
         ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. } => PreviewPriority::Action,
         ContentBlock::Text { .. } => PreviewPriority::Content,
@@ -406,7 +406,7 @@ fn collect_tool_names(snapshot: &ContextSnapshot) -> HashMap<String, String> {
         ContextEntry::Message(message) | ContextEntry::Hook(message) => Some(message),
         _ => None,
     }) {
-        for block in &message.content {
+        for block in message.content() {
             if let ContentBlock::ToolUse { id, name, .. } = block {
                 names.insert(id.clone(), name.clone());
             }
@@ -842,9 +842,8 @@ mod tests {
 
     #[test]
     fn combines_content_blocks_for_the_list_preview() {
-        let message = Message::from_parts(
+        let message = Message::assistant_blocks(
             MessageSender::agent("sub-1"),
-            MessageKind::Assistant,
             vec![
                 ContentBlock::Text {
                     text: "  先读取\n配置文件 ".into(),
@@ -864,11 +863,14 @@ mod tests {
 
     #[test]
     fn tool_previews_include_arguments_and_result_body() {
-        let call = Message::assistant_tool_calls(vec![ContentBlock::ToolUse {
-            id: "call-1".into(),
-            name: "read_file".into(),
-            input: serde_json::json!({"path": "main.ts"}),
-        }]);
+        let call = Message::assistant_blocks(
+            MessageSender::new(MessageSender::ASSISTANT),
+            vec![ContentBlock::ToolUse {
+                id: "call-1".into(),
+                name: "read_file".into(),
+                input: serde_json::json!({"path": "main.ts"}),
+            }],
+        );
         let result = Message::tool_result("call-1", "文件第一行\n文件第二行", false);
         let names = HashMap::from([("call-1".to_string(), "read_file".to_string())]);
 
@@ -911,21 +913,17 @@ mod tests {
     #[tokio::test]
     async fn page_renders_messages_and_summary() {
         let mut app = test_app().await;
-        let mut user = Message::user("检查上下文");
-        user.created_at_ms = 1_700_000_000_000;
-        let call = Message::assistant_tool_calls(vec![ContentBlock::ToolUse {
-            id: "call-1".into(),
-            name: "read_file".into(),
-            input: serde_json::json!({"path": "main.ts"}),
-        }]);
-        let result = Message::tool_result("call-1", "工具返回的正文", false);
-        let hook = Message::from_parts(
-            MessageSender::new(MessageSender::HOOK),
-            MessageKind::Hook,
-            vec![ContentBlock::Text {
-                text: "hook note".into(),
+        let user = Message::user("检查上下文").with_created_at_ms(1_700_000_000_000);
+        let call = Message::assistant_blocks(
+            MessageSender::new(MessageSender::ASSISTANT),
+            vec![ContentBlock::ToolUse {
+                id: "call-1".into(),
+                name: "read_file".into(),
+                input: serde_json::json!({"path": "main.ts"}),
             }],
         );
+        let result = Message::tool_result("call-1", "工具返回的正文", false);
+        let hook = Message::hook("hook note");
         app.context_view.open(ContextSnapshot {
             session_id: "session-1".into(),
             agent_id: "main".into(),

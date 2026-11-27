@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 
 use wem_protocol::agent::config::main_agent_key;
 use wem_protocol::agent::event::{AgentEvent, AgentRunState};
-use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
+use wem_protocol::agent::message::{Message, MessageSender};
 use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
 
 use crate::agent::ledger::HistoryWrite;
@@ -222,13 +222,7 @@ impl Session {
         // 否则会基于错误认知继续干活）与 UI
         let notice = format!("已撤销到快照点 {point}（恢复 {restored} 个文件；本次撤销可再撤销）");
         // 持久事实：模型在后续轮次也要知道自己改动的文件被回退了
-        let msg = Message::from_parts(
-            MessageSender::new(MessageSender::SYSTEM),
-            MessageKind::Notice,
-            vec![wem_protocol::agent::message::ContentBlock::Text {
-                text: notice.clone(),
-            }],
-        );
+        let msg = Message::notice(MessageSender::new(MessageSender::SYSTEM), notice.clone());
         self.agent_message_log().append(&msg)?;
         // 内存窗口同步：主 agent 立即看到这条系统消息
         {
@@ -319,18 +313,15 @@ impl Session {
 
         // 模型也需要知道用户放弃了后续走向；这条消息随 Rewound 之后进入
         // 新的有效视图，不包含被回退掉的未来内容。
-        let notice = Message::from_parts(
+        let notice = Message::notice(
             MessageSender::new(MessageSender::SYSTEM),
-            MessageKind::Notice,
-            vec![wem_protocol::agent::message::ContentBlock::Text {
-                text: if restored_files == 0 {
-                    "对话已回退到指定位置，后续内容不再作为上下文。".to_string()
-                } else {
-                    format!(
-                        "对话已回退到指定位置，并恢复 {restored_files} 个文件；后续内容不再作为上下文。"
-                    )
-                },
-            }],
+            if restored_files == 0 {
+                "对话已回退到指定位置，后续内容不再作为上下文。".to_string()
+            } else {
+                format!(
+                    "对话已回退到指定位置，并恢复 {restored_files} 个文件；后续内容不再作为上下文。"
+                )
+            },
         );
 
         if let Err(error) = history.write(&HistoryWrite::Rewind {
@@ -461,7 +452,7 @@ mod tests {
         let mgr = SessionManager::with_db(
             crate::repo::init_memory_db(),
             SessionManagerConfig::default(),
-            crate::agent::provider::ModelRegistry::empty(),
+            wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
         );

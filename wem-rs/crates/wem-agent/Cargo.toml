@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 wem-protocol = { path = "../wem-protocol" }
+# 模型提供方接入（wire 协议投影、路由、重试）
+wem-provider = { path = "../wem-provider" }
 # 数据库连接、PRAGMA 与建库错误
 wem-db = { path = "../wem-db" }
 

@@ -504,20 +504,20 @@ fn choose_history_start(
 }
 
 fn is_user_turn_start(message: &Message) -> bool {
-    message.kind == MessageKind::User
+    message.kind() == MessageKind::User
         && message
-            .content
+            .content()
             .iter()
             .any(|block| matches!(block, ContentBlock::Text { .. }))
         && !message
-            .content
+            .content()
             .iter()
             .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
 }
 
 fn message_cost(message: &Message) -> usize {
     message
-        .content
+        .content()
         .iter()
         .map(|block| match block {
             ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => text.len(),
@@ -548,9 +548,9 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
         }
         // 工具配对（跨消息状态）：assistant 的 tool_use 建卡；后续消息里的
         // tool_result 块回填对应卡片。与正文投影正交
-        match msg.kind {
+        match msg.kind() {
             MessageKind::Assistant => {
-                for block in &msg.content {
+                for block in msg.content() {
                     let ContentBlock::ToolUse { id, name, input } = block else {
                         continue;
                     };
@@ -575,7 +575,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
             }
             // tool_result 挂在 user 侧（非 assistant 消息）——按 id 回填卡片
             _ => {
-                for block in &msg.content {
+                for block in msg.content() {
                     let ContentBlock::ToolResult {
                         tool_use_id,
                         content,

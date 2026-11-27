@@ -42,7 +42,7 @@ pub(crate) fn collapse_repeat_results(messages: &mut [Message]) {
     //    只收白名单工具的——其它工具连键都不用造
     let mut inspect_calls: HashMap<String, (&'static str, String)> = HashMap::new();
     for message in messages.iter() {
-        for block in &message.content {
+        for block in message.content() {
             let ContentBlock::ToolUse { id, name, input } = block else {
                 continue;
             };
@@ -64,7 +64,7 @@ pub(crate) fn collapse_repeat_results(messages: &mut [Message]) {
     // ② 组：工具名 → 参数键 → 已保留结果的内容指纹列表
     let mut groups: HashMap<&'static str, HashMap<String, Vec<u64>>> = HashMap::new();
     for message in messages.iter_mut() {
-        for block in message.content.iter_mut() {
+        for block in message.content_mut().iter_mut() {
             let ContentBlock::ToolResult {
                 tool_use_id,
                 content,
@@ -138,13 +138,14 @@ fn stub() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::agent::message::{MessageKind, MessageSender};
+    use wem_protocol::agent::message::MessageSender;
 
     use crate::agent::context::assembly::composer::{CompositionInput, compose};
 
     /// 一次模型调用的集合：calls = (tool_use_id, 工具名, 参数)
     fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> Message {
-        Message::assistant_tool_calls(
+        Message::assistant_blocks(
+            MessageSender::new(MessageSender::ASSISTANT),
             calls
                 .iter()
                 .map(|(id, name, input)| ContentBlock::ToolUse {
@@ -158,9 +159,8 @@ mod tests {
 
     /// 一条工具结果消息（每个 id 一条 Text 结果）
     fn result_message(results: &[(&str, &str)]) -> Message {
-        Message::from_parts(
+        Message::tool_results(
             MessageSender::new(MessageSender::TOOL),
-            MessageKind::ToolResult,
             results
                 .iter()
                 .map(|(id, text)| ContentBlock::ToolResult {
@@ -179,7 +179,7 @@ mod tests {
     fn result_texts(messages: &[Message]) -> Vec<String> {
         messages
             .iter()
-            .flat_map(|message| &message.content)
+            .flat_map(|message| message.content())
             .filter_map(|block| match block {
                 ContentBlock::ToolResult { content, .. } => Some(
                     content

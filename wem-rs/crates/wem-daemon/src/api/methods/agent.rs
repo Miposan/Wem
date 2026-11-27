@@ -195,7 +195,7 @@ pub(crate) async fn provider_models(params: &Value) -> Result<Value, AppError> {
     }
     let p: ProbeParams = decode(params)?;
     let info = resolve_probe_provider(&p.provider, &crate::config_file::load().agent.providers);
-    let models = wem_agent::agent::provider::discovery::fetch_model_list(&info)
+    let models = wem_provider::discovery::fetch_model_list(&info)
         .await
         .map_err(AppError::BadRequest)?;
     to_value(json!({ "models": models }))

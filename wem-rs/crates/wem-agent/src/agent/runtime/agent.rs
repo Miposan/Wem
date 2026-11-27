@@ -23,7 +23,6 @@ use crate::agent::event_stream::AgentEventStream;
 use crate::agent::hooks::HookEngine;
 use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
-use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::stats::AgentStats;
@@ -33,6 +32,7 @@ use wem_protocol::agent::config::{AgentConfig, AgentKind};
 use wem_protocol::agent::context::{ContextLimits, ContextPolicy};
 use wem_protocol::agent::event::{AgentEvent, AgentRunState};
 use wem_protocol::agent::message::Message;
+use wem_provider::ModelRegistry;
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
 

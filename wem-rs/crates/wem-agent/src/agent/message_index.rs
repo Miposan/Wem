@@ -18,10 +18,10 @@ impl MessageIndex {
         let mut index = Self::default();
         for message in messages {
             index.message_count += 1;
-            *index.by_kind.entry(message.kind).or_default() += 1;
+            *index.by_kind.entry(message.kind()).or_default() += 1;
             *index
                 .by_sender
-                .entry(message.sender.as_str().to_string())
+                .entry(message.sender().as_str().to_string())
                 .or_default() += 1;
         }
         index
@@ -36,22 +36,14 @@ mod tests {
     #[test]
     fn classifies_custom_senders_and_kinds() {
         let messages = [
-            Message::from_parts(
-                MessageSender::source("shell"),
-                MessageKind::Notice,
-                Vec::new(),
-            ),
-            Message::from_parts(
-                MessageSender::source("shell"),
-                MessageKind::ToolResult,
-                Vec::new(),
-            ),
+            Message::notice(MessageSender::source("shell"), ""),
+            Message::sub_agent(MessageSender::source("shell"), ""),
         ];
         let index = MessageIndex::from_messages(&messages);
 
         assert_eq!(index.message_count, 2);
         assert_eq!(index.by_kind[&MessageKind::Notice], 1);
-        assert_eq!(index.by_kind[&MessageKind::ToolResult], 1);
+        assert_eq!(index.by_kind[&MessageKind::SubAgent], 1);
         assert_eq!(index.by_sender["source:shell"], 2);
     }
 }

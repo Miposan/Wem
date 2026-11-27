@@ -16,7 +16,6 @@ use wem_protocol::agent::context::{ContextLimits, ContextPolicy};
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::hooks::HookEngine;
 use crate::agent::ledger::{InputPersistFn, PersistFn};
-use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::RuntimeDeps;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::stats::AgentStats;
@@ -25,6 +24,7 @@ use crate::agent::tools::{
     HistorySearchHit as ToolHistorySearchHit, ToolRegistry,
 };
 use crate::repo::Db;
+use wem_provider::ModelRegistry;
 
 use super::agent_message_log::{AgentMessageLog, MessageRecord, MessageSearchHit};
 use crate::agent::ledger::InputCommand;

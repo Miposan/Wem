@@ -6,14 +6,15 @@
 
 use std::sync::Arc;
 
+use wem_protocol::RequestUsage;
 use wem_protocol::agent::config::AgentConfig;
 use wem_protocol::agent::context::UserContext;
 use wem_protocol::agent::context::{CompactStatus, ContextPolicy};
 use wem_protocol::agent::message::Message;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
-use crate::agent::provider::{Provider, TokenUsage};
 use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
+use wem_provider::Provider;
 
 use super::assembly::environment::EnvironmentSnapshot;
 use super::assembly::{folder_doc, pipeline};
@@ -368,7 +369,7 @@ impl ContextManager {
     }
 
     /// 计量校准：provider 返回真实 usage 时对账（估算漂移纠正）
-    pub(crate) fn calibrate(&mut self, usage: TokenUsage) {
+    pub(crate) fn calibrate(&mut self, usage: RequestUsage) {
         self.usage.calibrate(
             usage.input_tokens,
             usage.output_tokens,
@@ -833,7 +834,7 @@ mod tests {
     #[test]
     fn stale_background_result_is_rejected_after_clear() {
         let mut cm = cm_with(ContextPolicy::default());
-        cm.calibrate(crate::agent::provider::TokenUsage {
+        cm.calibrate(wem_protocol::RequestUsage {
             input_tokens: 800,
             output_tokens: 10,
             ..Default::default()
@@ -912,7 +913,7 @@ mod tests {
     #[test]
     fn no_progress_counter_and_stall() {
         let mut cm = cm_with(ContextPolicy::default());
-        cm.calibrate(crate::agent::provider::TokenUsage {
+        cm.calibrate(wem_protocol::RequestUsage {
             input_tokens: 900,
             output_tokens: 10,
             ..Default::default()
@@ -926,7 +927,7 @@ mod tests {
         // 达上限后不再起任务（决策读到 Exhausted 就停手，不再「请求了再丢掉」）
         assert_eq!(cm.summary_gate(), decide::SummaryGate::Exhausted);
         // 用量降回线下：清零；用量已低，也不该再调度
-        cm.calibrate(crate::agent::provider::TokenUsage {
+        cm.calibrate(wem_protocol::RequestUsage {
             input_tokens: 100,
             output_tokens: 10,
             ..Default::default()
@@ -1004,9 +1005,8 @@ mod tests {
         // 后台基于前 6 条做摘要（快照 6 条、取代前 4 条 → 尾部保 m4/m5），
         // 压缩期间又落了 2 条
         cm.append_message(Message::user("after-1"));
-        let mut after2 = Message::user("after-2");
-        after2.kind = MessageKind::ToolResult;
-        cm.append_message(after2);
+        // 差量条目用另一种种类落进来（压缩期间的内容原样保留，种类也不动）
+        cm.append_message(Message::hook("after-2"));
         let (persist, ledger) = compact_ledger();
 
         assert!(
@@ -1019,10 +1019,10 @@ mod tests {
             .filter_map(|m| m.text_content().map(str::to_string))
             .collect();
         assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
-        // 摘要来源 Compact；尾条来源原样找回；差量条目保原来源
-        assert_eq!(cm.messages()[0].kind, MessageKind::Compact);
-        assert_eq!(cm.messages()[2].kind, MessageKind::User);
-        assert_eq!(cm.messages()[4].kind, MessageKind::ToolResult);
+        // 摘要种类 Compact；尾条原样找回；差量条目保原种类
+        assert_eq!(cm.messages()[0].kind(), MessageKind::Compact);
+        assert_eq!(cm.messages()[2].kind(), MessageKind::User);
+        assert_eq!(cm.messages()[4].kind(), MessageKind::Hook);
         assert_eq!(
             *ledger.lock().unwrap_or_else(|e| e.into_inner()),
             vec![4],
@@ -1055,7 +1055,7 @@ mod tests {
         ]);
         assert_eq!(cm.snapshot().used, 1_000);
         // provider 报得比估算多：锚点把占用抬到窗口上限
-        cm.calibrate(crate::agent::provider::TokenUsage {
+        cm.calibrate(wem_protocol::RequestUsage {
             input_tokens: 1_200,
             output_tokens: 10,
             ..Default::default()

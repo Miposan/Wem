@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use wem_protocol::agent::config::{MAIN_AGENT_ID, main_agent_key};
 use wem_protocol::agent::event::AgentEvent;
-use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
+use wem_protocol::agent::message::{Message, MessageSender};
 use wem_protocol::agent::run::QueuedInput;
 
 use crate::agent::ledger::InputCommand;
@@ -135,9 +135,8 @@ impl Session {
         for p in paths {
             content.push(wem_protocol::agent::message::ContentBlock::Image { path: p });
         }
-        (!content.is_empty()).then_some(Message::from_parts(
+        (!content.is_empty()).then_some(Message::user_blocks(
             MessageSender::new(MessageSender::USER),
-            MessageKind::User,
             content,
         ))
     }
