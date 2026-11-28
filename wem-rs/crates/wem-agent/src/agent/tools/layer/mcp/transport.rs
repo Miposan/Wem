@@ -160,7 +160,7 @@ fn http_client(headers: &HashMap<String, String>) -> Result<reqwest::Client, Str
 pub(super) type RunningMcp = rmcp::service::RunningService<rmcp::RoleClient, McpChangeHandler>;
 
 /// 三个清单变化通知（tools、resources、prompts）都发到这个通道，
-/// 由 McpManager 按 server 整组重发现
+/// 由 McpRegistry 按 server 整组重发现
 #[derive(Clone)]
 pub(super) struct McpChangeHandler {
     server_name: String,

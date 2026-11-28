@@ -186,7 +186,8 @@ pub trait DaemonApi: Send + Sync {
 
     /// 文件夹信息（文件夹名 + git 分支/脏数）。采集只在内核做一份——客户端不再
     /// 自己跑 git（界面里没有业务）
-    async fn folder_info(&self, dir: &str) -> Result<wem_protocol::folder::FolderInfo, String>;
+    async fn folder_info(&self, dir: &str)
+    -> Result<wem_protocol::folder_info::FolderInfo, String>;
 
     /// daemon 版本标识（连接后对比自己编译的版本，不一致 = 旧 daemon 未重启）。
     /// 默认实现不支持（内存实现等测试替身无需关心）。

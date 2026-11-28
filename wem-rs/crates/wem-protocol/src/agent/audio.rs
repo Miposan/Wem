@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// ASR 运行方式。local（本地推理）是专项工程，当前只实现 openai
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AudioWire {
+pub enum AudioBackend {
     /// OpenAI 兼容 /audio/transcriptions（Groq、SiliconFlow 等）
     Openai,
     /// 本地推理（sherpa-onnx / 语音大模型运行时，ASR 本地专项实施）
@@ -27,7 +27,7 @@ pub struct AudioProvider {
     /// 显示名（缺省用 id）
     #[serde(default)]
     pub name: Option<String>,
-    pub wire: AudioWire,
+    pub wire: AudioBackend,
     /// API base URL（wire: openai 用；local 忽略）
     #[serde(default)]
     pub base_url: String,
@@ -63,7 +63,7 @@ impl AudioConfig {
         }
         self.providers
             .iter()
-            .find(|p| p.wire == AudioWire::Local)
+            .find(|p| p.wire == AudioBackend::Local)
             .or_else(|| self.providers.first())
     }
 
@@ -71,7 +71,7 @@ impl AudioConfig {
     pub fn local_model_name(&self) -> &str {
         self.providers
             .iter()
-            .find(|p| p.wire == AudioWire::Local)
+            .find(|p| p.wire == AudioBackend::Local)
             .map(|p| p.model.as_str())
             .filter(|m| !m.is_empty())
             .unwrap_or("sense-voice")
@@ -116,7 +116,7 @@ pub struct AudioStatus {
 #[derive(Debug, Serialize)]
 pub struct ActiveBackend {
     pub id: String,
-    pub wire: AudioWire,
+    pub wire: AudioBackend,
 }
 
 /// audio 域错误（daemon 映射到 RPC 错误码；客户端按类别提示）

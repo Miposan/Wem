@@ -5,7 +5,7 @@ edition = "2024"
 
 # 入口包：把终端客户端（wem-tui 库）与常驻服务（wem-daemon 库）装成同一个
 # 可执行文件的三个模式。它只做装配与命令分发，不放业务——客户端依赖图里
-# 出现 wem-daemon 的只有这一层（wem-tui 自己只依赖 wem-protocol）。
+# 出现 wem-daemon 的只有这一层（wem-tui 自己只依赖 wem-protocol 与 wem-layout）。
 
 [[bin]]
 name = "wem"
@@ -16,6 +16,8 @@ wem-tui = { path = "../wem-tui" }
 # 服务模式（daemon 子命令）——与终端客户端同一份 exe
 wem-daemon = { path = "../wem-daemon" }
 wem-protocol = { path = "../wem-protocol" }
+# wem paths 子命令打印的目录布局
+wem-layout = { path = "../wem-layout" }
 
 # CLI 解析（子命令分发：默认 TUI / daemon / run）
 clap = { version = "4", features = ["derive"] }

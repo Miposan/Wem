@@ -3,11 +3,16 @@ name = "wem-tui"
 version = "0.1.0"
 edition = "2024"
 
-# 终端 UI 客户端库：渲染、交互、WS 连接。只依赖 wem-protocol（客户端契约）
-# ——不依赖内核、也不依赖服务端；装配成可执行文件是入口包（crates/wem）的事。
+# 终端 UI 客户端库：渲染、交互、WS 连接。只依赖客户端契约（wem-protocol）、
+# 共用词汇（wem-primitives）与机器环境的约定（wem-layout）——不依赖内核、也不依赖
+# 服务端；装配成可执行文件是入口包（crates/wem）的事。
 
 [dependencies]
+# 共用词汇（内容块、角色、发送者）：契约与内核都要用，谁也不拥有它
+wem-primitives = { path = "../wem-primitives" }
 wem-protocol = { path = "../wem-protocol" }
+# 机器环境的约定（数据根、家目录）：与内核同一份
+wem-layout = { path = "../wem-layout" }
 # OSC 52 剪贴板回退的 base64 编码
 base64 = "0.22"
 

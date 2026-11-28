@@ -4,7 +4,8 @@
 //! 工具调用和它的结果必须一起保留或一起折叠，否则 Provider 会收到孤儿
 //! tool_use/tool_result。这里把有效消息派生成原子工作单元，压缩只落在单元间。
 
-use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::message::{Message, MessageKind};
 
 use crate::agent::context::metering::usage::estimate_tokens;
 
@@ -198,9 +199,7 @@ mod tests {
 
     fn assistant_tool_call(id: &str) -> Message {
         Message::assistant_blocks(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::ASSISTANT,
-            ),
+            wem_primitives::MessageSender::new(wem_primitives::MessageSender::ASSISTANT),
             vec![ContentBlock::ToolUse {
                 id: id.into(),
                 name: "read_file".into(),
@@ -211,9 +210,7 @@ mod tests {
 
     fn tool_result(id: &str) -> Message {
         Message::tool_results(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::TOOL,
-            ),
+            wem_primitives::MessageSender::new(wem_primitives::MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
                 content: vec![ContentBlock::Text { text: "ok".into() }],
@@ -288,9 +285,7 @@ mod tests {
     #[test]
     fn hot_boundary_takes_a_giant_first_message_into_the_range() {
         let digest = Message::compact(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::USER,
-            ),
+            wem_primitives::MessageSender::new(wem_primitives::MessageSender::USER),
             "字".repeat(60_000),
         );
         let messages = vec![digest, Message::user("字".repeat(10_000))];

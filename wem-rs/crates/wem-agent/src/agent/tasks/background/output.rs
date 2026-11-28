@@ -377,7 +377,7 @@ pub(super) async fn drain_to_end(
 
 /// 后台任务输出落会话数据目录（与工具超大输出落盘同一处，重启后路径仍有效）
 pub(super) fn output_path_for(session_id: &str, agent_id: &str, id: &str) -> PathBuf {
-    wem_protocol::paths::session_dir(session_id)
+    wem_layout::session_dir(session_id)
         .join("agents")
         .join(agent_id)
         .join("tools")

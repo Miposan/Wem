@@ -55,7 +55,7 @@ impl FileReadTracker {
 
     /// 持久化实例：启动时读回历史指纹，touch/clear 写穿到数据根下
     pub fn persistent() -> Self {
-        Self::persistent_at(wem_protocol::paths::data_root().join("file_tracker.json"))
+        Self::persistent_at(wem_layout::data_root().join("file_tracker.json"))
     }
 
     /// 指定位置的持久化实例（测试用）

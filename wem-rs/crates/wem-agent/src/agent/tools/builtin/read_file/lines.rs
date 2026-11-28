@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use wem_protocol::agent::message::ContentBlock;
+use wem_primitives::ContentBlock;
 
 use crate::agent::tools::ToolContext;
 use crate::agent::tools::result::is_session_artifact;

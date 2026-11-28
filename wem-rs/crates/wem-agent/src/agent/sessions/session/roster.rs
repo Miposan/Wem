@@ -614,13 +614,13 @@ impl Session {
 mod tests {
     use wem_protocol::agent::config::AgentConfig;
 
-    use crate::agent::sessions::manager::{SessionManager, SessionManagerConfig};
+    use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
     /// 会话快照带运行时配置：快照读的是「会话当前在用的模型」（set_model 改的
     /// 就是这个字段），客户端据此恢复——而不必依赖全局默认
     #[tokio::test]
     async fn session_snapshot_carries_current_model() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig {
                 model: "m-a".into(),
@@ -643,7 +643,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_snapshot_lifecycle_is_derived_from_runtime() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -666,7 +666,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_snapshot_carries_roster_and_queue() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -687,9 +687,9 @@ mod tests {
 
     #[tokio::test]
     async fn agent_snapshot_recovers_history_and_terminal_fact() {
-        let mgr = SessionManager::with_db(
+        let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
-            SessionManagerConfig::default(),
+            SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),

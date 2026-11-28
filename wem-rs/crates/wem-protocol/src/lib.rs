@@ -5,6 +5,14 @@
 //!
 //! agent 和 knowledge 各是一个域，域里的类型按概念分文件，放在各自的目录下。
 //! 传输、配置文件、命令表这些不属于某一个域的放在顶层。
+//!
+//! 契约与内核都要用的原子（内容块、角色、发送者）不在本 crate：它们住
+//! wem-primitives，谁都不拥有那一份形状。用量是本层自己的 wire 形状（RequestUsage），
+//! provider 那份（wem_provider::Usage）由接入方投影过来，两边互不依赖。
+//!
+//! 机器环境的约定（数据根、会话目录、日志目录、配置路径、家目录、文件夹的
+//! 规范形态）也不在本 crate：它们住 wem-layout——那是这台机器上的事实，不是
+//! 两端之间的话。
 
 #![warn(unreachable_pub)]
 
@@ -14,14 +22,13 @@ include!(concat!(env!("OUT_DIR"), "/git_version.rs"));
 pub mod agent;
 pub mod commands;
 pub mod config;
-pub mod folder;
+pub mod folder_info;
 pub mod jsonrpc;
 pub mod knowledge;
-pub mod paths;
 pub mod rpc;
 
 pub use agent::audio::{
-    AudioConfig, AudioProvider, AudioWire, TranscribeParams, TranscribeResponse,
+    AudioBackend, AudioConfig, AudioProvider, TranscribeParams, TranscribeResponse,
 };
 pub use agent::config::{AgentConfig, AgentKind};
 pub use agent::context::{
@@ -32,9 +39,7 @@ pub use agent::context::{
 pub use agent::event::{AgentEvent, AgentRunState, AgentStreamEvent, Phase, RequestUsage};
 pub use agent::hooks::{HookConfig, HookEvent};
 pub use agent::injection::{ContextFragment, SimpleFragment};
-pub use agent::message::{
-    ContentBlock, Message, MessageKind, MessageSender, Role, ToolArtifactRef,
-};
+pub use agent::message::{Message, MessageKind};
 pub use agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 pub use agent::permission::{
     ApprovalDecision, Behavior, Decision, DecisionReason, PermissionRule, RuleSource, RuleUpdate,

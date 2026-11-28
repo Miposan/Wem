@@ -31,7 +31,8 @@ impl MessageIndex {
 #[cfg(test)]
 mod tests {
     use super::MessageIndex;
-    use wem_protocol::agent::message::{Message, MessageKind, MessageSender};
+    use wem_primitives::MessageSender;
+    use wem_protocol::agent::message::{Message, MessageKind};
 
     #[test]
     fn classifies_custom_senders_and_kinds() {

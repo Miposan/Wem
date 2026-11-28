@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::agent::tasks::{BackgroundTaskManager, TaskRegistry};
+use crate::agent::tasks::{BackgroundExecutor, TaskRegistry};
 use tokio_util::sync::CancellationToken;
 use wem_protocol::agent::event::AgentEvent;
 use wem_protocol::agent::message::Message;
@@ -102,7 +102,7 @@ pub struct ToolResources {
     /// 已启用但因 Tool schema 预算延迟暴露的来源 id。
     pub deferred_sources: Arc<HashSet<String>>,
     /// 后台任务管理（shell_exec 的 run_in_background / task_terminate 用）
-    pub background: Arc<BackgroundTaskManager>,
+    pub background: Arc<BackgroundExecutor>,
     /// 统一长任务登记（task_list / task_output / task_terminate 用）
     pub tasks: Arc<TaskRegistry>,
     /// 文件读取追踪（编辑类工具的「先读后改」内容指纹校验）

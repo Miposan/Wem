@@ -7,7 +7,7 @@
 //!
 //! 其余文件各管一件事：
 //! - types — 共享类型（流式事件、Provider trait、错误、构造参数）
-//! - usage — 各协议的用量分量归一成 protocol 的 RequestUsage
+//! - usage — 服务商回报的用量（Usage）：各协议的原始分量归一到这里
 //! - factory — 构造：按 wire 把端点配置变成 Provider 实例
 //! - registry — 声明与路由：模型名 → 走哪条 wire、上下文预算
 //! - discovery — 调端点的模型列表接口
@@ -35,4 +35,4 @@ mod usage;
 pub use factory::build_provider;
 pub use registry::ModelRegistry;
 pub use types::*;
-pub use usage::{from_anthropic_parts, has_any};
+pub use usage::{Usage, from_anthropic_parts, has_any};

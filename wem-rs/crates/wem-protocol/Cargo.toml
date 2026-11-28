@@ -3,11 +3,16 @@ name = "wem-protocol"
 version = "0.1.0"
 edition = "2024"
 
-# 协议层：客户端↔服务端通信的类型契约 + 三端共享的基础件（配置加载、
-# 路径策略、连接钥匙、git 版本号）。TUI / daemon / Electron 各自的适配层
-# 不进这里，但它们都要用的东西放这里——一份实现，三端一致。
+# 协议层：客户端↔服务端通信的类型契约 + 两端共读的常量（连接端口、打码
+# 约定、git 版本号）。TUI / daemon / Electron 各自的适配层不进这里；目录
+# 与家目录这类机器环境的约定在 wem-layout。
 
 [dependencies]
+# 共用词汇（内容块、角色、发送者）：契约与内核都要用，谁也不拥有它
+wem-primitives = { path = "../wem-primitives" }
+# 机器环境的约定（数据根、配置路径）：配置的默认值按它们算
+wem-layout = { path = "../wem-layout" }
+
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = { version = "10", features = ["serde-compat", "serde-json-impl", "no-serde-warnings"] }

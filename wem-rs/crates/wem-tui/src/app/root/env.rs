@@ -66,7 +66,7 @@ impl EnvInfo {
     pub fn new(
         model: String,
         working_dir: PathBuf,
-        ws: wem_protocol::folder::FolderInfo,
+        ws: wem_protocol::folder_info::FolderInfo,
         theme_name: String,
     ) -> Self {
         Self {

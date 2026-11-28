@@ -5,8 +5,9 @@
 
 use std::collections::VecDeque;
 
+use wem_primitives::ContentBlock;
 use wem_protocol::agent::context::{CompactStatus, ContextUsageSample};
-use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
+use wem_protocol::agent::message::{Message, MessageKind};
 
 use crate::agent::context::ContextEntry;
 use crate::agent::estimate::{estimate_text_tokens, estimate_tools};

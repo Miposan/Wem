@@ -1,6 +1,6 @@
 //! 配置热重载监听 —— wem.json 变更自动生效（无感热更新）
 //!
-//! 语义（与 SessionManager::reload_config 对齐）：
+//! 语义（与 SessionRegistry::reload_config 对齐）：
 //! - 保存即生效：监听配置文件所在目录（编辑器原子保存是写临时文件 + rename，
 //!   监听文件本体会在 rename 后失效；监听目录按文件名过滤才稳）
 //! - 防抖：事件风暴归并为一次重载（保存后 300ms 静默窗口）
@@ -23,7 +23,7 @@ const DEBOUNCE_MS: u64 = 300;
 
 /// 启动配置监听（daemon 启动时调用一次）。文件缺失/监听失败只记日志，不影响 daemon 运行
 pub(crate) fn spawn(state: Arc<DaemonState>) {
-    let config_path = wem_protocol::paths::config_path();
+    let config_path = wem_layout::config_path();
 
     // 监听目录 + 目标文件名（原子保存 rename 后目录监听依然有效）。
     // 相对路径（默认 "wem.json"）的 parent 是空串——回退当前目录，否则默认配置下热重载不启动

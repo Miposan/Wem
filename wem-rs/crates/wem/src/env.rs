@@ -27,11 +27,9 @@ pub fn resolve_working_dir(cd: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::
                 eprintln!("工作目录不存在: {}", abs.display());
                 std::process::exit(1);
             }
-            Ok(wem_protocol::folder::normalize_folder(&abs))
+            Ok(wem_layout::normalize_folder(&abs))
         }
         // 缺省也走同一次规范化：两端（客户端 / 会话归属过滤）必须落到同一个字符串
-        None => Ok(wem_protocol::folder::normalize_folder(
-            &std::env::current_dir()?,
-        )),
+        None => Ok(wem_layout::normalize_folder(&std::env::current_dir()?)),
     }
 }

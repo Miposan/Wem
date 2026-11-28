@@ -8,14 +8,14 @@
 //!   它是同步函数——调用方没有 await 可用，保存不可能等对齐；
 //! - 合并：drain 同一时刻只跑一轮对齐。跑的过程中新投递的只覆盖期望值，这一轮
 //!   结束后再取最新那份对齐一次，中间的版本直接丢弃；
-//! - 失败的可见性不变：原因仍由 McpManager::sync 写进工具注册表的来源失败表，
+//! - 失败的可见性不变：原因仍由 McpRegistry::sync 写进工具注册表的来源失败表，
 //!   agent.mcp.status 与 source_get 读的就是它。
 
 use std::future::Future;
 use std::sync::Arc;
 
 use tokio::sync::watch;
-use wem_agent::agent::tools::{McpManager, ToolRegistry};
+use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
 use wem_protocol::config::McpServerConfig;
 
 /// 待对齐的期望配置：None = 没有待办
@@ -29,7 +29,7 @@ pub(crate) struct McpAligner {
 impl McpAligner {
     /// 起一条后台对齐循环，交出投递端。进程里只该有一条：多一条就多一路并发
     /// 对齐，上面那套合并语义也就没了。调用方须已在 tokio 运行时里（init 是 async）
-    pub(crate) fn spawn(mcp: Arc<McpManager>, registry: Arc<ToolRegistry>) -> Self {
+    pub(crate) fn spawn(mcp: Arc<McpRegistry>, registry: Arc<ToolRegistry>) -> Self {
         let (desired, pending) = watch::channel(None);
         tokio::spawn(drain(pending, move |servers| {
             let mcp = Arc::clone(&mcp);
@@ -48,7 +48,7 @@ impl McpAligner {
 /// 对齐一次：连不上的 server 记 warn 跳过，原因同样在 sync 里进注册表的来源
 /// 失败表，不影响其余配置生效。daemon 启动（此刻一个都没连）与后台循环共用这份
 pub(crate) async fn align_once(
-    mcp: &McpManager,
+    mcp: &McpRegistry,
     servers: &[McpServerConfig],
     registry: &ToolRegistry,
 ) {
@@ -212,7 +212,7 @@ mod tests {
     async fn a_failed_alignment_lands_in_the_failure_table_and_not_in_the_caller() {
         let (desired, pending) = watch::channel(None);
         let aligner = McpAligner { desired };
-        let mcp = Arc::new(McpManager::new());
+        let mcp = Arc::new(McpRegistry::new());
         let registry = Arc::new(ToolRegistry::new());
         let (done_tx, mut done_rx) = mpsc::unbounded_channel();
 

@@ -26,7 +26,7 @@ const VAD_WINDOW: usize = 512;
 // ─── 模型路径 ──────────────────────────────────────────────────
 
 fn models_root() -> PathBuf {
-    wem_protocol::paths::data_root().join("models").join("asr")
+    wem_layout::data_root().join("models").join("asr")
 }
 
 /// 按约定解析模型文件三件套；任一缺失返回带放置说明的错误
@@ -233,7 +233,7 @@ fn local_provider(model_name: &str) -> AudioProvider {
     AudioProvider {
         id: String::new(),
         name: None,
-        wire: wem_protocol::agent::audio::AudioWire::Local,
+        wire: wem_protocol::agent::audio::AudioBackend::Local,
         base_url: String::new(),
         api_key: None,
         env_key: None,
@@ -293,7 +293,7 @@ mod tests {
         let provider = AudioProvider {
             id: "local".into(),
             name: None,
-            wire: wem_protocol::agent::audio::AudioWire::Local,
+            wire: wem_protocol::agent::audio::AudioBackend::Local,
             base_url: String::new(),
             api_key: None,
             env_key: None,

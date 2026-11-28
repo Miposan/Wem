@@ -17,9 +17,11 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use wem_protocol::RequestUsage;
-use wem_protocol::agent::message::{ContentBlock, ProviderMessage, Role};
+use wem_primitives::{ContentBlock, Role};
+use wem_protocol::agent::message::ProviderMessage;
 use wem_protocol::agent::provider::normalize_model;
+
+use crate::usage::Usage;
 
 use crate::{
     GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
@@ -69,7 +71,8 @@ impl ChatClient {
     ///
     /// OpenAI 约定：system 作为 messages 第一条；tool 结果用 role="tool"；
     /// assistant 工具调用用 tool_calls 数组；思考链按 CHAT_THINKING_FIELD 回传到
-    /// assistant 消息顶层字段（工具轮不回传会被 400，见 message.rs 头注释）。
+    /// assistant 消息顶层字段（工具轮不回传会被 400，见 wem-primitives 的 content.rs
+    /// 头注释）。
     fn convert_messages(system: &str, messages: &[ProviderMessage], vision: bool) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
@@ -131,7 +134,7 @@ impl ChatClient {
                         .content
                         .iter()
                         .any(|b| matches!(b, ContentBlock::ToolUse { .. }));
-                    // 思考链回传（deepseek 官方规矩，见 message.rs 头注释）
+                    // 思考链回传（deepseek 官方规矩，见 wem-primitives 的 content.rs 头注释）
                     let thinking_text: String = msg
                         .content
                         .iter()
@@ -385,7 +388,7 @@ impl ChatStreamParser {
         // [DONE] 标记：usage 应已在前一个 chunk 发出；若无则补空 Done
         if data.trim() == "[DONE]" {
             events.push(Ok(GenerationEvent::Done {
-                usage: RequestUsage {
+                usage: Usage {
                     input_tokens: 0,
                     output_tokens: 0,
                     ..Default::default()
@@ -472,7 +475,7 @@ impl ChatStreamParser {
             && !u.is_null()
         {
             events.push(Ok(GenerationEvent::Done {
-                usage: RequestUsage {
+                usage: Usage {
                     input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as u32,
                     output_tokens: u["completion_tokens"].as_u64().unwrap_or(0) as u32,
                     cached_input_tokens: u["prompt_tokens_details"]["cached_tokens"]

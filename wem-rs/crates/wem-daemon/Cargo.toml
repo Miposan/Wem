@@ -12,6 +12,8 @@ wem-agent = { path = "../wem-agent" }
 wem-provider = { path = "../wem-provider" }
 wem-knowledge = { path = "../wem-knowledge" }
 wem-protocol = { path = "../wem-protocol" }
+# 机器环境的约定（数据根、日志、配置路径）：与客户端同一份
+wem-layout = { path = "../wem-layout" }
 
 # 音频 base64 解码（audio.transcribe 直传）
 base64 = "0.22"

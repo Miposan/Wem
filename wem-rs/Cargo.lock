@@ -4353,6 +4353,7 @@ dependencies = [
  "clap",
  "tokio",
  "wem-daemon",
+ "wem-layout",
  "wem-protocol",
  "wem-tui",
 ]
@@ -4386,6 +4387,8 @@ dependencies = [
  "tracing",
  "uuid",
  "wem-db",
+ "wem-layout",
+ "wem-primitives",
  "wem-protocol",
  "wem-provider",
 ]
@@ -4411,6 +4414,7 @@ dependencies = [
  "url",
  "wem-agent",
  "wem-knowledge",
+ "wem-layout",
  "wem-protocol",
  "wem-provider",
  "windows-sys 0.61.2",
@@ -4446,12 +4450,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "wem-layout"
+version = "0.1.0"
+
+[[package]]
+name = "wem-primitives"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "wem-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+ "wem-layout",
+ "wem-primitives",
 ]
 
 [[package]]
@@ -4470,6 +4489,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "wem-primitives",
  "wem-protocol",
 ]
 
@@ -4494,6 +4514,8 @@ dependencies = [
  "unicode-width",
  "uuid",
  "wem-agent",
+ "wem-layout",
+ "wem-primitives",
  "wem-protocol",
  "wem-provider",
 ]

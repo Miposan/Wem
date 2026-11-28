@@ -12,7 +12,8 @@
 //! 让模型知道「这些不在上下文里，要细节就去检索」。原文不动账本、也不动
 //! 历史：需要时用 history_search 检索。
 
-use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::message::{Message, MessageKind};
 
 use crate::agent::context::message_view::MessageFold;
 use crate::agent::context::metering::usage::estimate_tokens;
@@ -161,7 +162,7 @@ fn source_label(kind: MessageKind) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wem_protocol::agent::message::MessageSender;
+    use wem_primitives::MessageSender;
 
     fn tool_result(id: &str, text: &str, is_error: bool) -> Message {
         Message::tool_results(

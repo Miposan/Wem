@@ -229,8 +229,7 @@ mod tests {
             "混着普通文件时，这段正文不是某份落盘内容的副本"
         );
 
-        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&ctx.ident.session_id))
-            .await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.session_id)).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -272,7 +271,7 @@ mod tests {
     async fn binary_artifact_still_goes_through_the_image_channel() {
         let mut ctx = test_support::test_ctx(&std::env::temp_dir());
         ctx.ident.session_id = format!("artifact-image-{}", uuid::Uuid::new_v4().simple());
-        let dir = wem_protocol::paths::session_dir(&ctx.ident.session_id).join("tools");
+        let dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shot.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
@@ -290,6 +289,6 @@ mod tests {
             "{}",
             result.content
         );
-        let _ = std::fs::remove_dir_all(wem_protocol::paths::session_dir(&ctx.ident.session_id));
+        let _ = std::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.session_id));
     }
 }

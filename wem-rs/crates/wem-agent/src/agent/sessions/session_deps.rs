@@ -1,7 +1,7 @@
 //! SessionDeps — daemon 注入给 Session 的共享依赖
 //!
-//! SessionManager 装配：create/load 会话时一次性注入 Session，之后 Session
-//! 独立编排（起 loop / 子 agent 池 / 压缩 / 落盘），不再回调 SessionManager。
+//! SessionRegistry 装配：create/load 会话时一次性注入 Session，之后 Session
+//! 独立编排（起 loop / 子 agent 池 / 压缩 / 落盘），不再回调 SessionRegistry。
 //! 热重载经共享句柄生效：models/hooks 是 Arc（替换内容），池参数是
 //! Arc<RwLock>（改值）——Session 读到的永远是当前配置。
 //!

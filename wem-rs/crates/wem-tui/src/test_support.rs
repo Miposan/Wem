@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use wem_agent::agent::hooks::HookEngine;
-use wem_agent::agent::sessions::{SessionManager, SessionManagerConfig};
+use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
 use wem_protocol::agent::event::{QuestionOption, UserQuestion};
@@ -96,9 +96,9 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
     };
     let registry = ModelRegistry::from_providers(vec![(provider, info)], "test".into())
         .expect("test registry");
-    let runtime = Arc::new(SessionManager::with_db(
+    let runtime = Arc::new(SessionRegistry::with_db(
         db,
-        SessionManagerConfig {
+        SessionRegistryConfig {
             max_sub_agents: 4,
             ..Default::default()
         },

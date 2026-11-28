@@ -10,12 +10,12 @@
 //! - resources / prompts — 两个可选能力面的工具本体
 //! - pagination — 清单翻页（四种 */list 共用）
 //!
-//! 名字仍从这里转出：crate 其余部分用 crate::agent::tools::mcp::McpManager，
+//! 名字仍从这里转出：crate 其余部分用 crate::agent::tools::mcp::McpRegistry，
 //! 不必关心分到哪个文件。
 //!
 //! ## 工作流程
 //!
-//! 1. McpManager::sync() 让已连接的 server 集合与配置对齐：daemon 启动和
+//! 1. McpRegistry::sync() 让已连接的 server 集合与配置对齐：daemon 启动和
 //!    配置热重载走同一个入口，新加的连接并装进注册表，删掉的断开并移出
 //! 2. 每个 server 通过子进程（stdin/stdout）或 HTTP 通信，使用 MCP 协议握手
 //! 3. 握手结果里声明的能力面决定装哪些工具：tools 一直都在，resources 与
@@ -27,10 +27,10 @@
 
 mod capabilities;
 mod command;
-mod manager;
 mod pagination;
 mod prompts;
+mod registry;
 mod resources;
 mod transport;
 
-pub use manager::McpManager;
+pub use registry::McpRegistry;

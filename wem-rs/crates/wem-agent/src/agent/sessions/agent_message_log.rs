@@ -1,6 +1,7 @@
 //! AgentMessageLog — 一个 Agent 的 append-only Message 历史门面。
 
-use wem_protocol::agent::message::{ContentBlock, Message};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::message::Message;
 use wem_protocol::agent::snapshot::AgentHistoryPage;
 
 use crate::agent::ledger::{HistoryWrite, InputCommand};
@@ -294,7 +295,8 @@ fn searchable_text(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::agent::message::{ContentBlock, MessageKind, MessageSender};
+    use wem_primitives::{ContentBlock, MessageSender};
+    use wem_protocol::agent::message::MessageKind;
 
     #[test]
     fn archive_recovers_messages_removed_from_model_context() {

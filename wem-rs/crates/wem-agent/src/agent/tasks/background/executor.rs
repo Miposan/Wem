@@ -33,7 +33,7 @@ const DRAIN_TRUNCATED_NOTE: &str = "（进程已退出，剩余输出未取完�
 
 /// Session 私有的后台任务管理器。
 /// 执行体 + 持久层（background_tasks 表）；状态与令牌在本会话登记表
-pub struct BackgroundTaskManager {
+pub struct BackgroundExecutor {
     registry: std::sync::Arc<TaskRegistry>,
     session_id: String,
     /// 持久登记（None = 测试态，内存自足）
@@ -61,7 +61,7 @@ struct BackgroundLaunch {
     report_every: Option<std::time::Duration>,
 }
 
-impl BackgroundTaskManager {
+impl BackgroundExecutor {
     pub fn new(session_id: String, registry: std::sync::Arc<TaskRegistry>) -> Self {
         Self {
             registry,
@@ -575,7 +575,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_registers_in_task_registry() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundTaskManager::new("session-1".into(), registry.clone());
+        let mgr = BackgroundExecutor::new("session-1".into(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output ok"
@@ -624,7 +624,7 @@ mod tests {
     #[tokio::test]
     async fn foreground_task_notifies_after_waiter_drops() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundTaskManager::new("session-1".into(), registry.clone());
+        let mgr = BackgroundExecutor::new("session-1".into(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output ok"
@@ -657,7 +657,7 @@ mod tests {
     async fn quick_foreground_command_does_not_create_persistent_task() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let db = crate::repo::init_memory_db();
-        let mut manager = std::sync::Arc::new(BackgroundTaskManager::new(
+        let mut manager = std::sync::Arc::new(BackgroundExecutor::new(
             "session-1".into(),
             registry.clone(),
         ));
@@ -707,7 +707,7 @@ mod tests {
     async fn promoted_foreground_command_gets_persistent_task_row() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let db = crate::repo::init_memory_db();
-        let mut manager = std::sync::Arc::new(BackgroundTaskManager::new(
+        let mut manager = std::sync::Arc::new(BackgroundExecutor::new(
             "session-1".into(),
             registry.clone(),
         ));
@@ -743,7 +743,7 @@ mod tests {
     #[tokio::test]
     async fn running_background_output_is_readable_from_file() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundTaskManager::new("session-stream".into(), registry.clone());
+        let mgr = BackgroundExecutor::new("session-stream".into(), registry.clone());
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output early; Start-Sleep -Seconds 30"
         } else {
@@ -790,7 +790,7 @@ mod tests {
     #[tokio::test]
     async fn settle_follows_process_exit_even_when_grandchild_holds_the_pipe() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundTaskManager::new("session-pipe".into(), registry.clone());
+        let mgr = BackgroundExecutor::new("session-pipe".into(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
         // 孙进程继承 stdout 并活过排空上限：EOF 要等它自己退
         let cmd = if cfg!(target_os = "windows") {
@@ -860,7 +860,7 @@ mod tests {
     #[tokio::test]
     async fn shutdown_waits_for_tasks_then_refuses_new_ones() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundTaskManager::new("session-1".into(), registry);
+        let mgr = BackgroundExecutor::new("session-1".into(), registry);
         let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = finished.clone();
         assert!(

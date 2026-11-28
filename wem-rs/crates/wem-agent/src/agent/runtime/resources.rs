@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
-use crate::agent::tasks::{BackgroundTaskManager, TaskRegistry};
+use crate::agent::tasks::{BackgroundExecutor, TaskRegistry};
 use crate::agent::tools::file_tracker::FileReadTracker;
 use crate::repo::Db;
 
@@ -17,7 +17,7 @@ use crate::repo::Db;
 /// 这些资源，不拥有它们。
 pub struct ExecutionResources {
     pub tasks: Arc<TaskRegistry>,
-    pub background: Arc<BackgroundTaskManager>,
+    pub background: Arc<BackgroundExecutor>,
     pub file_tracker: Arc<FileReadTracker>,
 }
 
@@ -34,7 +34,7 @@ impl ExecutionResources {
         change_tx: broadcast::Sender<String>,
     ) -> Self {
         let tasks = Arc::new(TaskRegistry::for_session(session_id.clone(), change_tx));
-        let mut background = BackgroundTaskManager::new(session_id, tasks.clone());
+        let mut background = BackgroundExecutor::new(session_id, tasks.clone());
         if let Some(db) = db {
             background.set_db(db);
         }

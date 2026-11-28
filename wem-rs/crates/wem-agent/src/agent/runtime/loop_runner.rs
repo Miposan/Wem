@@ -52,16 +52,16 @@ use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
 use crate::agent::permission::PermissionEngine;
+use wem_primitives::MessageSender;
 use wem_protocol::agent::config::AgentKind;
-use wem_protocol::agent::message::MessageSender;
 use wem_protocol::agent::run::{RunEnded, RunOutcome};
 
 use crate::agent::ledger::{HistoryWrite, InputCommand};
-use wem_protocol::RequestUsage;
-use wem_protocol::agent::event::{AgentEvent, AgentRunState, Phase};
-use wem_protocol::agent::message::{ContentBlock, Message};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::event::{AgentEvent, AgentRunState, Phase, RequestUsage};
+use wem_protocol::agent::message::Message;
 use wem_provider::retry::{self, RetryPolicy};
-use wem_provider::{GenerationEvent, ProviderError, has_any};
+use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
 
 use super::agent::RuntimeDeps;
 use super::tool_executor::ToolCallOutcome;
@@ -213,10 +213,10 @@ struct TurnModel {
 /// LLM 单次响应的解析结果
 struct ModelOutput {
     text_response: String,              // LLM 的文本回复
-    thinking: String,                   // 思考链全文（工具步必须回传，见 message.rs 头注释）
+    thinking: String, // 思考链全文（工具步必须回传，见 wem-primitives 的 content.rs 头注释）
     thinking_signature: Option<String>, // 思考签名（Anthropic 系；落盘后原样回传）
-    tool_calls: Vec<PendingToolCall>,   // LLM 请求的工具调用列表
-    usage: Option<RequestUsage>,        // 本次调用的 token 用量（供状态栏显示）
+    tool_calls: Vec<PendingToolCall>, // LLM 请求的工具调用列表
+    usage: Option<Usage>, // 本次调用的 token 用量（供状态栏显示）
 }
 
 /// 一次消息的循环执行体：每条消息新建实例，跑完即弃（Session 的 start_chat
@@ -942,14 +942,14 @@ impl AgentLoop {
     /// 占用立刻跟上本步组装后的样子）与本步完成后。reported 是服务商对刚完成
     /// 那次请求的回报：请求发出前没有回报；服务商没给用量的也不算回报——
     /// 一份全 0 的「回报」会把界面上一次的真实数字冲掉
-    async fn broadcast_usage(&self, reported: Option<RequestUsage>) {
+    async fn broadcast_usage(&self, reported: Option<Usage>) {
         let snap = self.context_manager.lock().await.snapshot();
         let _ = self.deps.event_tx.send(AgentEvent::Usage {
             context_used: snap.used,
             context_max: snap.max,
             compact: snap.compact,
             by_kind: snap.by_kind,
-            request: reported,
+            request: reported.as_ref().map(request_usage),
         });
     }
 
@@ -1061,7 +1061,7 @@ impl AgentLoop {
             // 官方文档明说 parallel_tool_calls 参数被忽略），Begin 开槽、Delta 按 id 找槽
             // 拼参、End 收槽——单槽会在并行流下把前一个调用的参数静默丢弃
             let mut pending_calls: Vec<PendingToolCall> = Vec::new();
-            let mut usage: Option<RequestUsage> = None;
+            let mut usage: Option<Usage> = None;
             let mut stream_error: Option<ProviderError> = None;
 
             loop {
@@ -1119,7 +1119,7 @@ impl AgentLoop {
                             }
                             GenerationEvent::ThinkingDelta { text } => {
                                 // 思考链：全文累积落历史（工具步必须回传，见
-                                // message.rs），同时实时广播给 UI 渲染思考块
+                                // wem-primitives 的 content.rs），同时实时广播给 UI 渲染思考块
                                 thinking_response.push_str(&text);
                                 let _ = self.deps.event_tx.send(AgentEvent::ThinkingDelta { text });
                             }
@@ -1469,9 +1469,48 @@ impl AgentLoop {
     }
 }
 
+/// 服务商回报 → 线上形状。两套类型各自独立：provider 决定报什么字段，契约
+/// 决定线上叫什么名字，翻译只在这一处发生。穷尽解构（不带 ..）：provider 加
+/// 字段时这里编译不过，逼着一起决定线上要不要跟着加
+fn request_usage(usage: &Usage) -> RequestUsage {
+    let Usage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        cache_creation_input_tokens,
+    } = *usage;
+    RequestUsage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        cache_creation_input_tokens,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 线上字段名与形状是前端约定：投影之后一个不多一个不少
+    #[test]
+    fn usage_projection_keeps_the_wire_field_names() {
+        let usage = Usage {
+            input_tokens: 1_200,
+            output_tokens: 300,
+            cached_input_tokens: 1_000,
+            cache_creation_input_tokens: 40,
+        };
+
+        assert_eq!(
+            serde_json::to_value(request_usage(&usage)).unwrap(),
+            serde_json::json!({
+                "input_tokens": 1_200,
+                "output_tokens": 300,
+                "cached_input_tokens": 1_000,
+                "cache_creation_input_tokens": 40,
+            })
+        );
+    }
 
     /// panic 隔离的提取器：&str 与 String 两种 payload 都还原为可读文案
     #[test]
@@ -1551,7 +1590,7 @@ mod tests {
     #[test]
     fn tool_result_event_includes_artifact_reference() {
         let mut result = ToolResult::ok("preview");
-        result.artifact = Some(wem_protocol::agent::message::ToolArtifactRef {
+        result.artifact = Some(wem_primitives::ToolArtifactRef {
             path: "/tmp/tool-result.txt".into(),
             original_bytes: 42_000,
         });

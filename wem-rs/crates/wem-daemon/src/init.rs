@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use wem_agent::agent::hooks::HookEngine;
-use wem_agent::agent::tools::{McpManager, ToolRegistry};
-use wem_agent::agent::{SessionManager, SessionManagerConfig};
+use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
+use wem_agent::agent::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::repo::Db;
 use wem_protocol::config::Config;
 use wem_provider::ModelRegistry;
@@ -25,7 +25,7 @@ pub(crate) struct DaemonContext {
 pub(crate) async fn init() -> DaemonContext {
     let cfg = crate::config_file::load();
     // 生产目录骨架（会话/日志/本地模型）一次建好：用户看得见东西都在哪
-    wem_protocol::paths::ensure_layout();
+    wem_layout::ensure_layout();
     let db = wem_agent::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
         tracing::error!("数据库初始化失败: {e}");
         std::process::exit(1);
@@ -36,7 +36,7 @@ pub(crate) async fn init() -> DaemonContext {
     recover_interrupted_tasks(&db);
     let hub = build_runtime(&cfg, db.clone(), model_registry.clone(), tools);
     // 启动与配置热重载走同一个对齐入口：连不上的 server 记 warn 跳过
-    let mcp = Arc::new(McpManager::new());
+    let mcp = Arc::new(McpRegistry::new());
     crate::mcp_align::align_once(&mcp, &cfg.agent.mcp_servers, &hub.tool_registry()).await;
     mcp.clone().spawn_refresh(hub.tool_registry());
     // 热重载引起的对齐交给后台的一条循环：保存配置的人不等连接
@@ -98,11 +98,11 @@ fn build_runtime(
     db: Db,
     model_registry: ModelRegistry,
     tools: ToolRegistry,
-) -> Arc<SessionManager> {
+) -> Arc<SessionRegistry> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
-    Arc::new(SessionManager::with_db(
+    Arc::new(SessionRegistry::with_db(
         db,
-        SessionManagerConfig::from(&cfg.agent),
+        SessionRegistryConfig::from(&cfg.agent),
         model_registry,
         tools,
         hooks,
@@ -110,7 +110,7 @@ fn build_runtime(
 }
 
 fn build_daemon_state(
-    session_manager: Arc<SessionManager>,
+    session_manager: Arc<SessionRegistry>,
     cfg: &Config,
     mcp_align: crate::mcp_align::McpAligner,
 ) -> Arc<DaemonState> {

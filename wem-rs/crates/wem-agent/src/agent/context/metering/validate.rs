@@ -8,7 +8,8 @@
 //! tool_use↔tool_result 配对，并删除修复后变空的消息。模型请求和
 //! fork 上下文转交分别复用这两个清洗阶段。
 
-use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ToolArtifactRef};
+use wem_primitives::{ContentBlock, ToolArtifactRef};
+use wem_protocol::agent::message::{Message, MessageKind};
 
 use crate::agent::tools::result::tool_message_budget;
 
@@ -300,9 +301,7 @@ mod tests {
 
     fn tool_use_msg(ids: &[&str]) -> Message {
         Message::assistant_blocks(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::ASSISTANT,
-            ),
+            wem_primitives::MessageSender::new(wem_primitives::MessageSender::ASSISTANT),
             ids.iter()
                 .map(|id| ContentBlock::ToolUse {
                     id: id.to_string(),
@@ -324,9 +323,7 @@ mod tests {
     /// 一条 ToolResult 消息：同一步的全部结果装在同一条里（并行批次）
     fn tool_result_message(blocks: Vec<ContentBlock>) -> Message {
         Message::tool_results(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::TOOL,
-            ),
+            wem_primitives::MessageSender::new(wem_primitives::MessageSender::TOOL),
             blocks,
         )
     }

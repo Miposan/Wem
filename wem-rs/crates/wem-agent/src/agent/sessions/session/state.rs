@@ -53,7 +53,7 @@ pub struct Session {
     lifecycle: Arc<RwLock<()>>,
     active_work: Arc<std::sync::atomic::AtomicUsize>,
     closing: std::sync::atomic::AtomicBool,
-    /// 会话 id（与 SessionManager 的 map key 同值）
+    /// 会话 id（与 SessionRegistry 的 map key 同值）
     pub id: String,
     /// 文件夹归属（None = 全局助手会话，不进文件夹列表）。
     /// 权威在 sessions.folder 那一行，这里是装载时读进的副本，不随配置变化
@@ -75,7 +75,7 @@ pub struct Session {
     /// Session 元数据变化信号（roster / 队列 / 工具面代际）。
     /// 每个 Session 自己拥有，不经过 daemon 全局广播。
     pub(super) metadata_tx: broadcast::Sender<String>,
-    /// 执行上下文：装配时注入的外部资源，之后不再回调 SessionManager
+    /// 执行上下文：装配时注入的外部资源，之后不再回调 SessionRegistry
     pub(crate) deps: SessionDeps,
 }
 
@@ -91,7 +91,7 @@ pub(crate) struct SessionInit {
 }
 
 impl Session {
-    /// 装配（SessionManager 的 create/load 调用；字段一次到位，
+    /// 装配（SessionRegistry 的 create/load 调用；字段一次到位，
     /// 主 agent 随构造入表——Session 建好即含完整成员）
     pub(crate) fn new(init: SessionInit) -> Self {
         let SessionInit {
@@ -290,12 +290,12 @@ impl Drop for Session {
 mod tests {
     use wem_protocol::agent::config::AgentConfig;
 
-    use crate::agent::sessions::manager::SessionManager;
+    use crate::agent::sessions::registry::SessionRegistry;
 
     /// 房间模型不变量：会话建好即含主 agent；销毁后表移除
     #[tokio::test]
     async fn room_always_contains_main() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");

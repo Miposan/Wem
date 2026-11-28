@@ -22,7 +22,7 @@ use super::append::append_in_transaction;
 /// 建会话索引行：缺行才建（ON CONFLICT DO NOTHING），已有行一个字节都不动。
 ///
 /// 自我幂等，调用方不需要先查 exists——首条用户消息（append.rs）与孤儿会话
-/// 恢复（SessionManager::load_session）都直接调用它。
+/// 恢复（SessionRegistry::load_session）都直接调用它。
 ///
 /// 这是 sessions.folder 唯一的建行处：folder 只在建行那一刻从 Agent 配置推
 /// 一次（推法只有 Session::derive_folder 一处）。写进 sessions 之后那一行就是

@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use wem_protocol::agent::message::MessageKind;
-use wem_protocol::agent::message::{ContentBlock, Message};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::message::{Message, MessageKind};
 use wem_protocol::agent::session::SessionSnapshot;
 use wem_protocol::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
 
@@ -329,7 +329,7 @@ impl App {
 /// 状态文件路径：~/.wem/tui-state.json（跨启动记忆 last_session_id；
 /// 与 daemon 数据同根，统一走 paths::data_root）
 fn state_file_path() -> std::path::PathBuf {
-    wem_protocol::paths::data_root().join("tui-state.json")
+    wem_layout::data_root().join("tui-state.json")
 }
 
 /// TUI 本地状态（接续校验要同时匹配会话存在与文件夹一致；

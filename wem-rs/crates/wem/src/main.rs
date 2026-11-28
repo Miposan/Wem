@@ -86,19 +86,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// wem paths：安装排障的第一站——东西到底放在哪，一条命令看清
 fn print_paths() {
-    use wem_protocol::paths;
-    let mode = if paths::is_dev() { "开发" } else { "生产" };
+    use wem_layout::{config_path, data_root, default_db_path, is_dev, log_dir, sessions_root};
+    let mode = if is_dev() { "开发" } else { "生产" };
     println!("Wem 数据目录（{mode}模式）");
-    println!("  数据根    {}", paths::data_root().display());
-    println!("  配置      {}", paths::config_path().display());
+    println!("  数据根    {}", data_root().display());
+    println!("  配置      {}", config_path().display());
     println!(
         "  数据库    {}（wem.json 的 database.path 或 WEM_DB_PATH 可覆盖）",
-        paths::default_db_path().display()
+        default_db_path().display()
     );
-    println!("  日志      {}", paths::log_dir().display());
-    println!("  会话      {}", paths::sessions_root().display());
+    println!("  日志      {}", log_dir().display());
+    println!("  会话      {}", sessions_root().display());
     println!(
         "  本地模型  {}",
-        paths::data_root().join("models").join("asr").display()
+        data_root().join("models").join("asr").display()
     );
 }

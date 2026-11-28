@@ -10,11 +10,11 @@
 //! 前台交接在 handoff（结果交回前台还是转后台），终态与持久行在 settle，
 //! 通知节拍在 notifier，落盘文件与内存尾部在 output。
 
+mod executor;
 mod handoff;
-mod manager;
 mod notifier;
 mod output;
 mod settle;
 
+pub use executor::BackgroundExecutor;
 pub use handoff::{ForegroundCompletion, ForegroundTask};
-pub use manager::BackgroundTaskManager;

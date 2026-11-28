@@ -1,6 +1,6 @@
-//! SessionManager — 会话表 + 生命周期 + 装配点 + 全局资源与全局操作
+//! SessionRegistry — 会话表 + 生命周期 + 装配点 + 全局资源与全局操作
 //!
-//! 本文件是 SessionManager 概念里「集合」的那一半，按分栏组织：
+//! 本文件是 SessionRegistry 概念里「集合」的那一半，按分栏组织：
 //! - 会话表与生命周期：create / load（惰性装载）/ get / destroy / unload / list
 //! - 装配：构造 SessionDeps 与 Session 私有执行资源
 //! - 全局操作：reload_config / list_models / stats
@@ -32,16 +32,16 @@ use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::resources::ExecutionResources;
 
-/// SessionManager 从全局配置接收的运行参数。
+/// SessionRegistry 从全局配置接收的运行参数。
 #[derive(Debug, Clone)]
-pub struct SessionManagerConfig {
+pub struct SessionRegistryConfig {
     pub global_policy: wem_protocol::agent::context::ContextPolicy,
     pub context_limits: ContextLimits,
     pub max_sub_agents: usize,
     pub idle_timeout_secs: u64,
 }
 
-impl Default for SessionManagerConfig {
+impl Default for SessionRegistryConfig {
     fn default() -> Self {
         Self {
             global_policy: wem_protocol::agent::context::ContextPolicy::default(),
@@ -52,7 +52,7 @@ impl Default for SessionManagerConfig {
     }
 }
 
-impl From<&wem_protocol::config::AgentSettings> for SessionManagerConfig {
+impl From<&wem_protocol::config::AgentSettings> for SessionRegistryConfig {
     fn from(settings: &wem_protocol::config::AgentSettings) -> Self {
         Self {
             global_policy: settings.context_policy.clone(),
@@ -63,7 +63,7 @@ impl From<&wem_protocol::config::AgentSettings> for SessionManagerConfig {
     }
 }
 
-pub struct SessionManager {
+pub struct SessionRegistry {
     /// 全部活跃会话（与 SessionControl / watchers 共享句柄）
     catalog: SessionCatalog,
     /// 每个 session id 一把生命周期互斥门：load / unload / destroy 三件事
@@ -124,7 +124,7 @@ impl Drop for SessionTicket {
     }
 }
 
-impl SessionManager {
+impl SessionRegistry {
     pub(crate) fn commands(&self) -> super::commands::SessionCommandService<'_> {
         super::commands::SessionCommandService::new(self)
     }
@@ -133,7 +133,7 @@ impl SessionManager {
     pub fn new() -> Self {
         Self::assemble(
             None,
-            SessionManagerConfig::default(),
+            SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
@@ -145,7 +145,7 @@ impl SessionManager {
     /// 是起执行的全局资源，一并归装配源
     pub fn with_db(
         db: crate::repo::Db,
-        config: SessionManagerConfig,
+        config: SessionRegistryConfig,
         registry: wem_provider::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hooks::HookEngine,
@@ -155,7 +155,7 @@ impl SessionManager {
 
     fn assemble(
         db: Option<crate::repo::Db>,
-        config: SessionManagerConfig,
+        config: SessionRegistryConfig,
         registry: wem_provider::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hooks::HookEngine,
@@ -215,7 +215,7 @@ impl SessionManager {
         let mut config = config;
         // allowed_tools 保留为筛选策略；每个 Step 再与工具箱解析成 AgentToolSet。
         if config.is_global {
-            let ws = wem_protocol::folder::assistant_working_dir();
+            let ws = wem_layout::assistant_working_dir();
             std::fs::create_dir_all(&ws).map_err(|e| format!("创建全局助手工作目录失败：{e}"))?;
             config.working_dir = ws;
         }
@@ -639,7 +639,7 @@ impl SessionManager {
     }
 
     /// 文件夹聚合列表（folders.list）
-    pub fn list_folders(&self) -> Vec<wem_protocol::folder::FolderSummary> {
+    pub fn list_folders(&self) -> Vec<wem_protocol::folder_info::FolderSummary> {
         let Some(db) = self.deps.db.as_ref() else {
             return Vec::new();
         };
@@ -712,13 +712,13 @@ impl SessionManager {
 /// 删除会话的数据目录（快照、上传、工具大结果都在这里）。
 /// id 只允许是单一路径分量，根目录本身永不删除。
 fn remove_session_data_dir(id: &str) {
-    let sessions_root = wem_protocol::paths::sessions_root();
+    let sessions_root = wem_layout::sessions_root();
     let name = std::path::Path::new(id);
     if id == "." || id == ".." || name.components().count() != 1 {
         tracing::warn!("拒绝删除非法会话数据目录: {id}");
         return;
     }
-    let dir = wem_protocol::paths::session_dir(id);
+    let dir = wem_layout::session_dir(id);
     if dir == sessions_root || !dir.starts_with(&sessions_root) {
         tracing::warn!("拒绝删除越界会话数据目录: {}", dir.display());
         return;
@@ -730,7 +730,7 @@ fn remove_session_data_dir(id: &str) {
     }
 }
 
-impl Default for SessionManager {
+impl Default for SessionRegistry {
     fn default() -> Self {
         Self::new()
     }
@@ -746,7 +746,7 @@ mod tests {
     /// 文件夹会话维持 folder 派生不变
     #[tokio::test]
     async fn global_session_branches_folder_and_anchor() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
 
         // 助手：请求方 even 带了 working_dir 也被忽略（锚点由 daemon 统一决定）
         let req = wem_protocol::agent::session::CreateSessionRequest {
@@ -759,13 +759,10 @@ mod tests {
         let runtime = mgr.get_session(&id).unwrap().runtime();
         let rt = runtime.lock().await;
         assert!(rt.config.is_global);
-        assert_eq!(
-            rt.config.working_dir,
-            wem_protocol::folder::assistant_working_dir()
-        );
+        assert_eq!(rt.config.working_dir, wem_layout::assistant_working_dir());
         drop(rt);
         // 锚点目录确实落盘
-        assert!(wem_protocol::folder::assistant_working_dir().is_dir());
+        assert!(wem_layout::assistant_working_dir().is_dir());
 
         // 对照：文件夹会话 working_dir 正常保留
         let proj = mgr
@@ -781,7 +778,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_keeps_tool_policy_without_materializing_the_registry() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let expected = vec!["read_file".to_string(), "not_installed_yet".to_string()];
         let id = mgr
             .create_session(AgentConfig {
@@ -796,7 +793,7 @@ mod tests {
 
     #[test]
     fn agent_communication_tools_are_role_directional() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let main = crate::agent::tools::AgentToolSet::resolve(
             &mgr.deps.tools,
             crate::agent::tools::ToolRole::Main,
@@ -850,7 +847,7 @@ mod tests {
     /// 在真实装配下同样要在。
     #[test]
     fn sub_agent_with_stale_allowlist_keeps_core_tools() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let stale = vec!["file_read".to_string(), "file_write".to_string()];
         let set = crate::agent::tools::AgentToolSet::resolve(
             &mgr.deps.tools,
@@ -872,7 +869,7 @@ mod tests {
 
     #[tokio::test]
     async fn agent_events_are_isolated_by_explicit_subscription() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let a = mgr
             .create_session(AgentConfig::default())
             .expect("create session a");
@@ -904,7 +901,7 @@ mod tests {
     /// 否则下一轮模型只看到 interrupted 状态位，不知道任务为什么没有结果
     #[tokio::test]
     async fn retirement_notes_interrupted_tasks() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -930,11 +927,11 @@ mod tests {
 
     #[tokio::test]
     async fn destroy_removes_session_data_dir() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
-        let dir = wem_protocol::paths::session_dir(&id);
+        let dir = wem_layout::session_dir(&id);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("probe"), b"x").unwrap();
 
@@ -947,7 +944,7 @@ mod tests {
     async fn unload_session_requires_idle() {
         use wem_protocol::agent::event::AgentRunState;
 
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -962,9 +959,9 @@ mod tests {
 
     #[tokio::test]
     async fn unload_then_load_restores_persisted_session() {
-        let mgr = SessionManager::with_db(
+        let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
-            SessionManagerConfig::default(),
+            SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),

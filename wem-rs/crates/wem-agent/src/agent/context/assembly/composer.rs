@@ -54,7 +54,7 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::agent::message::Role;
+    use wem_primitives::Role;
 
     /// 带一个可选来源（mcp:demo）的工具面：可选来源走的是另一条解析分支
     /// （先按预算取舍再并入），顺序不稳最容易在那里出现
@@ -136,7 +136,7 @@ mod tests {
         assert!(
             matches!(
                 messages[2].content.as_slice(),
-                [wem_protocol::agent::message::ContentBlock::Text { text }]
+                [wem_primitives::ContentBlock::Text { text }]
                     if text == "<environment-update>drift</environment-update>"
             ),
             "动态更新原样投影为尾部一条 user 消息"
@@ -263,24 +263,22 @@ mod tests {
             0,
         );
         let call = Message::assistant_blocks(
-            wem_protocol::agent::message::MessageSender::new(
-                wem_protocol::agent::message::MessageSender::ASSISTANT,
-            ),
-            vec![wem_protocol::agent::message::ContentBlock::ToolUse {
+            wem_primitives::MessageSender::new(wem_primitives::MessageSender::ASSISTANT),
+            vec![wem_primitives::ContentBlock::ToolUse {
                 id: "call-1".into(),
                 name: "shell_exec".into(),
                 input: serde_json::json!({}),
             }],
         );
         let result = Message::tool_results(
-            wem_protocol::agent::message::MessageSender::tool("shell_exec"),
-            vec![wem_protocol::agent::message::ContentBlock::ToolResult {
+            wem_primitives::MessageSender::tool("shell_exec"),
+            vec![wem_primitives::ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),
-                content: vec![wem_protocol::agent::message::ContentBlock::Text {
+                content: vec![wem_primitives::ContentBlock::Text {
                     text: "x".repeat(20_000),
                 }],
                 is_error: false,
-                artifact: Some(wem_protocol::agent::message::ToolArtifactRef {
+                artifact: Some(wem_primitives::ToolArtifactRef {
                     path: "C:/tools/result.txt".into(),
                     original_bytes: 50_000,
                 }),
@@ -299,17 +297,12 @@ mod tests {
         let block = projected
             .iter()
             .flat_map(|message| &message.content)
-            .find(|block| {
-                matches!(
-                    block,
-                    wem_protocol::agent::message::ContentBlock::ToolResult { .. }
-                )
-            })
+            .find(|block| matches!(block, wem_primitives::ContentBlock::ToolResult { .. }))
             .expect("expected tool result");
-        let wem_protocol::agent::message::ContentBlock::ToolResult { content, .. } = block else {
+        let wem_primitives::ContentBlock::ToolResult { content, .. } = block else {
             panic!("expected tool result");
         };
-        let wem_protocol::agent::message::ContentBlock::Text { text } = &content[0] else {
+        let wem_primitives::ContentBlock::Text { text } = &content[0] else {
             panic!("expected artifact reference");
         };
         assert!(text.contains("C:/tools/result.txt"));

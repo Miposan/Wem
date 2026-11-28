@@ -4,10 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 # 基础设施层：和模型提供方打交道。三种 wire 协议的投影与解析、模型路由、
-# 重试退避。只认识契约（wem-protocol）和 HTTP，不认识 agent 内核、产品配置
-# 与数据库——依赖清单里出现 wem-agent 就说明层被穿破了。
+# 重试退避。只认识契约（wem-protocol）、共用词汇（wem-primitives）和 HTTP，
+# 不认识 agent 内核、产品配置与数据库——依赖清单里出现 wem-agent 就说明层
+# 被穿破了。
 
 [dependencies]
+# 共用词汇（内容块、角色、发送者）：契约与内核都要用，谁也不拥有它
+wem-primitives = { path = "../wem-primitives" }
 wem-protocol = { path = "../wem-protocol" }
 
 # HTTP 客户端与 SSE 解析

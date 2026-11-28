@@ -17,7 +17,7 @@ const RETIRE_TICK: Duration = Duration::from_secs(2);
 /// 避免在任务执行中直接结束进程。
 pub(crate) async fn retirement_watchdog(
     connections: Arc<dashmap::DashMap<usize, WsSink>>,
-    sessions: Arc<wem_agent::agent::SessionManager>,
+    sessions: Arc<wem_agent::agent::SessionRegistry>,
     shutdown: tokio::sync::oneshot::Sender<()>,
 ) {
     let mut clock = RetirementClock::new(RETIRE_GRACE);

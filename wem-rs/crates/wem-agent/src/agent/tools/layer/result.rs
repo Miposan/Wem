@@ -1,7 +1,7 @@
 //! Result — 工具的结果与落点（ToolResult + Outcome + 摘要/落盘 helper）
 
 use serde::{Deserialize, Serialize};
-use wem_protocol::agent::message::ToolArtifactRef;
+use wem_primitives::ToolArtifactRef;
 
 use crate::agent::estimate::tokens_to_chars;
 
@@ -158,7 +158,7 @@ pub fn plain_summary(result: &ToolResult) -> String {
 /// 本会话工具产出的落盘目录：data_root/sessions/<session_id>/tools/。
 /// 落盘与「这条路径是不是落盘内容」共用这一处布局
 fn session_tools_dir(session_id: &str) -> std::path::PathBuf {
-    wem_protocol::paths::session_dir(session_id).join("tools")
+    wem_layout::session_dir(session_id).join("tools")
 }
 
 /// 这个路径是不是本会话的落盘产物。
@@ -284,7 +284,7 @@ fn truncate_preview(content: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{SPILL_LIMIT_FLOOR_CHARS, SPILL_PREVIEW_CHARS, ToolResult};
-    use wem_protocol::agent::message::ToolArtifactRef;
+    use wem_primitives::ToolArtifactRef;
 
     #[tokio::test]
     async fn spill_returns_a_structured_artifact_reference() {
@@ -303,7 +303,7 @@ mod tests {
         );
         assert!(result.content.contains("[... truncated"));
 
-        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&session_id)).await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session_id)).await;
     }
 
     #[tokio::test]
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(head.chars().count(), SPILL_PREVIEW_CHARS);
         assert!(content.starts_with(head));
 
-        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&session_id)).await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session_id)).await;
     }
 
     /// 小窗口：比例折算掉到下限以下，取下限（普通结果留在主历史里）

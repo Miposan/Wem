@@ -5,6 +5,10 @@ edition = "2024"
 
 [dependencies]
 wem-protocol = { path = "../wem-protocol" }
+# 机器环境的约定（数据根、会话目录、日志、家目录）：谁都不拥有的底层
+wem-layout = { path = "../wem-layout" }
+# 共用词汇（内容块、角色、发送者）：契约与内核都要用，谁也不拥有它
+wem-primitives = { path = "../wem-primitives" }
 # 模型提供方接入（wire 协议投影、路由、重试）
 wem-provider = { path = "../wem-provider" }
 # 数据库连接、PRAGMA 与建库错误

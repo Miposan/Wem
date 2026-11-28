@@ -89,7 +89,7 @@ mod tests {
         let mut ctx = test_support::test_ctx(&std::env::temp_dir());
         // 独占一个会话号：同一进程里别的用例也用 test_ctx（它们会清理自己的会话目录）
         ctx.ident.session_id = format!("artifact-range-{}", uuid::Uuid::new_v4().simple());
-        let dir = wem_protocol::paths::session_dir(&ctx.ident.session_id).join("tools");
+        let dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("spilled.txt");
         std::fs::write(&path, body).unwrap();
@@ -115,7 +115,7 @@ mod tests {
             tail.text,
             "中中\n(read chars 9-10 of 10; end of artifact)\n"
         );
-        let _ = std::fs::remove_dir_all(wem_protocol::paths::session_dir(&ctx.ident.session_id));
+        let _ = std::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.session_id));
     }
 
     /// 边界：offset 越过末尾报空范围（并给出实际长度）、limit=0 至少读一个字符，
@@ -131,6 +131,6 @@ mod tests {
             zero_limit.text,
             "0\n(read chars 1-1 of 10; use offset=2 to continue)\n"
         );
-        let _ = std::fs::remove_dir_all(wem_protocol::paths::session_dir(&ctx.ident.session_id));
+        let _ = std::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.session_id));
     }
 }

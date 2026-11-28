@@ -39,7 +39,7 @@ fn finalize(mut config: Config) -> Arc<Config> {
 
 /// 读配置文件原文为 JSON（配置界面用：保留未知字段，编辑不丢用户手写内容）
 pub(crate) fn read_config_value() -> Result<serde_json::Value, String> {
-    let path = wem_protocol::paths::config_path();
+    let path = wem_layout::config_path();
     let content =
         std::fs::read_to_string(&path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
     serde_json::from_str(&content).map_err(|e| format!("解析 {} 失败: {e}", path.display()))
@@ -57,7 +57,7 @@ pub(crate) fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
     if providers_empty {
         return Err("providers 不能为空（至少配置一个模型端点）".to_string());
     }
-    let path = wem_protocol::paths::config_path();
+    let path = wem_layout::config_path();
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -159,7 +159,7 @@ pub(crate) fn set_mcp_servers(
 
 /// 首次加载：宽松策略——失败回退默认值（保进程可启动）
 fn load_initial() -> Config {
-    let config_path = wem_protocol::paths::config_path();
+    let config_path = wem_layout::config_path();
     let mut config = match std::fs::read_to_string(&config_path) {
         Ok(content) => match serde_json::from_str(&content) {
             Ok(c) => c,

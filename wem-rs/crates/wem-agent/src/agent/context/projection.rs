@@ -3,7 +3,8 @@
 //! 真实请求与摘要请求共用这一份：摘要请求要命中 prompt cache，前缀必须与
 //! 真实请求逐字节一致，投影规则各写一份就开始漂移。
 
-use wem_protocol::agent::message::{ContentBlock, Message, MessageKind, ProviderMessage, Role};
+use wem_primitives::{ContentBlock, Role};
+use wem_protocol::agent::message::{Message, MessageKind, ProviderMessage};
 
 /// ToolResult 里的 artifact 引用补进正文头部：模型看到的是「输出被截断、
 /// 全文在哪个文件」，而不是一份没头没尾的结果。

@@ -15,9 +15,7 @@ pub fn split_image_refs(text: &str, working_dir: &std::path::Path) -> (String, V
                     working_dir.join(p)
                 };
                 let s = path.to_string_lossy();
-                if wem_protocol::agent::message::ContentBlock::image_media_type(&s).is_some()
-                    && path.is_file()
-                {
+                if wem_primitives::ContentBlock::image_media_type(&s).is_some() && path.is_file() {
                     attachments.push(s.into_owned());
                     true
                 } else {

@@ -64,7 +64,7 @@ mod tests {
         let p = AudioProvider {
             id: "t".into(),
             name: None,
-            wire: wem_protocol::agent::audio::AudioWire::Openai,
+            wire: wem_protocol::agent::audio::AudioBackend::Openai,
             base_url: "https://api.example.com/v1/".into(),
             api_key: None,
             env_key: None,

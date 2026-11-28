@@ -8,9 +8,11 @@ use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
-use wem_protocol::RequestUsage;
-use wem_protocol::agent::message::{ContentBlock, ProviderMessage};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::message::ProviderMessage;
 use wem_protocol::agent::provider::WireApi;
+
+use crate::usage::Usage;
 
 // ─── 工具定义 ──────────────────────────────────────────────
 
@@ -50,7 +52,7 @@ pub enum GenerationEvent {
         signature: String,
     },
     Done {
-        usage: RequestUsage,
+        usage: Usage,
     },
 }
 
@@ -313,7 +315,7 @@ pub trait Provider: Send + Sync {
 /// - Responses：input_image → {"type":"input_image","image_url":"data:{mime};base64,{data}"}
 /// - Anthropic：base64 source → {"type":"image","source":{"type":"base64","media_type":{mime},"data":{data}}}
 ///
-/// 内部模型只存路径（见 message.rs 头注释「多模态规矩」），物化发生在投影时。
+/// 内部模型只存路径（见 wem-primitives 的 content.rs 头注释「多模态规矩」），物化发生在投影时。
 /// mime 是 String 而非 'static：超限缩放后重编码为 PNG，mime 动态
 pub(super) struct ImageData {
     pub mime: String,

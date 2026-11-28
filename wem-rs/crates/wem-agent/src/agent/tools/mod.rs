@@ -24,7 +24,7 @@ pub use context::{
     SourceViewSource, ToolContext, ToolEnv, ToolIdent, ToolResources,
 };
 pub use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
-pub use layer::mcp::McpManager;
+pub use layer::mcp::McpRegistry;
 pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
 pub use result::{Outcome, ToolResult, plain_summary};
 pub use spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec};

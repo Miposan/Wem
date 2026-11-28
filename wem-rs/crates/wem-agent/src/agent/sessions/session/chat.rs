@@ -7,9 +7,10 @@
 
 use std::sync::Arc;
 
+use wem_primitives::MessageSender;
 use wem_protocol::agent::config::{MAIN_AGENT_ID, main_agent_key};
 use wem_protocol::agent::event::AgentEvent;
-use wem_protocol::agent::message::{Message, MessageSender};
+use wem_protocol::agent::message::Message;
 use wem_protocol::agent::run::QueuedInput;
 
 use crate::agent::ledger::InputCommand;
@@ -128,12 +129,12 @@ impl Session {
             return (!user_msg.trim().is_empty()).then_some(Message::user(user_msg));
         }
         let paths = self.materialize_uploads(attachments).await;
-        let mut content: Vec<wem_protocol::agent::message::ContentBlock> = Vec::new();
+        let mut content: Vec<wem_primitives::ContentBlock> = Vec::new();
         if !user_msg.trim().is_empty() {
-            content.push(wem_protocol::agent::message::ContentBlock::Text { text: user_msg });
+            content.push(wem_primitives::ContentBlock::Text { text: user_msg });
         }
         for p in paths {
-            content.push(wem_protocol::agent::message::ContentBlock::Image { path: p });
+            content.push(wem_primitives::ContentBlock::Image { path: p });
         }
         (!content.is_empty()).then_some(Message::user_blocks(
             MessageSender::new(MessageSender::USER),
@@ -144,7 +145,7 @@ impl Session {
     /// 附件物化：复制进会话数据目录（原路径可能被移动/删除，历史里的图要
     /// 长期可引用）。仅接受图片扩展名；失败的跳过
     async fn materialize_uploads(&self, attachments: &[String]) -> Vec<String> {
-        let dir = wem_protocol::paths::session_dir(&self.id).join("uploads");
+        let dir = wem_layout::session_dir(&self.id).join("uploads");
         if let Err(error) = tokio::fs::create_dir_all(&dir).await {
             // 静默返回空列表会让模型只看到文字、用户以为图已发出——留痕
             tracing::warn!(session = %self.id, %error, path = %dir.display(), "附件目录创建失败，图片附件被丢弃");
@@ -160,9 +161,7 @@ impl Session {
             else {
                 continue;
             };
-            if wem_protocol::agent::message::ContentBlock::image_media_type(&src.to_string_lossy())
-                .is_none()
-            {
+            if wem_primitives::ContentBlock::image_media_type(&src.to_string_lossy()).is_none() {
                 continue;
             }
             let dst = dir.join(format!("{}.{}", uuid::Uuid::new_v4().simple(), ext));
@@ -280,7 +279,7 @@ fn normalize_request_id(request_id: Option<String>) -> Option<String> {
 mod tests {
     use wem_protocol::agent::config::AgentConfig;
 
-    use crate::agent::sessions::manager::SessionManager;
+    use crate::agent::sessions::registry::SessionRegistry;
 
     /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 一条都不清（打断
     /// 只是让这一轮别跑了，排的话下一轮照发）；终止判定把两档一次取尽且保序
@@ -290,7 +289,7 @@ mod tests {
         use wem_protocol::agent::event::AgentRunState;
         use wem_protocol::agent::run::DeliveryMode;
 
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");

@@ -4,7 +4,7 @@
 //! 后端实现在 local.rs（本地 SenseVoice）与 openai.rs（HTTP），选型在 selection.rs。
 
 use wem_protocol::agent::audio::{
-    ActiveBackend, AudioConfig, AudioError, AudioStatus, AudioWire, TranscribeSegment,
+    ActiveBackend, AudioBackend, AudioConfig, AudioError, AudioStatus, TranscribeSegment,
 };
 
 use super::local;
@@ -32,7 +32,7 @@ pub async fn transcribe(
     }
     let provider = selection::select(cfg).ok_or(AudioError::NotConfigured)?;
     match provider.wire {
-        AudioWire::Openai => {
+        AudioBackend::Openai => {
             let key = resolve_api_key(&provider).ok_or_else(|| AudioError::MissingKey {
                 provider: provider.id.clone(),
             })?;
@@ -42,7 +42,7 @@ pub async fn transcribe(
             // 云端 API 返回整段文本，无分段/说话人——包装成单段统一形状
             Ok(vec![TranscribeSegment { speaker: 0, text }])
         }
-        AudioWire::Local => local::transcribe(&provider, audio)
+        AudioBackend::Local => local::transcribe(&provider, audio)
             .await
             .map_err(AudioError::Provider),
     }

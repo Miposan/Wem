@@ -918,8 +918,11 @@ impl DaemonApi for AgentClient {
             .await
     }
 
-    async fn folder_info(&self, dir: &str) -> Result<wem_protocol::folder::FolderInfo, String> {
-        self.rpc::<wem_protocol::folder::FolderInfo>(
+    async fn folder_info(
+        &self,
+        dir: &str,
+    ) -> Result<wem_protocol::folder_info::FolderInfo, String> {
+        self.rpc::<wem_protocol::folder_info::FolderInfo>(
             wem_protocol::rpc::methods::FOLDER_INFO,
             serde_json::json!({ "dir": dir }),
         )

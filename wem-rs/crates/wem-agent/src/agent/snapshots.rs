@@ -50,7 +50,7 @@ pub(crate) struct RestoreIntent {
 impl SnapshotStore {
     pub(crate) fn new(session_id: &str) -> Self {
         Self {
-            root: wem_protocol::paths::session_dir(session_id).join("snapshots"),
+            root: wem_layout::session_dir(session_id).join("snapshots"),
         }
     }
 
@@ -334,6 +334,6 @@ mod tests {
 
         // 清理
         std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(wem_protocol::paths::session_dir(&sid)).ok();
+        std::fs::remove_dir_all(wem_layout::session_dir(&sid)).ok();
     }
 }

@@ -19,7 +19,8 @@
 
 use std::collections::HashMap;
 
-use wem_protocol::agent::message::{ContentBlock, Message};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::message::Message;
 
 /// 允许折叠的只读检视类工具。
 ///
@@ -138,7 +139,7 @@ fn stub() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::agent::message::MessageSender;
+    use wem_primitives::MessageSender;
 
     use crate::agent::context::assembly::composer::{CompositionInput, compose};
 

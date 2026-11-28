@@ -584,7 +584,8 @@ impl TaskRegistry {
 pub fn interruption_notice(
     running: &[Arc<TaskRecord>],
 ) -> Option<wem_protocol::agent::message::Message> {
-    use wem_protocol::agent::message::{Message, MessageSender};
+    use wem_primitives::MessageSender;
+    use wem_protocol::agent::message::Message;
     if running.is_empty() {
         return None;
     }

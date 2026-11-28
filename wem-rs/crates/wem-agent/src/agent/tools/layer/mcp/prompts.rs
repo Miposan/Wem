@@ -323,7 +323,7 @@ mod tests {
             .and_then(|rest| rest.split(" — ").next())
             .expect("路径要写在结果里");
         assert_eq!(tokio::fs::read(path).await.unwrap(), b"png-bytes");
-        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&session)).await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session)).await;
     }
 
     /// 内嵌资源走资源那套：文本直出
@@ -372,7 +372,7 @@ mod tests {
             .unwrap();
         assert!(rendered.contains("binary content saved to"), "{rendered}");
         assert!(!rendered.contains("cGF5bG9hZA=="), "{rendered}");
-        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&session)).await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session)).await;
     }
 
     /// 参数名清单：必填的标出来，没有参数的模板不画蛇添足

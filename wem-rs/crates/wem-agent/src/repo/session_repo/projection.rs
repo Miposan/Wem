@@ -11,7 +11,8 @@
 
 use rusqlite::{Connection, params};
 
-use wem_protocol::agent::message::{ContentBlock, Message, MessageKind};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::message::{Message, MessageKind};
 use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
 use wem_protocol::agent::session::SessionSummary;
 use wem_protocol::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
@@ -660,13 +661,13 @@ pub fn list_session_summaries(
 /// 全局会话（folder 为空串）不参与——文件夹 = 有归属目录的会话活动。
 pub fn list_folders(
     conn: &Connection,
-) -> Result<Vec<wem_protocol::folder::FolderSummary>, rusqlite::Error> {
+) -> Result<Vec<wem_protocol::folder_info::FolderSummary>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT folder, COUNT(*), MAX(updated_at) FROM sessions \
          WHERE folder != '' GROUP BY folder ORDER BY MAX(updated_at) DESC",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(wem_protocol::folder::FolderSummary {
+        Ok(wem_protocol::folder_info::FolderSummary {
             folder: row.get(0)?,
             session_count: row.get::<_, i64>(1)? as u64,
             last_active: row.get(2)?,
@@ -682,7 +683,7 @@ mod tests {
     use super::super::append::{append, write_history};
     use super::*;
     use crate::agent::ledger::HistoryWrite;
-    use wem_protocol::agent::message::MessageSender;
+    use wem_primitives::MessageSender;
 
     /// 回退动作写下的装饰行：正文为空，不参与「视图里还剩哪些对话」的断言
     fn empty_notice() -> Message {

@@ -1,10 +1,10 @@
-//! WS 共享状态 — 持有内核执行中枢 SessionManager
+//! WS 共享状态 — 持有内核执行中枢 SessionRegistry
 //!
 //! 会话请求类型（CreateSessionRequest）在 wem-protocol。
 
 use std::sync::{Arc, RwLock};
 
-use wem_agent::agent::SessionManager;
+use wem_agent::agent::SessionRegistry;
 
 use crate::mcp_align::McpAligner;
 
@@ -19,9 +19,9 @@ pub(crate) struct AgentDefaults {
 
 /// WS 共享状态
 pub(crate) struct DaemonState {
-    pub session_manager: Arc<SessionManager>,
+    pub session_manager: Arc<SessionRegistry>,
     /// MCP 对齐的投递端：配置热重载与设置页保存只把最新期望投进来就返回，
-    /// 连接与发现的账由它背后那条循环付（McpManager 住在循环里）
+    /// 连接与发现的账由它背后那条循环付（McpRegistry 住在循环里）
     pub mcp_align: McpAligner,
     /// 会话默认值快照（启动时取一次；变更需重启）
     pub agent_defaults: Arc<RwLock<AgentDefaults>>,

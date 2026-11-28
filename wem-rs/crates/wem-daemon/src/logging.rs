@@ -16,7 +16,7 @@ const LOG_RETENTION_DAYS: u64 = 7;
 
 /// 初始化全局 tracing。必须在任何组件初始化之前调用（main 第一件事）。
 pub(crate) fn init() {
-    let dir = wem_protocol::paths::log_dir();
+    let dir = wem_layout::log_dir();
     let file_appender = tracing_appender::rolling::daily(&dir, "wem-daemon.log");
     let file_layer = tracing_subscriber::fmt::layer()
         .with_writer(file_appender)
@@ -25,7 +25,7 @@ pub(crate) fn init() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
 
-    let dev = wem_protocol::paths::is_dev();
+    let dev = wem_layout::is_dev();
     if dev {
         tracing_subscriber::registry()
             .with(filter)

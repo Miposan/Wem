@@ -138,8 +138,8 @@ mod tests {
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
 
-    use wem_agent::agent::SessionManager;
-    use wem_agent::agent::tools::{McpManager, ToolRegistry};
+    use wem_agent::agent::SessionRegistry;
+    use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
     use wem_protocol::jsonrpc::{Id, METHOD_NOT_FOUND, Request};
 
     use super::*;
@@ -152,9 +152,9 @@ mod tests {
     fn ws_state(home: &std::path::Path) -> WsState {
         WsState {
             daemon: Arc::new(crate::DaemonState {
-                session_manager: Arc::new(SessionManager::new()),
+                session_manager: Arc::new(SessionRegistry::new()),
                 mcp_align: crate::mcp_align::McpAligner::spawn(
-                    Arc::new(McpManager::new()),
+                    Arc::new(McpRegistry::new()),
                     Arc::new(ToolRegistry::new()),
                 ),
                 agent_defaults: Arc::new(RwLock::new(AgentDefaults::default())),

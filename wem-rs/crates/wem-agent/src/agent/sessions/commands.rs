@@ -12,16 +12,16 @@ use wem_protocol::agent::context::UserContext;
 use wem_protocol::agent::permission::ApprovalDecision;
 use wem_protocol::agent::snapshot::TaskOutputResult;
 
-use super::manager::SessionManager;
+use super::registry::SessionRegistry;
 use super::session::Session;
 use super::types::{ResolvePermissionError, SnapshotError, StartChatError, UpdateContextError};
 
 pub struct SessionCommandService<'a> {
-    manager: &'a SessionManager,
+    manager: &'a SessionRegistry,
 }
 
 impl<'a> SessionCommandService<'a> {
-    pub fn new(manager: &'a SessionManager) -> Self {
+    pub fn new(manager: &'a SessionRegistry) -> Self {
         Self { manager }
     }
 
@@ -41,7 +41,7 @@ impl<'a> SessionCommandService<'a> {
     }
 }
 
-impl SessionManager {
+impl SessionRegistry {
     // ─── 对外服务窗口（RPC / 直连的会话级入口）────────────
 
     pub async fn start_chat_stream(

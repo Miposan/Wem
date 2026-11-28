@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
+use wem_primitives::MessageSender;
 use wem_protocol::agent::config::main_agent_key;
 use wem_protocol::agent::event::{AgentEvent, AgentRunState};
-use wem_protocol::agent::message::{Message, MessageSender};
+use wem_protocol::agent::message::Message;
 use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
 
 use crate::agent::ledger::HistoryWrite;
@@ -444,14 +445,14 @@ impl Session {
 mod tests {
     use wem_protocol::agent::config::AgentConfig;
 
-    use crate::agent::sessions::manager::{SessionManager, SessionManagerConfig};
+    use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
     #[tokio::test]
     async fn rewind_point_binds_snapshot_and_restores_conversation()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mgr = SessionManager::with_db(
+        let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
-            SessionManagerConfig::default(),
+            SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
@@ -510,13 +511,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "changed");
 
         std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(wem_protocol::paths::session_dir(&id)).ok();
+        std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
         Ok(())
     }
 
     #[tokio::test]
     async fn rewind_rejects_running_conversation() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");

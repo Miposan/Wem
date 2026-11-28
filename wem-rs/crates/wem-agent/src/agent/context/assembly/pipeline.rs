@@ -292,10 +292,11 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
+    use wem_primitives::{ContentBlock, MessageSender};
     use wem_protocol::agent::config::AgentConfig;
     use wem_protocol::agent::context::ContextPolicy;
     use wem_protocol::agent::context::UserContext;
-    use wem_protocol::agent::message::{ContentBlock, MessageSender, ProviderMessage};
+    use wem_protocol::agent::message::ProviderMessage;
 
     use super::*;
     use crate::agent::ledger::{HistoryWrite, PersistFn};

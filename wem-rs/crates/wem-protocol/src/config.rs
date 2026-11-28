@@ -21,7 +21,7 @@ pub const DEFAULT_PORT: u16 = 6809;
 /// 错开端口互不误连（dev 探活连上旧 prod daemon 是最难排查的一类错乱）。
 /// WEM_PORT 仍然覆盖一切
 pub fn default_port() -> u16 {
-    if crate::paths::is_dev() {
+    if wem_layout::is_dev() {
         DEFAULT_PORT + 1
     } else {
         DEFAULT_PORT
@@ -231,9 +231,7 @@ impl Default for DatabaseConfig {
         // 固定放数据根：不管 daemon 从哪个目录被启动都读写同一个库
         // （否则 TUI 拉起的 daemon 和桌面端拉起的会各建各的库）
         Self {
-            path: crate::paths::default_db_path()
-                .to_string_lossy()
-                .into_owned(),
+            path: wem_layout::default_db_path().to_string_lossy().into_owned(),
         }
     }
 }

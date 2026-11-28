@@ -117,7 +117,7 @@ impl InboundSource {
     /// 来源与消息身份（类别 + 发送者）的对应只此一份：服务端落库与客户端
     /// 实时投影都从它取，两边不会各判各的
     pub fn message(&self, text: impl Into<String>) -> Message {
-        use crate::agent::message::{ContentBlock, MessageSender};
+        use wem_primitives::{ContentBlock, MessageSender};
         let text = text.into();
         match self {
             Self::User => Message::user_blocks(

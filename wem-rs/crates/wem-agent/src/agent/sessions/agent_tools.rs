@@ -569,7 +569,7 @@ impl Tool for SourceSetEnabled {
 
 // ─── 注册 ────────────────────────────────────────────────────
 
-/// 会话域的 agent 工具注册（SessionManager 装配尾部调用；control 在构造
+/// 会话域的 agent 工具注册（SessionRegistry 装配尾部调用；control 在构造
 /// 时捕获，不经 ToolContext——工具系统对子 agent 的知识为零）
 pub fn register_agent_tools(
     reg: &crate::agent::tools::ToolRegistry,

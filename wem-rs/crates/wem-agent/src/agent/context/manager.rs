@@ -6,11 +6,11 @@
 
 use std::sync::Arc;
 
-use wem_protocol::RequestUsage;
 use wem_protocol::agent::config::AgentConfig;
 use wem_protocol::agent::context::UserContext;
 use wem_protocol::agent::context::{CompactStatus, ContextPolicy};
 use wem_protocol::agent::message::Message;
+use wem_provider::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
 use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
@@ -369,7 +369,7 @@ impl ContextManager {
     }
 
     /// 计量校准：provider 返回真实 usage 时对账（估算漂移纠正）
-    pub(crate) fn calibrate(&mut self, usage: RequestUsage) {
+    pub(crate) fn calibrate(&mut self, usage: Usage) {
         self.usage.calibrate(
             usage.input_tokens,
             usage.output_tokens,
@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn stale_background_result_is_rejected_after_clear() {
         let mut cm = cm_with(ContextPolicy::default());
-        cm.calibrate(wem_protocol::RequestUsage {
+        cm.calibrate(Usage {
             input_tokens: 800,
             output_tokens: 10,
             ..Default::default()
@@ -913,7 +913,7 @@ mod tests {
     #[test]
     fn no_progress_counter_and_stall() {
         let mut cm = cm_with(ContextPolicy::default());
-        cm.calibrate(wem_protocol::RequestUsage {
+        cm.calibrate(Usage {
             input_tokens: 900,
             output_tokens: 10,
             ..Default::default()
@@ -927,7 +927,7 @@ mod tests {
         // 达上限后不再起任务（决策读到 Exhausted 就停手，不再「请求了再丢掉」）
         assert_eq!(cm.summary_gate(), decide::SummaryGate::Exhausted);
         // 用量降回线下：清零；用量已低，也不该再调度
-        cm.calibrate(wem_protocol::RequestUsage {
+        cm.calibrate(Usage {
             input_tokens: 100,
             output_tokens: 10,
             ..Default::default()
@@ -1055,7 +1055,7 @@ mod tests {
         ]);
         assert_eq!(cm.snapshot().used, 1_000);
         // provider 报得比估算多：锚点把占用抬到窗口上限
-        cm.calibrate(wem_protocol::RequestUsage {
+        cm.calibrate(Usage {
             input_tokens: 1_200,
             output_tokens: 10,
             ..Default::default()

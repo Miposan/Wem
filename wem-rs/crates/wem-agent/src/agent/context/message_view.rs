@@ -3,7 +3,8 @@
 //! 历史事实在 AgentMessageLog；这里只保存恢复、追加和折叠后的有效消息。
 //! 它不包含 system prompt 或工具声明，那些内容在 ModelContext 组装时加入。
 
-use wem_protocol::agent::message::{Message, MessageSender};
+use wem_primitives::MessageSender;
+use wem_protocol::agent::message::Message;
 
 #[derive(Default)]
 pub(crate) struct MessageView {

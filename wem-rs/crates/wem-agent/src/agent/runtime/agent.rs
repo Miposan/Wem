@@ -5,7 +5,7 @@
 //! （new 填 main、new_sub 填 sub + 剔除派发工具），执行（run）完全复用。
 //!
 //! 执行资源经 RuntimeDeps 注入（models/tools/execution/hooks/stats/event_tx/
-//! persist_fn），run 用它起 AgentLoop——不靠外部 SessionManager 装配。
+//! persist_fn），run 用它起 AgentLoop——不靠外部 SessionRegistry 装配。
 //!
 //! 数据侧的账本是 Session（历史可重放重建）；session_id 不挂这里——归属会话由
 //! Session 持有本对象表达，落盘键（流 id）是 AgentLoop 的字段；user_context 归

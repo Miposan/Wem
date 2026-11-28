@@ -33,10 +33,11 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use wem_protocol::RequestUsage;
-use wem_protocol::agent::message::{ContentBlock, ProviderMessage, Role};
+use wem_primitives::{ContentBlock, Role};
+use wem_protocol::agent::message::ProviderMessage;
 use wem_protocol::agent::provider::normalize_model;
 
+use crate::usage::Usage;
 use crate::{
     GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
 };
@@ -524,9 +525,9 @@ impl ResponseStreamState {
     }
 }
 
-fn response_usage(event: &Value) -> RequestUsage {
+fn response_usage(event: &Value) -> Usage {
     let usage = &event["response"]["usage"];
-    RequestUsage {
+    Usage {
         input_tokens: usage["input_tokens"].as_u64().unwrap_or(0) as u32,
         output_tokens: usage["output_tokens"].as_u64().unwrap_or(0) as u32,
         cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]

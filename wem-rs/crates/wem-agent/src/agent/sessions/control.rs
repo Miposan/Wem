@@ -2,7 +2,7 @@
 //!
 //! 工具执行时只有 session_id 字符串；这里做 id → 会话的解析，具体的池
 //! 操作在 Session（subagents.rs）。依赖倒置：tools 域只认 AgentControl 面，
-//! 不依赖会话域具体类型。持有会话集合的共享句柄（与 SessionManager 同源），
+//! 不依赖会话域具体类型。持有会话集合的共享句柄（与 SessionRegistry 同源），
 //! 构造期即可建立，无循环依赖
 
 use std::sync::Arc;

@@ -8,7 +8,8 @@ use crate::agent::tools::{
     HistoryQuery, HistoryRecord, HistorySearchHit, Tool, ToolContext, ToolResult, parse_tool_args,
     schema_for,
 };
-use wem_protocol::agent::message::{ContentBlock, Message};
+use wem_primitives::ContentBlock;
+use wem_protocol::agent::message::Message;
 
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 30;

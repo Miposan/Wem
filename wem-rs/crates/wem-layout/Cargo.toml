@@ -1,0 +1,12 @@
+[package]
+name = "wem-layout"
+version = "0.1.0"
+edition = "2024"
+
+# 机器环境层：wem 在这台机器上的目录怎么摆——数据根、会话目录、日志目录、
+# 配置路径、家目录与助手的默认工作区，以及文件夹的规范形态。它不是两端之间
+# 的契约，也不属于任何一方：agent、daemon、tui 三家共用同一份，所以依赖必须
+# 为零（只用标准库）。依赖清单里出现 wem-protocol、wem-agent 或 wem-provider，
+# 就说明它成了某一方的形状。
+
+[dependencies]

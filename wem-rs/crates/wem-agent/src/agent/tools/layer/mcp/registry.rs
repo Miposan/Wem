@@ -19,11 +19,11 @@ use crate::agent::tools::registry::{ToolOrigin, ToolRegistry};
 use super::capabilities::{self, Catalog};
 use super::transport::{McpChangeHandler, McpServiceHandle, McpTimeouts};
 
-// ─── McpManager — Manages MCP server connections ───────────────────
+// ─── McpRegistry — Manages MCP server connections ───────────────────
 
 /// MCP server 的连接管理：每个 server 一份连接态，按配置对齐，
 /// 并把发现到的工具整组装进注册表。
-pub struct McpManager {
+pub struct McpRegistry {
     /// 已连接的 server。只在启动对齐、热重载和清单刷新时读写；
     /// 网络等待一律在锁外
     servers: RwLock<Vec<(McpServerConfig, Arc<McpServiceHandle>)>>,
@@ -36,13 +36,13 @@ pub struct McpManager {
     timeouts: McpTimeouts,
 }
 
-impl Default for McpManager {
+impl Default for McpRegistry {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl McpManager {
+impl McpRegistry {
     pub fn new() -> Self {
         let (changes, change_rx) = mpsc::unbounded_channel();
         Self {
@@ -327,7 +327,7 @@ mod tests {
     #[tokio::test]
     async fn missing_env_variable_fails_the_server_with_its_name() {
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         let mut needs_token = config("needs-token", &[]);
         needs_token.env.insert(
             "MCP_TOKEN".to_string(),
@@ -358,7 +358,7 @@ mod tests {
     #[tokio::test]
     async fn failed_server_is_retried_and_its_reason_follows_the_config() {
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         let mut needs_token = config("needs-token", &[]);
         needs_token.env.insert(
             "MCP_TOKEN".to_string(),
@@ -408,7 +408,7 @@ mod tests {
     }
 
     /// 测试里用到的 handle：servers 是私有字段，同模块的测试直接读
-    fn handle_of(manager: &McpManager, name: &str) -> Option<Arc<McpServiceHandle>> {
+    fn handle_of(manager: &McpRegistry, name: &str) -> Option<Arc<McpServiceHandle>> {
         manager
             .servers
             .read()
@@ -443,10 +443,10 @@ mod tests {
         }
     }
 
-    fn manager_with_timeouts(timeouts: McpTimeouts) -> McpManager {
-        McpManager {
+    fn manager_with_timeouts(timeouts: McpTimeouts) -> McpRegistry {
+        McpRegistry {
             timeouts,
-            ..McpManager::new()
+            ..McpRegistry::new()
         }
     }
 
@@ -541,7 +541,7 @@ mod tests {
             return;
         }
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
 
         // 新加：连上并装进注册表
         let failures = manager.sync(&[echo_server("one", &[])], &registry).await;
@@ -638,7 +638,7 @@ mod tests {
             return;
         }
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         let failures = manager
             .sync(
                 &[echo_server("npm-style", &["-y", "@z_ai/mcp-server"])],
@@ -668,7 +668,7 @@ mod tests {
             return;
         }
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         let failures = manager.sync(&[echo_server("plain", &[])], &registry).await;
         assert!(failures.is_empty(), "{failures:?}");
 
@@ -695,7 +695,7 @@ mod tests {
             return;
         }
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         let failures = manager
             .sync(
                 &[echo_server("rich", &["--resources", "--pages=2"])],
@@ -742,7 +742,7 @@ mod tests {
             return;
         }
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         manager
             .sync(
                 &[echo_server("pages", &["--resources", "--pages=2"])],
@@ -776,7 +776,7 @@ mod tests {
             return;
         }
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         manager
             .sync(&[echo_server("res", &["--resources"])], &registry)
             .await;
@@ -811,14 +811,13 @@ mod tests {
             "二进制载荷".as_bytes()
         );
 
-        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&ctx.ident.session_id))
-            .await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.session_id)).await;
         manager.sync(&[], &registry).await;
     }
 
     /// 会话工具目录里唯一的落盘文件（用例把它当「这次 blob 落在哪」）
     fn blob_path(ctx: &ToolContext) -> std::path::PathBuf {
-        let dir = wem_protocol::paths::session_dir(&ctx.ident.session_id).join("tools");
+        let dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
         let mut entries = std::fs::read_dir(&dir)
             .unwrap_or_else(|error| panic!("落盘目录 {} 读不到: {error}", dir.display()));
         let path = entries
@@ -837,7 +836,7 @@ mod tests {
             return;
         }
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         manager
             .sync(&[echo_server("pr", &["--resources"])], &registry)
             .await;
@@ -880,7 +879,7 @@ mod tests {
             return;
         }
         let registry = ToolRegistry::new();
-        let manager = McpManager::new();
+        let manager = McpRegistry::new();
         let failures = manager
             .sync(
                 &[echo_server("endless", &["--resources", "--endless"])],
@@ -920,7 +919,7 @@ mod tests {
         }
         for face in ["resources", "prompts"] {
             let registry = Arc::new(ToolRegistry::new());
-            let manager = Arc::new(McpManager::new());
+            let manager = Arc::new(McpRegistry::new());
             manager.clone().spawn_refresh(registry.clone());
             let server = format!("notify-{face}");
             let notify = format!("--notify={face}");

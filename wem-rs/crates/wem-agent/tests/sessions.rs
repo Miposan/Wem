@@ -1,7 +1,7 @@
 //! 会话的端到端场景测试：从一句话进入，到工具执行、压缩、收尾，横跨多个模块。
 //!
 //! mock provider 按脚本吐事件（文本 / 工具调用 / 错误），装配完整
-//! SessionManager（内存 DB + mock 路由 + 真实工具集），从 start_chat 起步
+//! SessionRegistry（内存 DB + mock 路由 + 真实工具集），从 start_chat 起步
 //! 观察全链路：工具调用执行 → 结果回灌 → 收尾；超窗压缩重发；断流保全。
 //! 这些路径横跨 loop / executor / context / provider 四域，单测无覆盖。
 
@@ -12,10 +12,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
-use wem_agent::agent::sessions::{SessionManager, SessionManagerConfig};
-use wem_protocol::RequestUsage;
+use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_provider::{
     GenerationEvent, GenerationEventStream, ModelRegistry, Provider, ProviderConfig, ProviderError,
+    Usage,
 };
 
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
@@ -68,7 +68,7 @@ impl Provider for MockProvider {
         let step = self.steps.lock().unwrap().pop_front();
         let done = || {
             Ok(GenerationEvent::Done {
-                usage: RequestUsage {
+                usage: Usage {
                     input_tokens: 10,
                     output_tokens: 5,
                     ..Default::default()
@@ -136,11 +136,11 @@ impl Provider for MockProvider {
 
 // ─── 装配 ─────────────────────────────────────────────────────
 
-fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionManager> {
+fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionRegistry> {
     build_hub_with_ctx(provider, None)
 }
 
-fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<SessionManager> {
+fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<SessionRegistry> {
     build_hub_with_limits(provider, ctx, Default::default())
 }
 
@@ -148,7 +148,7 @@ fn build_hub_with_limits(
     provider: Arc<MockProvider>,
     ctx: Option<u32>,
     limits: wem_protocol::agent::context::ContextLimits,
-) -> Arc<SessionManager> {
+) -> Arc<SessionRegistry> {
     build_hub_with_models(provider, &["mock-1"], ctx, limits)
 }
 
@@ -158,7 +158,7 @@ fn build_hub_with_models(
     models: &[&str],
     ctx: Option<u32>,
     limits: wem_protocol::agent::context::ContextLimits,
-) -> Arc<SessionManager> {
+) -> Arc<SessionRegistry> {
     let mut info = wem_protocol::agent::provider::ProviderInfo::blank("mock");
     info.models = models
         .iter()
@@ -178,9 +178,9 @@ fn build_hub_with_models(
     let db = wem_agent::repo::init_memory_db();
     let tools = wem_agent::agent::tools::ToolRegistry::new();
     let hooks = wem_agent::agent::hooks::HookEngine::new(vec![]);
-    Arc::new(SessionManager::with_db(
+    Arc::new(SessionRegistry::with_db(
         db,
-        SessionManagerConfig {
+        SessionRegistryConfig {
             context_limits: limits,
             ..Default::default()
         },
@@ -471,7 +471,7 @@ fn work_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
+fn new_session(hub: &Arc<SessionRegistry>, dir: &std::path::Path) -> String {
     hub.create_session(wem_protocol::agent::config::AgentConfig {
         model: "mock-1".to_string(),
         working_dir: dir.to_path_buf(),
@@ -510,7 +510,7 @@ async fn drain_until_settled(
 
 /// 订阅一个会话主 agent 的实时事件，走对外的那条路：取事件流再订阅
 fn session_events(
-    hub: &SessionManager,
+    hub: &SessionRegistry,
     id: &str,
 ) -> tokio::sync::broadcast::Receiver<wem_protocol::agent::event::AgentStreamEvent> {
     hub.get_event_sender(id)
@@ -562,7 +562,7 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     assert!(restored.tokens.messages > 0);
 
     std::fs::remove_dir_all(dir).ok();
-    std::fs::remove_dir_all(wem_protocol::paths::session_dir(&id)).ok();
+    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
 }
 
 /// 工具调用全链路：模型吐 read_file 调用 → 真实执行 → 结果回灌 → 模型收尾

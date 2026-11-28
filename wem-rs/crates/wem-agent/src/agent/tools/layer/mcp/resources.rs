@@ -378,7 +378,7 @@ mod tests {
         assert!(path.ends_with(".png"), "后缀按 mime 取: {path}");
         assert_eq!(tokio::fs::read(path).await.unwrap(), b"payload");
 
-        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&session)).await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session)).await;
     }
 
     /// 解不开的 base64 是失败，不是一份数字节的文件
@@ -408,6 +408,6 @@ mod tests {
         let first = save_binary(&session, b"a", "bin").await.unwrap();
         let second = save_binary(&session, b"b", "bin").await.unwrap();
         assert_ne!(first, second);
-        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&session)).await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&session)).await;
     }
 }

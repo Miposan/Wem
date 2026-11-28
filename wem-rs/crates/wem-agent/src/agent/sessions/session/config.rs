@@ -284,11 +284,11 @@ impl Session {
 mod tests {
     use wem_protocol::agent::config::{AgentConfig, main_agent_key};
 
-    use crate::agent::sessions::manager::{SessionManager, SessionManagerConfig};
+    use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
     #[tokio::test]
     async fn source_set_enabled_updates_the_next_tool_surface() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         crate::agent::tools::test_support::install_optional_source(
             &mgr.tool_registry(),
             "demo",
@@ -336,7 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn source_set_enabled_rejects_core_and_schema_overflow() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         crate::agent::tools::test_support::install_optional_source(
             &mgr.tool_registry(),
             "demo",
@@ -370,9 +370,9 @@ mod tests {
     #[tokio::test]
     async fn config_update_changes_agent_state_without_writing_dialogue_log() {
         let db = crate::repo::init_memory_db();
-        let mgr = SessionManager::with_db(
+        let mgr = SessionRegistry::with_db(
             db.clone(),
-            SessionManagerConfig::default(),
+            SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),

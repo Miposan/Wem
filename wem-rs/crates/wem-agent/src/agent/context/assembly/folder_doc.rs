@@ -20,7 +20,7 @@ pub(crate) async fn load(working_dir: &Path) -> String {
     let mut parts: Vec<(PathBuf, String)> = Vec::new();
 
     // 用户级：数据根（~/.wem/AGENTS.md）——跨文件夹的用户偏好（「回答用中文」这类）
-    let user_doc = wem_protocol::paths::data_root().join("AGENTS.md");
+    let user_doc = wem_layout::data_root().join("AGENTS.md");
     if let Ok(text) = tokio::fs::read_to_string(&user_doc).await {
         parts.push((user_doc, text));
     }

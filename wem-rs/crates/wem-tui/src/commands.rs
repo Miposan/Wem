@@ -415,7 +415,7 @@ pub struct CustomCommand {
 fn custom_command_dirs(working_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     vec![
         working_dir.join(".wem").join("commands"),
-        wem_protocol::paths::data_root().join("commands"),
+        wem_layout::data_root().join("commands"),
     ]
 }
 

@@ -129,6 +129,23 @@ pub fn config_path() -> PathBuf {
     data_root().join(CONFIG_FILE_NAME)
 }
 
+// ─── wem 的家目录 ─────────────────────────────────────────────
+
+/// wem 全局配置目录（~/.wem；多端一致的 USERPROFILE/HOME 解析）
+pub fn wem_home() -> PathBuf {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join(".wem")
+}
+
+/// 全局助手的默认工作区（~/.wem/workspace；相对路径的草稿/临时产物落点，
+/// 绝对路径仍可自由触达任意位置——工具层无目录硬限制）
+pub fn assistant_working_dir() -> PathBuf {
+    wem_home().join("workspace")
+}
+
 // Tests
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use super::daemon_api::{DaemonApi, SessionLoadError, StartChatRequest};
-use wem_agent::agent::SessionManager;
+use wem_agent::agent::SessionRegistry;
 use wem_protocol::agent::event::AgentEvent;
 use wem_protocol::agent::permission::ApprovalDecision;
 use wem_protocol::agent::rewind::RewindPoint;
@@ -22,11 +22,11 @@ use wem_protocol::agent::stats::StatsSnapshot;
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存库）
 pub struct MemoryDaemon {
-    runtime: Arc<SessionManager>,
+    runtime: Arc<SessionRegistry>,
 }
 
 impl MemoryDaemon {
-    pub fn new(runtime: Arc<SessionManager>) -> Self {
+    pub fn new(runtime: Arc<SessionRegistry>) -> Self {
         Self { runtime }
     }
 }
@@ -232,7 +232,10 @@ impl DaemonApi for MemoryDaemon {
         Ok(self.runtime.stats())
     }
 
-    async fn folder_info(&self, dir: &str) -> Result<wem_protocol::folder::FolderInfo, String> {
+    async fn folder_info(
+        &self,
+        dir: &str,
+    ) -> Result<wem_protocol::folder_info::FolderInfo, String> {
         // 内存替身直接调内核采集（与 daemon 同一份实现，不 mock）
         let path = std::path::PathBuf::from(dir);
         let (name, (git_branch, git_dirty)) = tokio::task::spawn_blocking(move || {
@@ -243,7 +246,7 @@ impl DaemonApi for MemoryDaemon {
         })
         .await
         .map_err(|e| e.to_string())?;
-        Ok(wem_protocol::folder::FolderInfo {
+        Ok(wem_protocol::folder_info::FolderInfo {
             name,
             git_branch,
             git_dirty,

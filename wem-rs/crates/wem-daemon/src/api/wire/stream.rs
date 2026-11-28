@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use wem_agent::agent::SessionManager;
+use wem_agent::agent::SessionRegistry;
 use wem_protocol::agent::event::AgentStreamEvent;
 use wem_protocol::jsonrpc::{Id, Response};
 use wem_protocol::rpc::notifications;
@@ -110,7 +110,7 @@ impl ConnectionSubscriptions {
 /// 先补发。取不到就不补，水位回到快照的那一条，客户端按快照重建。
 /// 交回的是水位、要补发的事件、以及有没有续传上（续传上了记的是从第几条之后）
 async fn resume_or_snapshot(
-    sessions: &Arc<SessionManager>,
+    sessions: &Arc<SessionRegistry>,
     session_id: &str,
     agent_id: &str,
     since: Option<&Value>,
@@ -470,7 +470,7 @@ async fn forward_agent_events(
 
 async fn forward_session_metadata(
     mut changes: broadcast::Receiver<String>,
-    sessions: Arc<SessionManager>,
+    sessions: Arc<SessionRegistry>,
     session_id: String,
     sink: WsSink,
     closed: CancellationToken,
@@ -501,7 +501,7 @@ async fn forward_session_metadata(
 
 /// 推一条当前会话元数据（全量投影：名册 + 队列 + 工具面代际）。
 /// 返回 false = 连接已断，转发任务该退出
-async fn push_metadata(sessions: &SessionManager, session_id: &str, sink: &WsSink) -> bool {
+async fn push_metadata(sessions: &SessionRegistry, session_id: &str, sink: &WsSink) -> bool {
     let Some(session) = sessions.get_session(session_id) else {
         // 会话已不在内存：没有可推的内容，订阅继续等着（它可能被重新装载）
         return true;
@@ -516,7 +516,7 @@ async fn push_metadata(sessions: &SessionManager, session_id: &str, sink: &WsSin
 /// session.send 的启动端：成功即返回（事件经每连接的转发任务推送）；
 /// 启动失败（busy / 重复请求等）以 agent.error 通知回发起连接。
 pub(crate) async fn push_chat(
-    runtime: Arc<SessionManager>,
+    runtime: Arc<SessionRegistry>,
     session_id: &str,
     message: String,
     request_id: Option<String>,
@@ -613,7 +613,7 @@ mod tests {
     use super::{SnapshotWatermark, forward_agent_events, push_metadata};
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
-    use wem_agent::agent::SessionManager;
+    use wem_agent::agent::SessionRegistry;
     use wem_protocol::agent::event::{AgentEvent, AgentStreamEvent};
 
     fn stream_event(epoch: &str, seq: u64) -> AgentStreamEvent {
@@ -733,7 +733,7 @@ mod tests {
     /// 名册落后时的补偿是「重推全量」：客户端收到的是完整投影，不是增量
     #[tokio::test]
     async fn metadata_push_is_full_projection() {
-        let sessions = SessionManager::new();
+        let sessions = SessionRegistry::new();
         let session_id = sessions
             .create_session(wem_protocol::agent::config::AgentConfig::default())
             .expect("建会话");

@@ -177,11 +177,11 @@ impl Session {
 mod tests {
     use wem_protocol::agent::config::AgentConfig;
 
-    use crate::agent::sessions::manager::SessionManager;
+    use crate::agent::sessions::registry::SessionRegistry;
 
     #[tokio::test]
     async fn task_notice_is_consumed_only_by_owning_session() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let first = mgr
             .create_session(AgentConfig::default())
             .expect("create first session");
@@ -235,7 +235,7 @@ mod tests {
     /// 不广播 SystemNotice，人类不想在对话里读到这类噪音
     #[tokio::test]
     async fn machine_notices_stay_out_of_chat_events() {
-        let mgr = SessionManager::new();
+        let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
