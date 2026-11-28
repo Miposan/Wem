@@ -13,7 +13,7 @@
 //! 历史：需要时用 history_search 检索。
 
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 use crate::agent::context::message_view::MessageFold;
 use crate::agent::context::metering::usage::estimate_tokens;

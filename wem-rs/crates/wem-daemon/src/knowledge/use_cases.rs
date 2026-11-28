@@ -5,7 +5,7 @@ use std::sync::Arc;
 use wem_knowledge::editing::{self, OpError};
 use wem_knowledge::index::DocEntry;
 use wem_knowledge::index::rows::RefKind;
-use wem_protocol::knowledge::{
+use wem_protocol::wire::knowledge::{
     AssetsPutResult, Backlink, BlockChange, BlockLookup, BlockNode, DocTree, DocumentSnapshot,
     DocumentSummary, Position, SearchHit,
 };

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use wem_protocol::knowledge::AssetsPutParams;
+use wem_protocol::wire::knowledge::AssetsPutParams;
 
 use crate::api::error::AppError;
 use crate::api::wire::reply::{decode, decode_base64, to_value};

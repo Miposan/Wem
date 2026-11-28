@@ -9,6 +9,9 @@
  */
 import type { Backlink } from './generated/Backlink'
 import type { BlockLookup } from './generated/BlockLookup'
+import type { BlockSearch } from './generated/BlockSearch'
+import type { DocumentChangeNotification } from './generated/DocumentChangeNotification'
+import type { DocumentList } from './generated/DocumentList'
 import { rpcMethods, rpcNotifications } from './generated/rpcMethods'
 import { RpcError, wsClient } from './ws'
 import type {
@@ -56,7 +59,7 @@ export function closeWorkspace(workspace: string): Promise<void> {
 /** 工作空间里的全部文档，按所在的路径排。 */
 export function listDocuments(workspace: string): Promise<DocumentSummary[]> {
   return wsClient
-    .rpc<{ documents: DocumentSummary[] }>(rpcMethods.documents_list, { workspace })
+    .rpc<DocumentList>(rpcMethods.documents_list, { workspace })
     .then((result) => result.documents)
 }
 
@@ -199,17 +202,14 @@ export function searchBlocks(
   limit?: number,
 ): Promise<SearchHit[]> {
   return wsClient
-    .rpc<{ hits: SearchHit[] }>(rpcMethods.blocks_search, { workspace, query, doc_id: docId, limit })
+    .rpc<BlockSearch>(rpcMethods.blocks_search, { workspace, query, doc_id: docId, limit })
     .then((result) => result.hits)
 }
 
 // ─── 通知 ────────────────────────────────────────────────────────
 
 /** document.changed 和 document.deleted 带的参数：哪个工作空间里的哪一篇。 */
-export interface DocumentEvent {
-  workspace: string
-  doc_id: string
-}
+export type DocumentEvent = DocumentChangeNotification
 
 export function isDocumentEvent(params: unknown): params is DocumentEvent {
   if (typeof params !== 'object' || params === null) return false

@@ -12,9 +12,9 @@ use wem_agent::agent::hooks::HookEngine;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
-use wem_protocol::agent::event::{QuestionOption, UserQuestion};
-use wem_protocol::agent::provider::{ModelInfo, ProviderInfo, WireApi};
-use wem_protocol::agent::session::{RosterEntry, SessionRoster};
+use wem_protocol::settings::{ModelInfo, ProviderInfo, WireApi};
+use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
 use wem_provider::ModelRegistry;
 
 use crate::app::App;

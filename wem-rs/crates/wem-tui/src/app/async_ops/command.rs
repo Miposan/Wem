@@ -2,12 +2,12 @@
 
 use std::path::PathBuf;
 
-use wem_protocol::agent::event::QuestionReply;
-use wem_protocol::agent::permission::ApprovalDecision;
-use wem_protocol::agent::rewind::RewindPoint;
-use wem_protocol::agent::session::{CreateSessionRequest, SessionSnapshot, SessionSummary};
-use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
-use wem_protocol::agent::stats::StatsSnapshot;
+use wem_protocol::wire::agent::event::QuestionReply;
+use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::rewind::RewindPoint;
+use wem_protocol::wire::agent::session::{CreateSessionRequest, SessionSnapshot, SessionSummary};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+use wem_protocol::wire::agent::stats::StatsSnapshot;
 
 use crate::app::ObserveTarget;
 use crate::daemon_api::SessionLoadError;
@@ -416,7 +416,7 @@ pub(crate) enum CommandOutcome {
     RewindPointsLoaded(Result<Vec<RewindPoint>, String>),
     RewindApplied(Result<(), String>),
     StatsLoaded(Result<StatsSnapshot, String>),
-    PermissionsLoaded(Result<wem_protocol::agent::permission::PermissionSnapshot, String>),
+    PermissionsLoaded(Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String>),
     CompactionFinished(Result<(), String>),
     DiffFinished(Option<String>),
     AgentConfigLoaded(Result<serde_json::Value, String>),
@@ -434,7 +434,7 @@ pub(crate) enum CommandOutcome {
         result: Result<AgentHistoryPage, String>,
     },
     OlderHistoryLoaded(Result<AgentHistoryPage, String>),
-    ContextSnapshotLoaded(Result<wem_protocol::agent::context::ContextSnapshot, String>),
+    ContextSnapshotLoaded(Result<wem_protocol::wire::agent::context::ContextSnapshot, String>),
     TaskOutputLoaded {
         task_id: String,
         result: Result<TaskOutputResult, String>,

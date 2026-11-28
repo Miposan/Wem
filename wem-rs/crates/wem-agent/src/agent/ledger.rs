@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use wem_protocol::agent::message::Message;
-use wem_protocol::agent::run::RunEnded;
+use wem_protocol::wire::agent::message::Message;
+use wem_protocol::wire::agent::run::RunEnded;
 
 /// 写入历史时使用的命令。Message 和 HistoryAction 分别路由到各自存储。
 #[derive(Debug, Clone)]
@@ -37,7 +37,7 @@ pub(crate) enum HistoryWrite {
 pub(crate) enum InputCommand {
     Enqueue {
         id: String,
-        delivery: wem_protocol::agent::run::DeliveryMode,
+        delivery: wem_protocol::wire::agent::run::DeliveryMode,
         message: Message,
     },
     Claim {

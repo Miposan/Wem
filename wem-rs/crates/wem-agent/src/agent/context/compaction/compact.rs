@@ -9,7 +9,8 @@
 use tokio::time::{Duration, timeout};
 
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::message::{Message, MessageKind, ProviderMessage};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
+use wem_provider::ProviderMessage;
 
 use super::unit::select_compact_split;
 use crate::agent::context::ContextManager;

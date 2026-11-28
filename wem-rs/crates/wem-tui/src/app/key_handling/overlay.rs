@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::permission::ApprovalDecision;
 
 use crate::app::{App, AppPhase, OverlayKind};
 
@@ -241,24 +241,24 @@ mod tests {
     use crate::app::Modal;
     use crate::test_support::{ctrl, key, test_app};
 
-    fn context_snapshot() -> wem_protocol::agent::context::ContextSnapshot {
-        wem_protocol::agent::context::ContextSnapshot {
+    fn context_snapshot() -> wem_protocol::wire::agent::context::ContextSnapshot {
+        wem_protocol::wire::agent::context::ContextSnapshot {
             session_id: "session-1".into(),
             agent_id: "main".into(),
             model: "test".into(),
             entries: vec![
-                wem_protocol::agent::context::ContextEntry::System("system".into()),
-                wem_protocol::agent::context::ContextEntry::Message(
-                    wem_protocol::agent::message::Message::user("问题"),
+                wem_protocol::wire::agent::context::ContextEntry::System("system".into()),
+                wem_protocol::wire::agent::context::ContextEntry::Message(
+                    wem_protocol::wire::agent::message::Message::user("问题"),
                 ),
             ],
-            stats: wem_protocol::agent::context::ContextEntryStats {
+            stats: wem_protocol::wire::agent::context::ContextEntryStats {
                 environment_count: 1,
                 message_count: 1,
-                message_by_kind: vec![(wem_protocol::agent::message::MessageKind::User, 1)],
+                message_by_kind: vec![(wem_protocol::wire::agent::message::MessageKind::User, 1)],
                 message_by_sender: vec![("user".into(), 1)],
             },
-            tokens: wem_protocol::agent::context::ContextTokenUsage {
+            tokens: wem_protocol::wire::agent::context::ContextTokenUsage {
                 system: 2,
                 tools: 0,
                 runtime: 0,
@@ -268,7 +268,7 @@ mod tests {
                 budget: 100,
                 tools_over_budget: false,
             },
-            compact: wem_protocol::agent::context::CompactStatus::Idle,
+            compact: wem_protocol::wire::agent::context::CompactStatus::Idle,
             last_usage: Default::default(),
             recent_usage: Vec::new(),
         }
@@ -356,7 +356,7 @@ mod tests {
             "shell_exec".into(),
             serde_json::json!({}),
             "需要确认".into(),
-            wem_protocol::agent::permission::DecisionReason::Default,
+            wem_protocol::wire::agent::permission::DecisionReason::Default,
             vec![],
         ));
         app.handle_approval_key(key(KeyCode::Enter));
@@ -374,7 +374,7 @@ mod tests {
             "shell_exec".into(),
             serde_json::json!({"command": "rm -rf /tmp/x"}),
             "需要确认".into(),
-            wem_protocol::agent::permission::DecisionReason::Default,
+            wem_protocol::wire::agent::permission::DecisionReason::Default,
             vec![],
         );
         ctx.shown_at = Instant::now() - std::time::Duration::from_secs(1);

@@ -10,15 +10,15 @@ use tokio::sync::broadcast;
 
 use super::daemon_api::{DaemonApi, SessionLoadError, StartChatRequest};
 use wem_agent::agent::SessionRegistry;
-use wem_protocol::agent::event::AgentEvent;
-use wem_protocol::agent::permission::ApprovalDecision;
-use wem_protocol::agent::rewind::RewindPoint;
-use wem_protocol::agent::session::{
+use wem_protocol::wire::agent::event::AgentEvent;
+use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::rewind::RewindPoint;
+use wem_protocol::wire::agent::session::{
     CreateSessionRequest, SessionRoster, SessionSnapshot, SessionSummary,
 };
-use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
 
-use wem_protocol::agent::stats::StatsSnapshot;
+use wem_protocol::wire::agent::stats::StatsSnapshot;
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存库）
 pub struct MemoryDaemon {
@@ -77,7 +77,7 @@ impl DaemonApi for MemoryDaemon {
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::agent::event::QuestionReply,
+        reply: wem_protocol::wire::agent::event::QuestionReply,
     ) -> Result<(), String> {
         self.runtime
             .resolve_question(session_id, reply)
@@ -198,7 +198,7 @@ impl DaemonApi for MemoryDaemon {
         &self,
         session_id: &str,
         agent_id: &str,
-    ) -> Result<wem_protocol::agent::context::ContextSnapshot, String> {
+    ) -> Result<wem_protocol::wire::agent::context::ContextSnapshot, String> {
         self.runtime
             .get_session(session_id)
             .ok_or_else(|| format!("session {session_id} 不存在"))?
@@ -209,7 +209,7 @@ impl DaemonApi for MemoryDaemon {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::agent::context::UserContext,
+        context: &wem_protocol::wire::agent::context::UserContext,
     ) -> Result<(), String> {
         self.runtime
             .update_user_context(session_id, context.clone())
@@ -235,7 +235,7 @@ impl DaemonApi for MemoryDaemon {
     async fn folder_info(
         &self,
         dir: &str,
-    ) -> Result<wem_protocol::folder_info::FolderInfo, String> {
+    ) -> Result<wem_protocol::wire::folder_info::FolderInfo, String> {
         // 内存替身直接调内核采集（与 daemon 同一份实现，不 mock）
         let path = std::path::PathBuf::from(dir);
         let (name, (git_branch, git_dirty)) = tokio::task::spawn_blocking(move || {
@@ -246,7 +246,7 @@ impl DaemonApi for MemoryDaemon {
         })
         .await
         .map_err(|e| e.to_string())?;
-        Ok(wem_protocol::folder_info::FolderInfo {
+        Ok(wem_protocol::wire::folder_info::FolderInfo {
             name,
             git_branch,
             git_dirty,
@@ -256,7 +256,7 @@ impl DaemonApi for MemoryDaemon {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String> {
+    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String> {
         self.runtime.list_permissions(session_id).await
     }
 

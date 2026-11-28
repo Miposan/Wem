@@ -9,8 +9,9 @@
 //! 应用层认识 state（进程内状态）与下层 crate。
 //!
 //! - api — 接入层：/ws 的线上形状与唯一的 method → 处理函数路由表
-//! - knowledge / settings / config_file / config_watcher / mcp_align — 应用层：
-//!   用例入口、设置落盘、配置的构建与提交、MCP 对齐的后台调度
+//! - knowledge / settings / config_file / config_validate / config_secrets /
+//!   config_watcher / mcp_align — 应用层：用例入口、设置落盘、配置的构建与提交、
+//!   写配置前的取值校验与打码判定、MCP 对齐的后台调度
 //! - state / init / server / retirement / logging / process_lifetime — 进程与
 //!   连接的装配、监听、退休、日志与子进程收尾
 //! - daemon_main — 服务模式入口（wem 主二进制的 wem daemon 子命令调用）
@@ -26,6 +27,8 @@ pub mod daemon_main;
 
 mod api;
 mod config_file;
+mod config_secrets;
+mod config_validate;
 mod config_watcher;
 mod init;
 mod knowledge;

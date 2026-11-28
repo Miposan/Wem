@@ -5,9 +5,10 @@
 
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use wem_protocol::knowledge::{
+use wem_protocol::wire::ack::Ack;
+use wem_protocol::wire::knowledge::{
     WorkspacesCloseParams, WorkspacesListResult, WorkspacesOpenParams, WorkspacesOpenResult,
 };
 
@@ -46,7 +47,7 @@ pub(crate) fn close(params: &Value, knowledge: &Knowledge) -> Result<Value, AppE
             p.workspace
         )));
     }
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 #[cfg(test)]

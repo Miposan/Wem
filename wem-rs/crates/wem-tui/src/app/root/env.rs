@@ -51,9 +51,9 @@ pub struct EnvInfo {
     pub context_used: u32,
     pub context_max: u32,
     /// 后台压缩状态（Usage 事件携带；/status 展示）
-    pub compact: wem_protocol::agent::context::CompactStatus,
+    pub compact: wem_protocol::wire::agent::context::CompactStatus,
     /// 按来源分账（Usage 事件携带；/status 展示「上下文被什么吃掉了」）
-    pub by_kind: Vec<(wem_protocol::agent::message::MessageKind, u32)>,
+    pub by_kind: Vec<(wem_protocol::wire::agent::message::MessageKind, u32)>,
     /// 最近一次请求的用量（/status「上一轮请求」行）
     pub last_request: Option<LastRequestUsage>,
     /// 界面主题名（tui-state.json 持久；空 = 默认）
@@ -66,7 +66,7 @@ impl EnvInfo {
     pub fn new(
         model: String,
         working_dir: PathBuf,
-        ws: wem_protocol::folder_info::FolderInfo,
+        ws: wem_protocol::wire::folder_info::FolderInfo,
         theme_name: String,
     ) -> Self {
         Self {
@@ -79,13 +79,13 @@ impl EnvInfo {
             total_output_tokens: 0,
             total_cached_input_tokens: 0,
             context_used: 0,
-            compact: wem_protocol::agent::context::CompactStatus::Idle,
+            compact: wem_protocol::wire::agent::context::CompactStatus::Idle,
             by_kind: Vec::new(),
             last_request: None,
             theme_name,
             // 初始用全局默认窗口：新会话首帧就能显示 ctx%（后续 Usage 事件
             // 校准为模型真实窗口——loop_runner 每轮按模型声明重算后广播）
-            context_max: wem_protocol::agent::context::DEFAULT_MAX_CONTEXT_TOKENS,
+            context_max: wem_protocol::wire::agent::context::DEFAULT_MAX_CONTEXT_TOKENS,
         }
     }
 
@@ -96,8 +96,8 @@ impl EnvInfo {
         self.total_output_tokens = 0;
         self.total_cached_input_tokens = 0;
         self.context_used = 0;
-        self.context_max = wem_protocol::agent::context::DEFAULT_MAX_CONTEXT_TOKENS;
-        self.compact = wem_protocol::agent::context::CompactStatus::Idle;
+        self.context_max = wem_protocol::wire::agent::context::DEFAULT_MAX_CONTEXT_TOKENS;
+        self.compact = wem_protocol::wire::agent::context::CompactStatus::Idle;
         self.by_kind.clear();
         self.last_request = None;
     }
@@ -161,7 +161,7 @@ mod tests {
             total_cached_input_tokens: 0,
             context_used: 0,
             context_max: 1,
-            compact: wem_protocol::agent::context::CompactStatus::Idle,
+            compact: wem_protocol::wire::agent::context::CompactStatus::Idle,
             by_kind: Vec::new(),
             last_request: None,
             theme_name: String::new(),

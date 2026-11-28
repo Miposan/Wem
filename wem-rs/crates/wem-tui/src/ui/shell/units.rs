@@ -253,7 +253,7 @@ mod tests {
     #[tokio::test]
     async fn task_row_renders_on_second_line_with_owner() {
         use crate::app::ObserveTarget;
-        use wem_protocol::agent::session::{RosterEntry, SessionRoster};
+        use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
 
         let mut app = crate::test_support::test_app().await;
         let entry = |id: &str, name: &str, status: &str| RosterEntry {

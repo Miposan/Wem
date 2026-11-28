@@ -5,7 +5,7 @@
 //! tool_use/tool_result。这里把有效消息派生成原子工作单元，压缩只落在单元间。
 
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 use crate::agent::context::metering::usage::estimate_tokens;
 

@@ -22,7 +22,10 @@ fn mask_secret(v: &mut Value) {
             .into_iter()
             .rev()
             .collect();
-        *v = Value::String(format!("{}{tail}", wem_protocol::config::MASKED_KEY_PREFIX));
+        *v = Value::String(format!(
+            "{}{tail}",
+            wem_protocol::settings::MASKED_KEY_PREFIX
+        ));
     }
 }
 
@@ -59,7 +62,7 @@ pub(crate) fn restore_api_keys(new_providers: &mut [Value], old_section: &Value)
             continue;
         };
         match p.get("api_key").and_then(|k| k.as_str()) {
-            Some(k) if wem_protocol::config::is_masked_key(k) => {
+            Some(k) if crate::config_secrets::is_masked_key(k) => {
                 let old_key = old_list
                     .and_then(|arr| {
                         arr.iter()
@@ -99,7 +102,7 @@ pub(crate) fn restore_mcp_secrets(servers: &mut Value, old_section: &Value) -> R
             for (key, value) in map.iter_mut() {
                 if !value
                     .as_str()
-                    .is_some_and(wem_protocol::config::is_masked_key)
+                    .is_some_and(crate::config_secrets::is_masked_key)
                 {
                     continue;
                 }

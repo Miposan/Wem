@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-pub use wem_protocol::agent::hooks::{HookConfig, HookEvent};
+use wem_protocol::settings::{HookConfig, HookEvent};
 
 /// 单个 hook 的超时（脚本挂死的防线）
 const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);

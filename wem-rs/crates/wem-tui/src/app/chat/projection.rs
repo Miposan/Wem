@@ -11,7 +11,7 @@
 //! 这类漂移在结构上不可能再发生。
 
 use wem_primitives::{ContentBlock, MessageSender};
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 use super::ChatEntry;
 

@@ -8,6 +8,9 @@
  *   还原已存真值，空串 = 清掉明文 key；写完 daemon 热重载
  * - agent.provider.models：用表单当前地址与协议探测模型列表（兼作连通测试）
  */
+import type { AgentSection } from '../generated/AgentSection'
+import type { ProviderModels } from '../generated/ProviderModels'
+import { MASKED_KEY_PREFIX } from '../generated/protocolConstants'
 import { rpcMethods } from '../generated/rpcMethods'
 import { settingsRpc } from './settingsBridge'
 
@@ -19,9 +22,6 @@ export const WIRE_OPTIONS = [
 ] as const
 
 export type Wire = (typeof WIRE_OPTIONS)[number]['value']
-
-/** 打码 key 的前缀（config.rs 的 MASKED_KEY_PREFIX） */
-const MASKED_PREFIX = '***'
 
 /** agent.max_tokens 缺省值（AgentSettings::default 的 16384） */
 const DEFAULT_MAX_TOKENS = 16384
@@ -128,7 +128,7 @@ function parseProvider(value: unknown): ProviderForm {
     wire: parseWire(str(obj.wire)),
     apiKey: '',
     clearKey: false,
-    savedMask: apiKey.startsWith(MASKED_PREFIX) ? apiKey : null,
+    savedMask: apiKey.startsWith(MASKED_KEY_PREFIX) ? apiKey : null,
     envKey: str(obj.env_key),
     models: parseModels(obj.models),
     raw: { ...obj },
@@ -227,7 +227,7 @@ export function validateSettings(form: SettingsForm): string | null {
 // ─── 三个后端调用 ──────────────────────────────────────────────
 
 export async function readSettings(): Promise<SettingsForm> {
-  const result = await settingsRpc<{ agent?: unknown }>(rpcMethods.agent_config_read)
+  const result = await settingsRpc<AgentSection>(rpcMethods.agent_config_read)
   return parseAgentConfig(result.agent)
 }
 
@@ -238,7 +238,7 @@ export async function saveSettings(form: SettingsForm): Promise<SettingsForm> {
 }
 
 export async function probeModels(provider: ProviderForm): Promise<string[]> {
-  const result = await settingsRpc<{ models?: string[] }>(rpcMethods.agent_provider_models, {
+  const result = await settingsRpc<ProviderModels>(rpcMethods.agent_provider_models, {
     provider: {
       id: provider.id.trim(),
       wire: provider.wire,

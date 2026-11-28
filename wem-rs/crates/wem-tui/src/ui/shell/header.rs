@@ -240,9 +240,9 @@ mod tests {
         (0..100).map(|x| buf[(x, 0)].symbol()).collect()
     }
 
-    fn roster_with_sub(model: &str) -> wem_protocol::agent::session::SessionRoster {
+    fn roster_with_sub(model: &str) -> wem_protocol::wire::agent::session::SessionRoster {
         let entry =
-            |id: &str, status: &str, model: &str| wem_protocol::agent::session::RosterEntry {
+            |id: &str, status: &str, model: &str| wem_protocol::wire::agent::session::RosterEntry {
                 id: id.into(),
                 agent_id: Some(id.into()),
                 name: "修复登录".into(),
@@ -251,7 +251,7 @@ mod tests {
                 model: model.into(),
                 running_tasks: 0,
             };
-        wem_protocol::agent::session::SessionRoster {
+        wem_protocol::wire::agent::session::SessionRoster {
             main_agent: entry("main", "idle", "main-model"),
             sub_agents: vec![entry("s1", "running", model)],
             tasks: Vec::new(),

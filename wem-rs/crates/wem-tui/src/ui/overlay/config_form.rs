@@ -305,7 +305,10 @@ fn render_edit(f: &mut Frame, app: &App) {
     field(FieldRow::Name, "显示名", &p.name, None, &mut lines);
     field(FieldRow::Wire, "协议", &p.wire, Some("←→ 切换"), &mut lines);
     field(FieldRow::BaseUrl, "接口地址", &p.base_url, None, &mut lines);
-    let key_note = if wem_protocol::config::is_masked_key(&p.api_key) {
+    let key_note = if p
+        .api_key
+        .starts_with(wem_protocol::settings::MASKED_KEY_PREFIX)
+    {
         Some("已保存（Enter 输入新值）")
     } else if p.api_key.is_empty() {
         Some("未设置（清空=用环境变量）")

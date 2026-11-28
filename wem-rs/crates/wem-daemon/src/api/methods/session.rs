@@ -1,10 +1,18 @@
 //! session.*：会话内的操作——聊天、审批与提问、回退、任务、检索、上下文。
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use wem_protocol::agent::context::UserContext;
-use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::wire::ack::Ack;
+use wem_protocol::wire::agent::context::UserContext;
+use wem_protocol::wire::agent::edit_snapshots::{EditSnapshot, EditSnapshotFile, SessionSnapshots};
+use wem_protocol::wire::agent::files::SessionFiles;
+use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::rewind::RewindOutcome;
+use wem_protocol::wire::agent::run::DequeuedInput;
+use wem_protocol::wire::agent::session::SessionSearch;
+use wem_protocol::wire::agent::snapshot::TaskStopped;
+use wem_protocol::wire::commands::CommandList;
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
@@ -24,7 +32,7 @@ struct ChatParams {
     request_id: Option<String>,
     /// 忙时投递模式（缺省 follow_up）；空闲时忽略
     #[serde(default)]
-    delivery: Option<wem_protocol::agent::run::DeliveryMode>,
+    delivery: Option<wem_protocol::wire::agent::run::DeliveryMode>,
     /// 图片附件路径（多模态输入；daemon 物化进会话数据目录）
     #[serde(default)]
     attachments: Vec<String>,
@@ -51,7 +59,7 @@ struct ResolveQuestionParams {
     session_id: String,
     /// 提问回执：每问的答案（按 id 映射：选中索引 + 「其它」自由文本）
     /// 加上结束原因（用户作答 / 超时自动继续 / 用户放弃）
-    reply: wem_protocol::agent::event::QuestionReply,
+    reply: wem_protocol::wire::agent::event::QuestionReply,
 }
 
 #[derive(Deserialize)]
@@ -128,7 +136,7 @@ pub(crate) fn send(params: &Value, state: &WsState, sink: &WsSink) -> Result<Val
         )
         .await;
     });
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// session.send_to_sub_agent：发给指定子 agent（与模型侧 send_to_sub_agent 同一落地路径）
@@ -140,7 +148,7 @@ pub(crate) async fn send_to_sub_agent(params: &Value, state: &WsState) -> Result
         .send_to_sub_agent(&p.session_id, &p.agent_id, &p.message)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// session.abort：中断当前这一轮
@@ -152,7 +160,7 @@ pub(crate) async fn abort(params: &Value, state: &WsState) -> Result<Value, AppE
         .abort_session(&p.session_id)
         .await
         .map_err(AppError::Internal)?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// session.clear：清空会话（写 Cleared 边界，历史仍可回退）
@@ -164,17 +172,15 @@ pub(crate) async fn clear(params: &Value, state: &WsState) -> Result<Value, AppE
         .clear_conversation(&p.session_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// session.commands：内置命令表（补全/帮助的单一来源；Web / VSCode 消费，
 /// TUI 用同源常量）
 pub(crate) fn commands() -> Result<Value, AppError> {
-    let list: Vec<Value> = wem_protocol::commands::BUILTIN_COMMANDS
-        .iter()
-        .map(|c| json!({ "name": c.name, "desc": c.desc }))
-        .collect();
-    to_value(json!({ "commands": list }))
+    to_value(CommandList {
+        commands: wem_protocol::wire::commands::BUILTIN_COMMANDS,
+    })
 }
 
 /// session.compact：手动压缩（与自动压缩同一条管线）
@@ -186,7 +192,7 @@ pub(crate) async fn compact(params: &Value, state: &WsState) -> Result<Value, Ap
         .force_compact(&p.session_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// session.dequeue：撤回一条排队输入
@@ -198,7 +204,7 @@ pub(crate) async fn dequeue(params: &Value, state: &WsState) -> Result<Value, Ap
         .dequeue_input(&p.session_id, &p.id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "text": text }))
+    to_value(DequeuedInput { text })
 }
 
 /// session.list_files：列工作目录内容（webview 的 @ 文件候选数据源；
@@ -211,7 +217,7 @@ pub(crate) async fn list_files(params: &Value, state: &WsState) -> Result<Value,
         .list_files(&p.session_id, p.dir.as_deref())
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "entries": entries }))
+    to_value(SessionFiles { entries })
 }
 
 /// session.permissions：权限快照（规则 deny 组在前、组内按来源优先级 + bypass 开关）
@@ -240,7 +246,7 @@ pub(crate) async fn resolve_permission(params: &Value, state: &WsState) -> Resul
                 p.approval_id
             ))
         })?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// session.resolve_question：回执一次提问
@@ -252,7 +258,7 @@ pub(crate) async fn resolve_question(params: &Value, state: &WsState) -> Result<
         .resolve_question(&p.session_id, p.reply)
         .await
         .map_err(|e| AppError::Internal(format!("{e}")))?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// session.rewind：撤销到快照点
@@ -264,7 +270,7 @@ pub(crate) async fn rewind(params: &Value, state: &WsState) -> Result<Value, App
         .rewind_to_snapshot(&p.session_id, &p.point)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "restored": restored }))
+    to_value(RewindOutcome { restored })
 }
 
 /// session.rewind_points：统一回退点列表（有效消息边界 + 可绑定的编辑快照）
@@ -276,7 +282,7 @@ pub(crate) async fn rewind_points(params: &Value, state: &WsState) -> Result<Val
         .list_rewind_points(&p.session_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(wem_protocol::agent::rewind::RewindPointsResponse { points })
+    to_value(wem_protocol::wire::agent::rewind::RewindPointsResponse { points })
 }
 
 /// session.rewind_conversation：对话回退；快照点存在时同一事务序列里恢复文件
@@ -295,7 +301,7 @@ pub(crate) async fn rewind_conversation(
         )
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// session.search：会话内历史检索
@@ -307,7 +313,7 @@ pub(crate) async fn search(params: &Value, state: &WsState) -> Result<Value, App
         .search_history(&p.session_id, &p.query, p.limit.unwrap_or(30))
         .await
         .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
-    to_value(json!({ "hits": hits }))
+    to_value(SessionSearch { hits })
 }
 
 /// session.snapshots：编辑快照点列表（/rewind 的列表数据源；时间倒序）
@@ -319,19 +325,22 @@ pub(crate) async fn snapshots(params: &Value, state: &WsState) -> Result<Value, 
         .list_snapshots(&p.session_id)
         .await
         .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
-    let items: Vec<Value> = list
+    let snapshots = list
         .into_iter()
-        .map(|(id, m)| {
-            json!({
-                "id": id,
-                "created_at": m.created_at,
-                "files": m.files.iter()
-                    .map(|f| json!({ "path": f.path, "size": f.size }))
-                    .collect::<Vec<_>>(),
-            })
+        .map(|(id, m)| EditSnapshot {
+            id,
+            created_at: m.created_at,
+            files: m
+                .files
+                .iter()
+                .map(|f| EditSnapshotFile {
+                    path: f.path.clone(),
+                    size: f.size,
+                })
+                .collect(),
         })
         .collect();
-    to_value(json!({ "snapshots": items }))
+    to_value(SessionSnapshots { snapshots })
 }
 
 /// session.task_output：读长任务输出（/agents 面板；与模型侧 task_output 同一入口）
@@ -355,7 +364,7 @@ pub(crate) async fn task_terminate(params: &Value, state: &WsState) -> Result<Va
         .terminate_task(&p.session_id, &p.task_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "stopped": stopped }))
+    to_value(TaskStopped { stopped })
 }
 
 /// session.update_context：更新用户上下文
@@ -367,5 +376,5 @@ pub(crate) async fn update_context(params: &Value, state: &WsState) -> Result<Va
         .update_user_context(&p.session_id, p.context)
         .await
         .map_err(|e| AppError::Internal(format!("{e}")))?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }

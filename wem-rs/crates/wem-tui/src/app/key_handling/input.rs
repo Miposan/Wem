@@ -479,7 +479,7 @@ mod tests {
             "shell_exec".into(),
             serde_json::json!({}),
             "需要确认".into(),
-            wem_protocol::agent::permission::DecisionReason::Default,
+            wem_protocol::wire::agent::permission::DecisionReason::Default,
             vec![],
         ));
         app.handle_paste("x");

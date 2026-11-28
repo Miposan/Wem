@@ -26,10 +26,7 @@ export type AgentEvent = ProtocolAgentEvent
 
 /** agent.error notification 的通知体（session.send 启动失败的异步回执；
  *  rpc 本身已返回 ok，不消费会永久停在 streaming 态） */
-export interface AgentErrorNotification {
-  session_id: string
-  error: string
-}
+export type { AgentErrorNotification } from './generated/AgentErrorNotification'
 
 export interface RosterEntry {
   id: string
@@ -105,13 +102,7 @@ export type ApprovalDecision =
 // ─── 会话（后端 wem-protocol session.rs SessionSummary） ─
 
 /** 会话摘要（sessions.list 返回；folder = 归属文件夹，null = 全局会话） */
-export interface SessionSummary {
-  id: string
-  folder: string | null
-  title: string
-  updated_at: string
-  message_count: number
-}
+export type { SessionSummary } from './generated/SessionSummary'
 
 // ─── 文件夹聚合（后端 wem-protocol/src/folder.rs FolderSummary）───
 

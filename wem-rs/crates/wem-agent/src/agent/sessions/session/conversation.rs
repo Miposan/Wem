@@ -8,10 +8,11 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use wem_primitives::MessageSender;
-use wem_protocol::agent::config::main_agent_key;
-use wem_protocol::agent::event::{AgentEvent, AgentRunState};
-use wem_protocol::agent::message::Message;
-use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
+use wem_protocol::settings::main_agent_key;
+use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState};
+use wem_protocol::wire::agent::files::FileEntry;
+use wem_protocol::wire::agent::message::Message;
+use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
 
 use crate::agent::ledger::HistoryWrite;
 use crate::agent::ledger::PersistFn;
@@ -73,10 +74,7 @@ impl Session {
     /// 列工作目录（或其中某子目录）的一层内容（session.list_files RPC；
     /// webview 的 @ 文件候选数据源）。只允许工作目录内；隐藏文件跳过
     ///（对齐桌面端 fs:readdir 的行为）；一层最多 200 条
-    pub async fn list_files(
-        &self,
-        subdir: Option<&str>,
-    ) -> Result<Vec<crate::agent::sessions::types::DirEntryInfo>, String> {
+    pub async fn list_files(&self, subdir: Option<&str>) -> Result<Vec<FileEntry>, String> {
         let runtime = self.runtime();
         let wd = {
             let rt = runtime.lock().await;
@@ -125,7 +123,7 @@ impl Session {
             let Ok(ft) = entry.file_type().await else {
                 continue;
             };
-            out.push(crate::agent::sessions::types::DirEntryInfo {
+            out.push(FileEntry {
                 name: entry.file_name().to_string_lossy().into_owned(),
                 path: entry.path().to_string_lossy().into_owned(),
                 is_directory: ft.is_dir(),
@@ -443,7 +441,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::agent::config::AgentConfig;
+    use wem_protocol::wire::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
@@ -463,8 +461,10 @@ mod tests {
         let session = mgr.get_session(&id).unwrap();
         let history = session.agent_message_log();
 
-        history.append(&wem_protocol::agent::message::Message::user("帮我改文件"))?;
-        history.append(&wem_protocol::agent::message::Message::assistant(
+        history.append(&wem_protocol::wire::agent::message::Message::user(
+            "帮我改文件",
+        ))?;
+        history.append(&wem_protocol::wire::agent::message::Message::assistant(
             "已经改完",
         ))?;
 
@@ -525,7 +525,7 @@ mod tests {
         runtime
             .lock()
             .await
-            .set_state(wem_protocol::agent::event::AgentRunState::Running);
+            .set_state(wem_protocol::wire::agent::event::AgentRunState::Running);
 
         let session = mgr.get_session(&id).unwrap();
         let err = session

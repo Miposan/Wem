@@ -6,10 +6,11 @@
 
 use std::sync::Arc;
 
-use wem_protocol::agent::config::AgentConfig;
-use wem_protocol::agent::context::UserContext;
-use wem_protocol::agent::context::{CompactStatus, ContextPolicy};
-use wem_protocol::agent::message::Message;
+use wem_protocol::settings::ContextPolicy;
+use wem_protocol::wire::agent::config::AgentConfig;
+use wem_protocol::wire::agent::context::CompactStatus;
+use wem_protocol::wire::agent::context::UserContext;
+use wem_protocol::wire::agent::message::Message;
 use wem_provider::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
@@ -144,7 +145,7 @@ impl ModelContext {
     }
 
     /// 按列表顺序把消息、Hook 和后续 Runtime 更新投影为 ProviderMessage。
-    pub(crate) fn provider_messages(&self) -> Vec<wem_protocol::agent::message::ProviderMessage> {
+    pub(crate) fn provider_messages(&self) -> Vec<wem_provider::ProviderMessage> {
         self.entries
             .iter()
             .filter_map(|entry| match entry {
@@ -154,7 +155,7 @@ impl ModelContext {
                 ContextEntry::Runtime {
                     initial: false,
                     content,
-                } => Some(wem_protocol::agent::message::ProviderMessage::user(content)),
+                } => Some(wem_provider::ProviderMessage::user(content)),
                 ContextEntry::System(_)
                 | ContextEntry::ToolSet(_)
                 | ContextEntry::Runtime { initial: true, .. } => None,
@@ -218,7 +219,7 @@ pub(crate) struct ContextManager {
     agent_roster: String,
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
     /// AgentRuntime——它是环境信息，与组装同域）
-    user_context: wem_protocol::agent::context::UserContext,
+    user_context: wem_protocol::wire::agent::context::UserContext,
     /// 文件夹说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
     /// 之后组装热路径不再做文件 IO（说明书在会话期视作稳定）
     folder_doc: Option<String>,
@@ -262,7 +263,7 @@ impl ContextManager {
             env_baselined_at: None,
             env_rebaseline_pending: false,
             agent_roster: String::new(),
-            user_context: wem_protocol::agent::context::UserContext::default(),
+            user_context: wem_protocol::wire::agent::context::UserContext::default(),
             folder_doc: None,
 
             turn_model: None,
@@ -284,12 +285,15 @@ impl ContextManager {
     }
 
     /// 用户上下文（loop 组装读；环境层来源）
-    pub(crate) fn user_context(&self) -> &wem_protocol::agent::context::UserContext {
+    pub(crate) fn user_context(&self) -> &wem_protocol::wire::agent::context::UserContext {
         &self.user_context
     }
 
     /// 更新用户上下文（update_context RPC 写这里）
-    pub(crate) fn set_user_context(&mut self, ctx: wem_protocol::agent::context::UserContext) {
+    pub(crate) fn set_user_context(
+        &mut self,
+        ctx: wem_protocol::wire::agent::context::UserContext,
+    ) {
         self.user_context = ctx;
     }
 
@@ -685,8 +689,8 @@ impl ContextManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::agent::context::CompactStatus;
-    use wem_protocol::agent::message::MessageKind;
+    use wem_protocol::wire::agent::context::CompactStatus;
+    use wem_protocol::wire::agent::message::MessageKind;
 
     /// 环境基线只在首次 / 压缩后 / 长时间空闲后重建：普通变动（git 状态、
     /// IDE 上下文）走尾部增量，前缀保持不动，prompt cache 才命中得了

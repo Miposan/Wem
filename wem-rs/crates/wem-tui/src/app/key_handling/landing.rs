@@ -93,7 +93,7 @@ mod tests {
         app.landing = true;
         app.landing_state
             .sessions
-            .push(wem_protocol::agent::session::SessionSummary {
+            .push(wem_protocol::wire::agent::session::SessionSummary {
                 id: "s1".into(),
                 title: "会话一".into(),
                 updated_at: "2026-10-03".into(),
@@ -127,7 +127,7 @@ mod tests {
         app.landing = true;
         app.landing_state
             .sessions
-            .push(wem_protocol::agent::session::SessionSummary {
+            .push(wem_protocol::wire::agent::session::SessionSummary {
                 id: session_id.clone(),
                 title: "现有会话".into(),
                 updated_at: "2026-11-26".into(),

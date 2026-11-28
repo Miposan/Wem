@@ -4,7 +4,7 @@
 //! 说明书加载和压缩兜底留在 pipeline；本模块只负责重复结果折叠、出口验证和
 //! 组装产物构造，便于用同样输入做确定性测试。
 
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 use crate::agent::context::metering::validate;
 use crate::agent::context::{ContextEntry, ModelContext};

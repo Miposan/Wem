@@ -3,7 +3,7 @@
 //! 页面保存的是打开时的一份只读快照；滚动范围由实际渲染行数与可见行数
 //! 决定。首次打开跟随尾部，用户向上滚动后停在当前位置。
 
-use wem_protocol::agent::context::ContextSnapshot;
+use wem_protocol::wire::agent::context::ContextSnapshot;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ContextSection {

@@ -235,7 +235,7 @@ impl App {
             }
             None if start_in_session_picker => (
                 String::new(),
-                wem_protocol::agent::snapshot::AgentHistoryPage::default(),
+                wem_protocol::wire::agent::snapshot::AgentHistoryPage::default(),
                 model.clone(),
                 None,
             ),
@@ -243,7 +243,7 @@ impl App {
             // 由下面的首次引导把用户送进设置界面
             None if models_missing => (
                 String::new(),
-                wem_protocol::agent::snapshot::AgentHistoryPage::default(),
+                wem_protocol::wire::agent::snapshot::AgentHistoryPage::default(),
                 model.clone(),
                 None,
             ),
@@ -252,7 +252,7 @@ impl App {
                 //（见 request_main_agent）。开一次界面就在库里建一个空会话是旧行为。
                 (
                     String::new(),
-                    wem_protocol::agent::snapshot::AgentHistoryPage::default(),
+                    wem_protocol::wire::agent::snapshot::AgentHistoryPage::default(),
                     model.clone(),
                     None,
                 )

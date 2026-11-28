@@ -12,10 +12,10 @@
 use rusqlite::{Connection, params};
 
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::message::{Message, MessageKind};
-use wem_protocol::agent::rewind::{RewindPoint, RewindPointKind};
-use wem_protocol::agent::session::SessionSummary;
-use wem_protocol::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
+use wem_protocol::wire::agent::session::SessionSummary;
+use wem_protocol::wire::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
 
 use crate::agent::sessions::history::{HistoryAction, HistoryActionRow};
 
@@ -661,13 +661,13 @@ pub fn list_session_summaries(
 /// 全局会话（folder 为空串）不参与——文件夹 = 有归属目录的会话活动。
 pub fn list_folders(
     conn: &Connection,
-) -> Result<Vec<wem_protocol::folder_info::FolderSummary>, rusqlite::Error> {
+) -> Result<Vec<wem_protocol::wire::folder_info::FolderSummary>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT folder, COUNT(*), MAX(updated_at) FROM sessions \
          WHERE folder != '' GROUP BY folder ORDER BY MAX(updated_at) DESC",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(wem_protocol::folder_info::FolderSummary {
+        Ok(wem_protocol::wire::folder_info::FolderSummary {
             folder: row.get(0)?,
             session_count: row.get::<_, i64>(1)? as u64,
             last_active: row.get(2)?,
@@ -867,9 +867,9 @@ mod tests {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::agent::snapshot::AgentHistoryEntry::Message { message, .. } => {
-                    message.text_content()
-                }
+                wem_protocol::wire::agent::snapshot::AgentHistoryEntry::Message {
+                    message, ..
+                } => message.text_content(),
                 _ => None,
             })
             .collect();
@@ -881,7 +881,7 @@ mod tests {
         assert!(
             page.entries.iter().any(|entry| matches!(
                 entry,
-                wem_protocol::agent::snapshot::AgentHistoryEntry::CompactBoundary { .. }
+                wem_protocol::wire::agent::snapshot::AgentHistoryEntry::CompactBoundary { .. }
             )),
             "压缩处要留一个边界标记"
         );
@@ -957,8 +957,8 @@ mod tests {
                 "s1",
                 Some("s1"),
                 &HistoryWrite::RunEnded {
-                    run: wem_protocol::agent::run::RunEnded {
-                        outcome: wem_protocol::agent::run::RunOutcome::Completed,
+                    run: wem_protocol::wire::agent::run::RunEnded {
+                        outcome: wem_protocol::wire::agent::run::RunOutcome::Completed,
                         error: None,
                         at: "t".into(),
                     },
@@ -973,9 +973,9 @@ mod tests {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::agent::snapshot::AgentHistoryEntry::Message { message, .. } => {
-                    message.text_content().map(str::to_string)
-                }
+                wem_protocol::wire::agent::snapshot::AgentHistoryEntry::Message {
+                    message, ..
+                } => message.text_content().map(str::to_string),
                 _ => None,
             })
             .collect();

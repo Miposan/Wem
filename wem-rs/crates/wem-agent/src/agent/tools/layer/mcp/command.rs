@@ -16,7 +16,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use rmcp::transport::child_process::TokioChildProcess;
-use wem_protocol::config::McpServerConfig;
+use wem_protocol::settings::McpServerConfig;
 
 use super::transport::{expand_env, process_env};
 

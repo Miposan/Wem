@@ -6,24 +6,29 @@ import type {
 } from './types'
 import type { AgentSnapshot } from './generated/AgentSnapshot'
 import type { ContextSnapshot } from './generated/ContextSnapshot'
+import type { CreatedSession } from './generated/CreatedSession'
+import type { ModelList } from './generated/ModelList'
+import type { SessionList } from './generated/SessionList'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
 
-export interface ModelList {
+/**
+ * 模型下拉的两样东西：协议给的名单，和界面要显示为当前值的那一个
+ *（协议默认值为空时退回第一个）。
+ */
+export interface ModelChoices {
   models: string[]
   defaultModel: string
 }
 
-export async function listModels(): Promise<ModelList> {
-  const result = await rpc<{ models?: string[]; default_model?: string }>(
-    'agent.model.list',
-  )
+export async function listModels(): Promise<ModelChoices> {
+  const result = await rpc<ModelList>('agent.model.list')
   const models = result.models ?? []
   return { models, defaultModel: result.default_model ?? models[0] ?? '' }
 }
 
 export async function listSessions(folder: string): Promise<SessionSummary[]> {
-  const result = await rpc<{ sessions?: SessionSummary[] }>('sessions.list', {
+  const result = await rpc<SessionList>('sessions.list', {
     folder,
   })
   return (result.sessions ?? []).filter((session) => session.folder)
@@ -35,7 +40,7 @@ export async function createSession(input: {
   thinking?: string | null
   enabledSources?: string[]
 }): Promise<string> {
-  const result = await rpc<{ session_id: string }>(rpcMethods.sessions_create, {
+  const result = await rpc<CreatedSession>(rpcMethods.sessions_create, {
     folder: input.folder,
     model: input.model,
     thinking: input.thinking ?? undefined,

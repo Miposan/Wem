@@ -4,7 +4,7 @@
 //! 它不包含 system prompt 或工具声明，那些内容在 ModelContext 组装时加入。
 
 use wem_primitives::MessageSender;
-use wem_protocol::agent::message::Message;
+use wem_protocol::wire::agent::message::Message;
 
 #[derive(Default)]
 pub(crate) struct MessageView {

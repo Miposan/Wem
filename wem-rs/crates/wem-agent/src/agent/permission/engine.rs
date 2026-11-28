@@ -7,8 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
-use wem_protocol::agent::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
-use wem_protocol::agent::permission::{
+use serde::Serialize;
+
+use wem_protocol::wire::agent::permission::{ApprovalDecision, DecisionReason, RuleUpdate};
+use wem_protocol::wire::agent::permission::{
     Behavior, PermissionRule, PermissionSnapshot, RuleSource, RuleValue,
 };
 
@@ -19,6 +21,39 @@ use super::danger::confirm_for;
 use super::rule::{command_matches, path_matches};
 use super::safety::check_path_safety;
 use super::verdict::ToolVerdict;
+
+// ─── 决策输出 ─────────────────────────────────────────────────
+
+/// 引擎 check() 的返回值：这次调用放不放行、为什么。出线的是它携带的
+/// DecisionReason 与 RuleUpdate（随 PermissionRequired 事件与审批快照走），
+/// 决策本身只在进程内传递
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "behavior", rename_all = "snake_case")]
+pub enum Decision {
+    Allow {
+        reason: DecisionReason,
+    },
+    Ask {
+        message: String,
+        reason: DecisionReason,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        suggestions: Vec<RuleUpdate>,
+    },
+    Deny {
+        message: String,
+        reason: DecisionReason,
+    },
+}
+
+impl Decision {
+    pub fn behavior(&self) -> Behavior {
+        match self {
+            Self::Allow { .. } => Behavior::Allow,
+            Self::Ask { .. } => Behavior::Ask,
+            Self::Deny { .. } => Behavior::Deny,
+        }
+    }
+}
 
 /// 检查引擎的输入事实。执行器负责提取，权限引擎负责解释和裁决。
 pub struct ToolFacts<'a> {

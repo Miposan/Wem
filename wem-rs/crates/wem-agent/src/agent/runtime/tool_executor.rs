@@ -15,10 +15,11 @@ use tokio::sync::Mutex;
 
 use super::loop_runner::{AgentLoop, MAX_TOOL_CONCURRENCY, PendingToolCall};
 use crate::agent::event_stream::AgentEventStream;
-use wem_protocol::agent::event::{AgentEvent, AgentRunState};
-use wem_protocol::agent::permission::{ApprovalDecision, Decision, DecisionReason};
+use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState};
+use wem_protocol::wire::agent::permission::{ApprovalDecision, DecisionReason};
 
 use super::agent::{PendingApproval, PendingInteraction, PendingQuestion};
+use crate::agent::permission::Decision;
 use crate::agent::permission::ToolFacts;
 use crate::agent::tools::result::spill_limit_chars;
 use crate::agent::tools::{
@@ -326,7 +327,7 @@ impl AgentLoop {
             });
             let pre = hooks
                 .run(
-                    crate::agent::hooks::HookEvent::PreToolUse,
+                    wem_protocol::settings::HookEvent::PreToolUse,
                     Some(&ready.call.name),
                     &payload,
                 )
@@ -622,7 +623,7 @@ impl AgentLoop {
         });
         let post = hooks
             .run(
-                crate::agent::hooks::HookEvent::PostToolUse,
+                wem_protocol::settings::HookEvent::PostToolUse,
                 Some(name),
                 &post_payload,
             )
@@ -855,10 +856,10 @@ struct LoopAskSink {
 
 /// 引擎侧放弃的回执：这些收尾都不是用户的选择，不能标成「用户作答」——
 /// 模型据此保守处理，历史上也看得出「没人答」而不是「答了空」
-fn dismissed_reply() -> wem_protocol::agent::event::QuestionReply {
-    wem_protocol::agent::event::QuestionReply {
+fn dismissed_reply() -> wem_protocol::wire::agent::event::QuestionReply {
+    wem_protocol::wire::agent::event::QuestionReply {
         answers: Vec::new(),
-        resolution: wem_protocol::agent::event::QuestionResolution::Dismissed,
+        resolution: wem_protocol::wire::agent::event::QuestionResolution::Dismissed,
     }
 }
 
@@ -866,10 +867,11 @@ fn dismissed_reply() -> wem_protocol::agent::event::QuestionReply {
 impl crate::agent::tools::AskSink for LoopAskSink {
     async fn ask(
         &self,
-        questions: Vec<wem_protocol::agent::event::UserQuestion>,
+        questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
         auto_resolution_ms: Option<u64>,
-    ) -> wem_protocol::agent::event::QuestionReply {
-        let (tx, rx) = tokio::sync::oneshot::channel::<wem_protocol::agent::event::QuestionReply>();
+    ) -> wem_protocol::wire::agent::event::QuestionReply {
+        let (tx, rx) =
+            tokio::sync::oneshot::channel::<wem_protocol::wire::agent::event::QuestionReply>();
         {
             let mut rt = self.runtime.lock().await;
             // 已有挂起交互（审批或另一提问）不排队：按放弃返回，模型可稍后重试

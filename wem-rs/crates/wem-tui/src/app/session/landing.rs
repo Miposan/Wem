@@ -1,6 +1,6 @@
 //! 会话启动页状态。启动页是独立 screen，不与浮层共用选中项或过滤词。
 
-use wem_protocol::agent::session::SessionSummary;
+use wem_protocol::wire::agent::session::SessionSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandingScope {

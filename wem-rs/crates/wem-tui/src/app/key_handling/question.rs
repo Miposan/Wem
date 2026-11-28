@@ -521,7 +521,7 @@ mod tests {
     #[tokio::test]
     async fn dismiss_marks_reply_as_dismissed_without_answers() {
         use crate::app::async_ops::BackendCommand;
-        use wem_protocol::agent::event::QuestionResolution;
+        use wem_protocol::wire::agent::event::QuestionResolution;
 
         let mut app = test_app().await;
         app.phase = AppPhase::WaitingQuestion;

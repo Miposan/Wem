@@ -129,12 +129,12 @@ struct NoAnswer;
 impl super::context::AskSink for NoAnswer {
     async fn ask(
         &self,
-        _questions: Vec<wem_protocol::agent::event::UserQuestion>,
+        _questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
         _auto_resolution_ms: Option<u64>,
-    ) -> wem_protocol::agent::event::QuestionReply {
-        wem_protocol::agent::event::QuestionReply {
+    ) -> wem_protocol::wire::agent::event::QuestionReply {
+        wem_protocol::wire::agent::event::QuestionReply {
             answers: Vec::new(),
-            resolution: wem_protocol::agent::event::QuestionResolution::Dismissed,
+            resolution: wem_protocol::wire::agent::event::QuestionResolution::Dismissed,
         }
     }
 }

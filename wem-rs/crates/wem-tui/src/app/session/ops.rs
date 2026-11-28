@@ -6,9 +6,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::message::{Message, MessageKind};
-use wem_protocol::agent::session::SessionSnapshot;
-use wem_protocol::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::session::SessionSnapshot;
+use wem_protocol::wire::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
 
 use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState, project_message};
@@ -51,7 +51,7 @@ impl App {
         }
         let _ = self.request_backend(BackendCommand::OlderHistory {
             session_id: self.agent.session_id.clone(),
-            agent_id: wem_protocol::agent::config::MAIN_AGENT_ID.to_string(),
+            agent_id: wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string(),
             cursor,
         });
     }
@@ -269,7 +269,7 @@ impl App {
         }
         let agent_id = match &self.units.observe {
             crate::app::ObserveTarget::Main => {
-                wem_protocol::agent::config::MAIN_AGENT_ID.to_string()
+                wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string()
             }
             crate::app::ObserveTarget::Sub(agent_id) => agent_id.clone(),
             crate::app::ObserveTarget::Task(_) => {
@@ -288,7 +288,7 @@ impl App {
 
     pub(crate) fn apply_stats_result(
         &mut self,
-        result: Result<wem_protocol::agent::stats::StatsSnapshot, String>,
+        result: Result<wem_protocol::wire::agent::stats::StatsSnapshot, String>,
     ) {
         match result {
             Ok(stats) => {
@@ -631,7 +631,7 @@ impl App {
 
     pub(crate) fn apply_permissions_result(
         &mut self,
-        result: Result<wem_protocol::agent::permission::PermissionSnapshot, String>,
+        result: Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String>,
     ) {
         match result {
             Ok(snapshot) => {
@@ -649,14 +649,14 @@ impl App {
                 }
                 for rule in rules {
                     let behavior = match rule.behavior {
-                        wem_protocol::agent::permission::Behavior::Deny => "deny",
-                        wem_protocol::agent::permission::Behavior::Ask => "ask",
-                        wem_protocol::agent::permission::Behavior::Allow => "allow",
+                        wem_protocol::wire::agent::permission::Behavior::Deny => "deny",
+                        wem_protocol::wire::agent::permission::Behavior::Ask => "ask",
+                        wem_protocol::wire::agent::permission::Behavior::Allow => "allow",
                     };
                     let source = match rule.source {
-                        wem_protocol::agent::permission::RuleSource::Global => "global",
-                        wem_protocol::agent::permission::RuleSource::Folder => "folder",
-                        wem_protocol::agent::permission::RuleSource::Session => "session",
+                        wem_protocol::wire::agent::permission::RuleSource::Global => "global",
+                        wem_protocol::wire::agent::permission::RuleSource::Folder => "folder",
+                        wem_protocol::wire::agent::permission::RuleSource::Session => "session",
                     };
                     let content = rule
                         .value
@@ -705,8 +705,8 @@ mod tests {
     use crate::app::ObserveTarget;
     use crate::app::async_ops::BackendCommand;
     use crate::test_support::test_app;
-    use wem_protocol::agent::message::Message;
-    use wem_protocol::agent::session::CreateSessionRequest;
+    use wem_protocol::wire::agent::message::Message;
+    use wem_protocol::wire::agent::session::CreateSessionRequest;
 
     #[tokio::test]
     async fn context_request_uses_the_observed_agent() {
@@ -772,7 +772,7 @@ mod tests {
                 .snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.agent_id.as_str()),
-            Some(wem_protocol::agent::config::MAIN_AGENT_ID)
+            Some(wem_protocol::wire::agent::kind::MAIN_AGENT_ID)
         );
     }
 

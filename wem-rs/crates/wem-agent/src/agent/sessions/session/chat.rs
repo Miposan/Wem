@@ -8,10 +8,11 @@
 use std::sync::Arc;
 
 use wem_primitives::MessageSender;
-use wem_protocol::agent::config::{MAIN_AGENT_ID, main_agent_key};
-use wem_protocol::agent::event::AgentEvent;
-use wem_protocol::agent::message::Message;
-use wem_protocol::agent::run::QueuedInput;
+use wem_protocol::settings::main_agent_key;
+use wem_protocol::wire::agent::event::AgentEvent;
+use wem_protocol::wire::agent::kind::MAIN_AGENT_ID;
+use wem_protocol::wire::agent::message::Message;
+use wem_protocol::wire::agent::run::QueuedInput;
 
 use crate::agent::ledger::InputCommand;
 use crate::agent::ledger::InputPersistFn;
@@ -32,7 +33,7 @@ impl Session {
         &self,
         user_msg: String,
         request_id: Option<String>,
-        delivery: Option<wem_protocol::agent::run::DeliveryMode>,
+        delivery: Option<wem_protocol::wire::agent::run::DeliveryMode>,
         attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
         let run_lease = self.work_lease().await.ok_or(StartChatError::SessionBusy)?;
@@ -53,7 +54,7 @@ impl Session {
             &self.id,
             Delivery {
                 message,
-                source: wem_protocol::agent::run::InboundSource::User,
+                source: wem_protocol::wire::agent::run::InboundSource::User,
                 mode,
                 request_id: normalized_request_id,
                 on_done: None,
@@ -201,7 +202,7 @@ impl Session {
     /// 完成、子 agent 交回都是模型正在等的答案——等整轮结束意味着本轮内
     /// 看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
     pub async fn inject_and_start(&self, notice: Notice) -> Result<(), String> {
-        use wem_protocol::agent::run::DeliveryMode;
+        use wem_protocol::wire::agent::run::DeliveryMode;
         let run_lease = self
             .work_lease()
             .await
@@ -277,7 +278,7 @@ fn normalize_request_id(request_id: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::agent::config::AgentConfig;
+    use wem_protocol::wire::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::SessionRegistry;
 
@@ -286,8 +287,8 @@ mod tests {
     #[tokio::test]
     async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
         use crate::agent::runtime::DeliveryTiming;
-        use wem_protocol::agent::event::AgentRunState;
-        use wem_protocol::agent::run::DeliveryMode;
+        use wem_protocol::wire::agent::event::AgentRunState;
+        use wem_protocol::wire::agent::run::DeliveryMode;
 
         let mgr = SessionRegistry::new();
         let id = mgr

@@ -11,8 +11,9 @@
 //! - rule — 规则解析与匹配
 //! - config — .wem/permissions.json 加载
 //!
-//! 协议类型（Behavior/RuleValue/Decision/...）定义在
-//! wem-protocol::permission，使用方直接从那里 import。
+//! 出线的部分（Behavior / RuleValue / PermissionRule / DecisionReason /
+//! ApprovalDecision）在 wem-protocol::agent::permission；只在本进程里传递的
+//! Decision 在 engine，使用方从这里 import。
 
 pub mod config;
 pub mod danger;
@@ -25,5 +26,5 @@ pub use config::{
     LoadedRule, PermissionConfig, PermissionConfigError, folder_config_path, global_config_path,
     home_dir,
 };
-pub use engine::{PermissionEngine, ToolFacts};
+pub use engine::{Decision, PermissionEngine, ToolFacts};
 pub use verdict::ToolVerdict;

@@ -71,7 +71,7 @@ impl super::agent_tools::AgentControl for SessionControl {
         message: &str,
     ) -> Result<(), String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
-        if from_id == wem_protocol::agent::config::MAIN_AGENT_ID {
+        if from_id == wem_protocol::wire::agent::kind::MAIN_AGENT_ID {
             return Err("主 agent 不能使用 send_to_main".to_string());
         }
         s.sub_send_to_main(from_id, message).await
@@ -93,7 +93,7 @@ impl super::agent_tools::AgentControl for SessionControl {
     async fn list_agents(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::agent::session::RosterEntry>, String> {
+    ) -> Result<Vec<wem_protocol::wire::agent::session::RosterEntry>, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         Ok(s.roster().await.sub_agents)
     }

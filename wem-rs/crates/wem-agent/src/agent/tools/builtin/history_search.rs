@@ -9,7 +9,7 @@ use crate::agent::tools::{
     schema_for,
 };
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::message::Message;
+use wem_protocol::wire::agent::message::Message;
 
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 30;

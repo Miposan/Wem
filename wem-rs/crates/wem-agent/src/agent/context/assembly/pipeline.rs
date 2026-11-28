@@ -10,7 +10,7 @@
 //! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
 //! Provider 客户端只消费这份冻结产物。
 
-use wem_protocol::agent::message::Message;
+use wem_protocol::wire::agent::message::Message;
 
 use super::composer::{self, CompositionInput};
 use super::environment::collect_environment;
@@ -293,10 +293,10 @@ mod tests {
 
     use async_trait::async_trait;
     use wem_primitives::{ContentBlock, MessageSender};
-    use wem_protocol::agent::config::AgentConfig;
-    use wem_protocol::agent::context::ContextPolicy;
-    use wem_protocol::agent::context::UserContext;
-    use wem_protocol::agent::message::ProviderMessage;
+    use wem_protocol::settings::ContextPolicy;
+    use wem_protocol::wire::agent::config::AgentConfig;
+    use wem_protocol::wire::agent::context::UserContext;
+    use wem_provider::ProviderMessage;
 
     use super::*;
     use crate::agent::ledger::{HistoryWrite, PersistFn};

@@ -4,9 +4,9 @@
 
 use std::time::Instant;
 
-use wem_protocol::agent::event::{QuestionReply, QuestionResolution};
-use wem_protocol::agent::permission::ApprovalDecision;
-use wem_protocol::agent::run::InboundSource;
+use wem_protocol::wire::agent::event::{QuestionReply, QuestionResolution};
+use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::run::InboundSource;
 
 use crate::app::async_ops::BackendCommand;
 use crate::app::root::agent_comm::Outgoing;
@@ -26,7 +26,7 @@ impl App {
         //（见 apply_loaded_session）。会话不再由「打开界面」或「点新建」提前创建。
         if self.agent.session_id.is_empty() {
             self.agent.pending_prompt = Some(text);
-            let request = wem_protocol::agent::session::CreateSessionRequest {
+            let request = wem_protocol::wire::agent::session::CreateSessionRequest {
                 model: Some(self.env.model.clone()),
                 folder: Some(self.env.working_dir.to_string_lossy().into_owned()),
                 ..Default::default()
@@ -88,8 +88,8 @@ impl App {
         tool_name: String,
         args: serde_json::Value,
         message: String,
-        reason: wem_protocol::agent::permission::DecisionReason,
-        suggestions: Vec<wem_protocol::agent::permission::RuleUpdate>,
+        reason: wem_protocol::wire::agent::permission::DecisionReason,
+        suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdate>,
     ) {
         self.picker.close();
         self.phase = AppPhase::WaitingPermission;
@@ -245,7 +245,7 @@ mod tests {
             id: id.to_string(),
             text: text.to_string(),
             source: InboundSource::User,
-            delivery: wem_protocol::agent::run::DeliveryMode::Steer,
+            delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
         }
     }
 
@@ -266,7 +266,7 @@ mod tests {
     async fn question_send_failure_returns_to_answering() {
         use crate::app::async_ops::{BackendCommand, CommandBus};
         use crate::app::root::agent_comm::{PendingQuestionCtx, QuestionAnswer};
-        use wem_protocol::agent::event::{QuestionOption, UserQuestion};
+        use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
         let ctx = PendingQuestionCtx {

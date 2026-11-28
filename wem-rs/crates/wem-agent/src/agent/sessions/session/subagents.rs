@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
-use wem_protocol::agent::config::{AgentConfig, MAIN_AGENT_ID};
-use wem_protocol::agent::event::AgentRunState;
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::config::AgentConfig;
+use wem_protocol::wire::agent::event::AgentRunState;
+use wem_protocol::wire::agent::kind::MAIN_AGENT_ID;
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
@@ -738,7 +739,7 @@ impl Session {
         if entry.transition.is_some() {
             return Err(format!("子 agent {agent_id} 正在关闭或启动"));
         }
-        use wem_protocol::agent::run::DeliveryMode;
+        use wem_protocol::wire::agent::run::DeliveryMode;
         // 统一入口投递：忙则入队等边界、空闲则起一轮。不再直插上下文——
         // 直插会落进「tool_use 已落、tool_result 未落」的执行窗口，撞散配对
         // 空闲时要不要起一轮由来源决定（与主 agent 同一判据）：进度报告

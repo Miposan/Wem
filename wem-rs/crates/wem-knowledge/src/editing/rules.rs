@@ -7,9 +7,7 @@
 //! 规则和块模型一致：列表只装列表项；列表项、blockquote、提示块装任意块；
 //! 叶子不装任何块；文档根装任意块。
 
-use wem_protocol::knowledge::BlockType;
-
-use crate::wemd::{BlockNode, DocTree};
+use crate::wemd::{BlockNode, BlockType, DocTree};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 

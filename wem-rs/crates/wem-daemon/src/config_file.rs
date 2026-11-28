@@ -1,11 +1,12 @@
 //! 配置文件执行层 — wem.json 的查找、解析、快照、原子写
 //!
-//! 配置文件是 daemon 的资产，客户端不读它（TUI 的连接端口走 DEFAULT_PORT 常量，
-//! 主题走自己的 tui-state.json）。protocol 层只留类型定义和打码契约。
+//! 配置文件是 daemon 的资产，客户端不读它（TUI 的连接端口走 wem-layout 的默认
+//! 端口，主题走自己的 tui-state.json）。形状在 wem_protocol::settings，取值规则
+//! 在 config_validate，打码判定在 config_secrets——都是写文件的这一端的事。
 
 use std::sync::{Arc, OnceLock, RwLock};
 
-use wem_protocol::config::{Config, McpServerConfig};
+use wem_protocol::settings::{Config, McpServerConfig};
 
 use crate::DaemonState;
 
@@ -23,7 +24,7 @@ pub(crate) fn read_config() -> Result<Arc<Config>, String> {
     build_config(&read_config_value()?)
 }
 
-/// 配置原文 → 可用快照（解析 + 环境变量覆盖）。写盘路径也走这里做校验：
+/// 配置原文 → 可用快照（解析 + daemon 补的缺省值 + 环境变量覆盖）。写盘路径也走这里做校验：
 /// 先在内存构建成功，才允许落盘——校验规则只有一份，写和读不会各判各的
 pub(crate) fn build_config(value: &serde_json::Value) -> Result<Arc<Config>, String> {
     serde_json::from_value::<Config>(value.clone())
@@ -31,9 +32,9 @@ pub(crate) fn build_config(value: &serde_json::Value) -> Result<Arc<Config>, Str
         .map_err(|e| format!("配置校验失败（未写入）: {e}"))
 }
 
-/// 解析成功后的统一收尾：环境变量覆盖（优先级最高）
+/// 解析成功后的统一收尾：daemon 算的缺省值 + 环境变量覆盖（优先级最高）
 fn finalize(mut config: Config) -> Arc<Config> {
-    apply_env_overrides(&mut config);
+    apply_runtime_defaults(&mut config);
     Arc::new(config)
 }
 
@@ -152,7 +153,7 @@ pub(crate) fn set_mcp_servers(
 ) -> Result<(), String> {
     let parsed: Vec<McpServerConfig> = serde_json::from_value(servers.clone())
         .map_err(|e| format!("mcp_servers 格式不正确（未写入）: {e}"))?;
-    wem_protocol::config::validate_mcp_servers(&parsed)?;
+    crate::config_validate::validate_mcp_servers(&parsed)?;
     section["mcp_servers"] = servers.clone();
     Ok(())
 }
@@ -181,8 +182,25 @@ fn load_initial() -> Config {
             Config::default()
         }
     };
-    apply_env_overrides(&mut config);
+    apply_runtime_defaults(&mut config);
     config
+}
+
+/// daemon 补的缺省值，然后环境变量覆盖（优先级最高）。读路径（build_config）与
+/// 首次加载（load_initial）共用这一份，两条路径不会各补各的
+fn apply_runtime_defaults(config: &mut Config) {
+    apply_defaults(config);
+    apply_env_overrides(config);
+}
+
+/// 配置文件没写的东西由 daemon 补齐。数据根是本机的约定（wem-layout），不是配置
+/// 文件的形状：形状在 wem_protocol::settings，缺省值的计算留在用它的这一端。
+/// 不补的话空路径会让 init 在进程当前目录建库——TUI 拉起的 daemon 和桌面端拉起
+/// 的会各建各的
+fn apply_defaults(config: &mut Config) {
+    if config.database.path.is_empty() {
+        config.database.path = wem_layout::default_db_path().to_string_lossy().into_owned();
+    }
 }
 
 /// 环境变量覆盖（优先级最高）

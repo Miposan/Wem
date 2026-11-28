@@ -25,17 +25,17 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::daemon_api::{DaemonApi, SessionLoadError};
-use wem_protocol::agent::event::AgentEvent;
-use wem_protocol::agent::event::AgentStreamEvent;
-use wem_protocol::agent::permission::ApprovalDecision;
-use wem_protocol::agent::rewind::RewindPointsResponse;
-use wem_protocol::agent::session::{
+use wem_protocol::wire::agent::event::AgentEvent;
+use wem_protocol::wire::agent::event::AgentStreamEvent;
+use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::rewind::RewindPointsResponse;
+use wem_protocol::wire::agent::session::{
     CreateSessionRequest, SessionMetadataNotification, SessionRoster, SessionSnapshot,
     SessionSummary,
 };
-use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
 
-use wem_protocol::agent::stats::StatsSnapshot;
+use wem_protocol::wire::agent::stats::StatsSnapshot;
 
 /// 写端类型（split 出的 sink 半边，Mutex 共享给并发 rpc）。
 type WsWrite = futures_util::stream::SplitSink<
@@ -267,7 +267,7 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
                     let code = error
                         .get("code")
                         .and_then(Value::as_i64)
-                        .unwrap_or(wem_protocol::jsonrpc::INTERNAL_ERROR);
+                        .unwrap_or(wem_protocol::wire::jsonrpc::INTERNAL_ERROR);
                     let message = error
                         .get("message")
                         .and_then(Value::as_str)
@@ -288,13 +288,13 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
             && let Some(method) = v.get("method").and_then(|m| m.as_str())
         {
             // error 分支放最前：后面 agent.event 会 move 掉 params
-            if method == wem_protocol::rpc::notifications::AGENT_ERROR
+            if method == wem_protocol::wire::rpc::notifications::AGENT_ERROR
                 && let Some(msg) = params.get("error").and_then(|e| e.as_str())
             {
                 let _ = state.events_tx.send(AgentEvent::Error {
                     message: msg.to_string(),
                 });
-            } else if method == wem_protocol::rpc::notifications::SESSION_METADATA
+            } else if method == wem_protocol::wire::rpc::notifications::SESSION_METADATA
                 && let Ok(n) = serde_json::from_value::<SessionMetadataNotification>(params.clone())
             {
                 let session_id = n.session_id.clone();
@@ -328,12 +328,12 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
                 for agent_id in fresh {
                     spawn_agent_subscription(state, &session_id, &agent_id);
                 }
-            } else if method == wem_protocol::rpc::notifications::AGENT_EVENT
+            } else if method == wem_protocol::wire::rpc::notifications::AGENT_EVENT
                 && let Ok(n) = serde_json::from_value::<AgentStreamEvent>(params)
             {
                 // 显式订阅已经把流隔开；这里仍按 agent_id 分流，主对话
                 // 不可能收到子 Agent 事件。
-                if n.agent_id == wem_protocol::agent::config::MAIN_AGENT_ID {
+                if n.agent_id == wem_protocol::wire::agent::kind::MAIN_AGENT_ID {
                     // 记下看到第几条了：断线重连时带上它，内核从下一条接着补
                     *state.cursor.write().unwrap_or_else(|e| e.into_inner()) =
                         Some((n.epoch.clone(), n.seq));
@@ -438,8 +438,8 @@ async fn send_request(
 ) {
     // 先登记再发：答复可能立刻就到，登记晚了读循环认不出这条 id
     state.pending.lock().await.insert(id, tx);
-    let request = wem_protocol::jsonrpc::Request::new(
-        wem_protocol::jsonrpc::Id::Num(id as i64),
+    let request = wem_protocol::wire::jsonrpc::Request::new(
+        wem_protocol::wire::jsonrpc::Id::Num(id as i64),
         method,
         params,
     );
@@ -487,7 +487,7 @@ async fn resubscribe_focus(state: &Arc<ConnState>, session_id: &str) {
     send_request(
         state,
         id,
-        wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
+        wem_protocol::wire::rpc::methods::SESSION_SUBSCRIBE,
         params,
         tx,
     )
@@ -514,8 +514,8 @@ async fn resubscribe_focus(state: &Arc<ConnState>, session_id: &str) {
 /// 发送不需要等待应答的订阅请求。用于重连恢复和 roster 新增成员时自动订阅。
 async fn send_subscription(state: &Arc<ConnState>, method: &str, params: Value) {
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    let request = wem_protocol::jsonrpc::Request::new(
-        wem_protocol::jsonrpc::Id::Num(id as i64),
+    let request = wem_protocol::wire::jsonrpc::Request::new(
+        wem_protocol::wire::jsonrpc::Id::Num(id as i64),
         method,
         params,
     );
@@ -528,7 +528,12 @@ fn spawn_agent_subscription(state: &Arc<ConnState>, session_id: &str, agent_id: 
     let state = state.clone();
     let params = json!({ "session_id": session_id, "agent_id": agent_id });
     tokio::spawn(async move {
-        send_subscription(&state, wem_protocol::rpc::methods::AGENT_SUBSCRIBE, params).await;
+        send_subscription(
+            &state,
+            wem_protocol::wire::rpc::methods::AGENT_SUBSCRIBE,
+            params,
+        )
+        .await;
     });
 }
 
@@ -587,9 +592,9 @@ impl DaemonApi for AgentClient {
         // 建会话属生命周期组（sessions.*）：写成 session.create 会被 daemon
         // 判「未知 method」，而调用方 unwrap_or_default 把它变成空会话 id——
         // 一整轮都在对着空 id 报「未找到: session」。方法名的唯一来源见
-        // wem_protocol::rpc::methods
+        // wem_protocol::wire::rpc::methods
         let v = self
-            .rpc::<Value>(wem_protocol::rpc::methods::SESSIONS_CREATE, params)
+            .rpc::<Value>(wem_protocol::wire::rpc::methods::SESSIONS_CREATE, params)
             .await?;
         Ok(v.get("session_id")
             .and_then(Value::as_str)
@@ -604,7 +609,7 @@ impl DaemonApi for AgentClient {
     ) -> Result<(), String> {
         self.set_focus(session_id);
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSION_SEND,
+            wem_protocol::wire::rpc::methods::SESSION_SEND,
             json!({
                 "session_id": session_id,
                 "message": request.message,
@@ -624,7 +629,7 @@ impl DaemonApi for AgentClient {
         message: &str,
     ) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSION_SEND_TO_SUB_AGENT,
+            wem_protocol::wire::rpc::methods::SESSION_SEND_TO_SUB_AGENT,
             json!({ "session_id": session_id, "agent_id": agent_id, "message": message }),
         )
         .await
@@ -638,7 +643,7 @@ impl DaemonApi for AgentClient {
         decision: &ApprovalDecision,
     ) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSION_RESOLVE_PERMISSION,
+            wem_protocol::wire::rpc::methods::SESSION_RESOLVE_PERMISSION,
             json!({
                 "session_id": session_id,
                 "approval_id": approval_id,
@@ -652,10 +657,10 @@ impl DaemonApi for AgentClient {
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::agent::event::QuestionReply,
+        reply: wem_protocol::wire::agent::event::QuestionReply,
     ) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSION_RESOLVE_QUESTION,
+            wem_protocol::wire::rpc::methods::SESSION_RESOLVE_QUESTION,
             json!({ "session_id": session_id, "reply": reply }),
         )
         .await
@@ -665,10 +670,10 @@ impl DaemonApi for AgentClient {
     async fn list_rewind_points(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::agent::rewind::RewindPoint>, String> {
+    ) -> Result<Vec<wem_protocol::wire::agent::rewind::RewindPoint>, String> {
         let response = self
             .rpc::<RewindPointsResponse>(
-                wem_protocol::rpc::methods::SESSION_REWIND_POINTS,
+                wem_protocol::wire::rpc::methods::SESSION_REWIND_POINTS,
                 json!({ "session_id": session_id }),
             )
             .await?;
@@ -682,7 +687,7 @@ impl DaemonApi for AgentClient {
         reason: &str,
     ) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSION_REWIND_CONVERSATION,
+            wem_protocol::wire::rpc::methods::SESSION_REWIND_CONVERSATION,
             json!({
                 "session_id": session_id,
                 "point_id": point_id,
@@ -696,7 +701,7 @@ impl DaemonApi for AgentClient {
     async fn search_history(&self, session_id: &str, query: &str) -> Result<Vec<String>, String> {
         let v = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSION_SEARCH,
+                wem_protocol::wire::rpc::methods::SESSION_SEARCH,
                 json!({ "session_id": session_id, "query": query }),
             )
             .await?;
@@ -713,7 +718,7 @@ impl DaemonApi for AgentClient {
     async fn terminate_task(&self, session_id: &str, task_id: &str) -> Result<bool, String> {
         let v = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSION_TASK_TERMINATE,
+                wem_protocol::wire::rpc::methods::SESSION_TASK_TERMINATE,
                 json!({ "session_id": session_id, "task_id": task_id }),
             )
             .await?;
@@ -722,7 +727,7 @@ impl DaemonApi for AgentClient {
 
     async fn clear_session(&self, session_id: &str) -> Result<(), String> {
         self.rpc::<serde_json::Value>(
-            wem_protocol::rpc::methods::SESSION_CLEAR,
+            wem_protocol::wire::rpc::methods::SESSION_CLEAR,
             serde_json::json!({ "session_id": session_id }),
         )
         .await?;
@@ -732,7 +737,7 @@ impl DaemonApi for AgentClient {
     async fn dequeue_input(&self, session_id: &str, id: &str) -> Result<String, String> {
         let v = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSION_DEQUEUE,
+                wem_protocol::wire::rpc::methods::SESSION_DEQUEUE,
                 json!({ "session_id": session_id, "id": id }),
             )
             .await?;
@@ -750,7 +755,7 @@ impl DaemonApi for AgentClient {
     ) -> Result<TaskOutputResult, String> {
         let v = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSION_TASK_OUTPUT,
+                wem_protocol::wire::rpc::methods::SESSION_TASK_OUTPUT,
                 json!({ "session_id": session_id, "task_id": task_id, "offset": offset }),
             )
             .await?;
@@ -759,7 +764,7 @@ impl DaemonApi for AgentClient {
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSION_ABORT,
+            wem_protocol::wire::rpc::methods::SESSION_ABORT,
             json!({ "session_id": session_id }),
         )
         .await
@@ -768,7 +773,7 @@ impl DaemonApi for AgentClient {
 
     async fn destroy_session(&self, session_id: &str) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSIONS_DESTROY,
+            wem_protocol::wire::rpc::methods::SESSIONS_DESTROY,
             json!({ "session_id": session_id }),
         )
         .await
@@ -777,7 +782,10 @@ impl DaemonApi for AgentClient {
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
         let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::AGENT_MODEL_LIST, Value::Null)
+            .rpc::<Value>(
+                wem_protocol::wire::rpc::methods::AGENT_MODEL_LIST,
+                Value::Null,
+            )
             .await?;
         r["models"]
             .as_array()
@@ -796,7 +804,7 @@ impl DaemonApi for AgentClient {
         let ws = folder.filter(|w| !w.is_empty());
         let r = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSIONS_LIST,
+                wem_protocol::wire::rpc::methods::SESSIONS_LIST,
                 json!({ "folder": ws }),
             )
             .await?;
@@ -810,13 +818,13 @@ impl DaemonApi for AgentClient {
         self.set_focus(session_id);
         let value = match call(
             &self.state,
-            wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
+            wem_protocol::wire::rpc::methods::SESSION_SUBSCRIBE,
             json!({ "session_id": session_id }),
         )
         .await
         {
             Ok(value) => value,
-            Err(RpcFailure::Rpc { code, .. }) if code == wem_protocol::jsonrpc::NOT_FOUND => {
+            Err(RpcFailure::Rpc { code, .. }) if code == wem_protocol::wire::jsonrpc::NOT_FOUND => {
                 self.clear_focus();
                 return Err(SessionLoadError::NotFound);
             }
@@ -857,7 +865,7 @@ impl DaemonApi for AgentClient {
     ) -> Result<AgentHistoryPage, String> {
         let r = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::AGENT_HISTORY,
+                wem_protocol::wire::rpc::methods::AGENT_HISTORY,
                 json!({
                     "session_id": session_id,
                     "agent_id": agent_id,
@@ -873,10 +881,10 @@ impl DaemonApi for AgentClient {
         &self,
         session_id: &str,
         agent_id: &str,
-    ) -> Result<wem_protocol::agent::context::ContextSnapshot, String> {
+    ) -> Result<wem_protocol::wire::agent::context::ContextSnapshot, String> {
         let r = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::AGENT_CONTEXT,
+                wem_protocol::wire::rpc::methods::AGENT_CONTEXT,
                 json!({ "session_id": session_id, "agent_id": agent_id }),
             )
             .await?;
@@ -886,10 +894,10 @@ impl DaemonApi for AgentClient {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::agent::context::UserContext,
+        context: &wem_protocol::wire::agent::context::UserContext,
     ) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSION_UPDATE_CONTEXT,
+            wem_protocol::wire::rpc::methods::SESSION_UPDATE_CONTEXT,
             json!({ "session_id": session_id, "context": context }),
         )
         .await
@@ -908,22 +916,25 @@ impl DaemonApi for AgentClient {
         if let Some(agent_id) = agent_id {
             payload["agent_id"] = json!(agent_id);
         }
-        self.rpc::<Value>(wem_protocol::rpc::methods::SESSIONS_SET_MODEL, payload)
-            .await
-            .map(|_| ())
+        self.rpc::<Value>(
+            wem_protocol::wire::rpc::methods::SESSIONS_SET_MODEL,
+            payload,
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {
-        self.rpc::<StatsSnapshot>(wem_protocol::rpc::methods::AGENT_STATS, Value::Null)
+        self.rpc::<StatsSnapshot>(wem_protocol::wire::rpc::methods::AGENT_STATS, Value::Null)
             .await
     }
 
     async fn folder_info(
         &self,
         dir: &str,
-    ) -> Result<wem_protocol::folder_info::FolderInfo, String> {
-        self.rpc::<wem_protocol::folder_info::FolderInfo>(
-            wem_protocol::rpc::methods::FOLDER_INFO,
+    ) -> Result<wem_protocol::wire::folder_info::FolderInfo, String> {
+        self.rpc::<wem_protocol::wire::folder_info::FolderInfo>(
+            wem_protocol::wire::rpc::methods::FOLDER_INFO,
             serde_json::json!({ "dir": dir }),
         )
         .await
@@ -931,7 +942,7 @@ impl DaemonApi for AgentClient {
 
     async fn server_version(&self) -> Result<String, String> {
         let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::SERVER_INFO, Value::Null)
+            .rpc::<Value>(wem_protocol::wire::rpc::methods::SERVER_INFO, Value::Null)
             .await?;
         r["version"]
             .as_str()
@@ -941,14 +952,17 @@ impl DaemonApi for AgentClient {
 
     async fn read_agent_settings(&self) -> Result<serde_json::Value, String> {
         let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::AGENT_CONFIG_READ, Value::Null)
+            .rpc::<Value>(
+                wem_protocol::wire::rpc::methods::AGENT_CONFIG_READ,
+                Value::Null,
+            )
             .await?;
         Ok(r["agent"].clone())
     }
 
     async fn write_agent_settings(&self, agent: &serde_json::Value) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::AGENT_CONFIG_WRITE,
+            wem_protocol::wire::rpc::methods::AGENT_CONFIG_WRITE,
             json!({ "agent": agent }),
         )
         .await
@@ -965,7 +979,7 @@ impl DaemonApi for AgentClient {
         }
         let r: R = self
             .rpc::<R>(
-                wem_protocol::rpc::methods::AGENT_PROVIDER_MODELS,
+                wem_protocol::wire::rpc::methods::AGENT_PROVIDER_MODELS,
                 json!({ "provider": provider }),
             )
             .await?;
@@ -979,7 +993,10 @@ impl DaemonApi for AgentClient {
             failures: std::collections::HashMap<String, String>,
         }
         let r: R = self
-            .rpc::<R>(wem_protocol::rpc::methods::AGENT_MCP_STATUS, Value::Null)
+            .rpc::<R>(
+                wem_protocol::wire::rpc::methods::AGENT_MCP_STATUS,
+                Value::Null,
+            )
             .await?;
         Ok(r.failures)
     }
@@ -987,10 +1004,10 @@ impl DaemonApi for AgentClient {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String> {
+    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String> {
         // RPC 直接回 PermissionSnapshot（bypass + rules 一份快照）
         self.rpc(
-            wem_protocol::rpc::methods::SESSION_PERMISSIONS,
+            wem_protocol::wire::rpc::methods::SESSION_PERMISSIONS,
             serde_json::json!({ "session_id": session_id }),
         )
         .await
@@ -998,7 +1015,7 @@ impl DaemonApi for AgentClient {
 
     async fn compact(&self, session_id: &str) -> Result<(), String> {
         self.rpc::<serde_json::Value>(
-            wem_protocol::rpc::methods::SESSION_COMPACT,
+            wem_protocol::wire::rpc::methods::SESSION_COMPACT,
             serde_json::json!({ "session_id": session_id }),
         )
         .await
@@ -1009,7 +1026,7 @@ impl DaemonApi for AgentClient {
 
     async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
         self.rpc::<Value>(
-            wem_protocol::rpc::methods::AGENT_CANCEL,
+            wem_protocol::wire::rpc::methods::AGENT_CANCEL,
             json!({ "session_id": session_id, "agent_id": agent_id }),
         )
         .await

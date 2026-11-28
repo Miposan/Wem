@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use wem_protocol::agent::config::AgentConfig;
-use wem_protocol::agent::provider::{ProviderInfo, normalize_model};
+use wem_protocol::settings::{ProviderInfo, normalize_model};
+use wem_protocol::wire::agent::config::AgentConfig;
 
 use crate::factory::{ProviderBuilder, provider_builder};
 use crate::{Provider, ProviderConfig};
@@ -190,7 +190,7 @@ impl ModelRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::agent::provider::ModelInfo;
+    use wem_protocol::settings::ModelInfo;
 
     fn config() -> ProviderConfig {
         ProviderConfig::default()

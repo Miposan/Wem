@@ -165,7 +165,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::agent::event::QuestionReply;
+    use wem_protocol::wire::agent::event::QuestionReply;
 
     #[test]
     fn single_flight_result_is_not_rejected_by_latest_tracking() {

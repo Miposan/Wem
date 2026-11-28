@@ -8,8 +8,8 @@
 use rusqlite::{OptionalExtension, params};
 
 use crate::repo::Db;
-use wem_protocol::agent::config::AgentConfig;
-use wem_protocol::agent::message::Message;
+use wem_protocol::wire::agent::config::AgentConfig;
+use wem_protocol::wire::agent::message::Message;
 
 /// 登记行（读出形态）
 #[derive(Debug, Clone)]
@@ -46,7 +46,7 @@ pub fn start_sub_agent(db: &Db, start: SubAgentStart<'_>) -> Result<(), String> 
         .unchecked_transaction()
         .map_err(|error| format!("子 agent 出生事务开启失败: {error}"))?;
     let config = serde_json::to_string(start.config).map_err(|error| error.to_string())?;
-    let parent = wem_protocol::agent::config::main_agent_key(start.origin_session);
+    let parent = wem_protocol::settings::main_agent_key(start.origin_session);
     tx.execute(
         "INSERT INTO agents (
              id, origin_session, parent, kind, name, summary, status,
@@ -383,7 +383,9 @@ mod tests {
             "a1".into(),
             Some(db.clone()),
         )
-        .append(&wem_protocol::agent::message::Message::user("调查过程"))
+        .append(&wem_protocol::wire::agent::message::Message::user(
+            "调查过程",
+        ))
         .unwrap();
 
         release_agent(&db, "a1", "调查完成").unwrap();
@@ -396,7 +398,7 @@ mod tests {
         assert_eq!(row.status, "released");
         assert_eq!(row.outcome_summary.as_deref(), Some("调查完成"));
 
-        let messages: Vec<wem_protocol::agent::message::Message> =
+        let messages: Vec<wem_protocol::wire::agent::message::Message> =
             crate::repo::session_repo::load_messages(&crate::repo::init::lock_db(&db), "a1")
                 .unwrap()
                 .into_iter()
@@ -405,7 +407,7 @@ mod tests {
         assert_eq!(messages.len(), 1, "释放不能删除已有对话记录");
         assert_eq!(
             messages[0].kind(),
-            wem_protocol::agent::message::MessageKind::User
+            wem_protocol::wire::agent::message::MessageKind::User
         );
     }
 }

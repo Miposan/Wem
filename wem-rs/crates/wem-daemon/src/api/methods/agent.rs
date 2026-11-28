@@ -5,6 +5,11 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use wem_protocol::wire::ack::Ack;
+use wem_protocol::wire::agent::config::{AgentConfigSummary, AgentSection};
+use wem_protocol::wire::agent::mcp::McpStatus;
+use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
+
 use super::secrets::{mask_secrets, restore_api_keys, restore_mcp_secrets};
 use crate::api::error::{AppError, map_snapshot_error};
 use crate::api::wire::connection::WsState;
@@ -14,7 +19,7 @@ use crate::api::wire::reply::{decode, to_value};
 #[derive(Deserialize)]
 struct ProbeProvider {
     id: String,
-    wire: wem_protocol::agent::provider::WireApi,
+    wire: wem_protocol::settings::WireApi,
     base_url: String,
     #[serde(default)]
     api_key: Option<String>,
@@ -26,18 +31,18 @@ struct ProbeProvider {
 /// 新 key；自定义 headers 一律用基底的（表单不管 headers）。
 fn resolve_probe_provider(
     form: &ProbeProvider,
-    saved: &[wem_protocol::agent::provider::ProviderInfo],
-) -> wem_protocol::agent::provider::ProviderInfo {
+    saved: &[wem_protocol::settings::ProviderInfo],
+) -> wem_protocol::settings::ProviderInfo {
     let mut info = saved
         .iter()
         .find(|i| i.id == form.id)
         .cloned()
-        .unwrap_or_else(|| wem_protocol::agent::provider::ProviderInfo::blank(&form.id));
+        .unwrap_or_else(|| wem_protocol::settings::ProviderInfo::blank(&form.id));
     info.id = form.id.clone();
     info.base_url = form.base_url.clone();
     info.wire = form.wire;
     match form.api_key.as_deref() {
-        Some(k) if wem_protocol::config::is_masked_key(k) => {}
+        Some(k) if crate::config_secrets::is_masked_key(k) => {}
         Some(k) if !k.is_empty() => info.api_key = Some(k.to_string()),
         _ => info.api_key = None,
     }
@@ -58,7 +63,7 @@ pub(crate) async fn cancel(params: &Value, state: &WsState) -> Result<Value, App
         .cancel_sub_agent(&p.session_id, &p.agent_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 /// agent.context：某个 agent 的上下文占用快照
@@ -108,10 +113,10 @@ pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, Ap
 /// agent.model.list：可路由的模型名与默认模型
 pub(crate) fn model_list(state: &WsState) -> Result<Value, AppError> {
     let hub = &state.daemon.session_manager;
-    to_value(json!({
-        "models": hub.list_models(),
-        "default_model": hub.default_model(),
-    }))
+    to_value(ModelList {
+        models: hub.list_models(),
+        default_model: hub.default_model(),
+    })
 }
 
 /// agent.stats：这一程的累计统计
@@ -126,7 +131,9 @@ pub(crate) fn config_read() -> Result<Value, AppError> {
     if let Some(agent) = value.get_mut("agent") {
         mask_secrets(agent);
     }
-    to_value(json!({ "agent": value.get("agent").cloned().unwrap_or(json!({})) }))
+    to_value(AgentSection {
+        agent: value.get("agent").cloned().unwrap_or(json!({})),
+    })
 }
 
 /// agent.config.write：表单语义，只覆盖 providers / default_model / max_tokens
@@ -163,11 +170,11 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
         Ok(())
     })
     .map_err(AppError::BadRequest)?;
-    to_value(json!({
-        "ok": true,
-        "default_model": summary.default_model,
-        "provider_count": summary.provider_count,
-    }))
+    to_value(AgentConfigSummary {
+        ok: true,
+        default_model: summary.default_model,
+        provider_count: summary.provider_count,
+    })
 }
 
 /// agent.mcp.status：MCP 来源最近一次没连上的原因（键是 server 名，不是来源 id）。
@@ -182,7 +189,7 @@ pub(crate) fn mcp_status(state: &WsState) -> Result<Value, AppError> {
         .into_iter()
         .map(|(source, reason)| (source.local_name().to_string(), reason))
         .collect::<BTreeMap<_, _>>();
-    to_value(json!({ "failures": failures }))
+    to_value(McpStatus { failures })
 }
 
 /// agent.provider.models：从服务商拉取模型列表（配置界面的「拉取」按钮）。用表单
@@ -198,7 +205,7 @@ pub(crate) async fn provider_models(params: &Value) -> Result<Value, AppError> {
     let models = wem_provider::discovery::fetch_model_list(&info)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(json!({ "models": models }))
+    to_value(ProviderModels { models })
 }
 
 #[cfg(test)]
@@ -215,7 +222,7 @@ mod tests {
 
     #[test]
     fn resolve_probe_provider_merges_form_and_saved() {
-        use wem_protocol::agent::provider::ProviderInfo;
+        use wem_protocol::settings::ProviderInfo;
         let saved = vec![ProviderInfo {
             base_url: "https://saved.example.com".into(),
             api_key: Some("sk-real".into()),

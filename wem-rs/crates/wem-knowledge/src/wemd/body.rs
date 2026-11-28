@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
-use wem_protocol::knowledge::{BlockNode, BlockProps, DocTree};
+use wem_protocol::wire::knowledge::{BlockNode, BlockProps, DocTree};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 

@@ -3,7 +3,9 @@
 //! 变化的理由：可调的旋钮会变（模型、思考档位、可选来源）；落库纪律不变——
 //! 运行时锁只包住「读旧值 + 写新值」，持久层 IO 在锁外，失败再取锁回滚。
 
-use wem_protocol::agent::config::{AgentConfig, AgentKind, MAIN_AGENT_ID, main_agent_key};
+use wem_protocol::settings::main_agent_key;
+use wem_protocol::wire::agent::config::AgentConfig;
+use wem_protocol::wire::agent::kind::{AgentKind, MAIN_AGENT_ID};
 
 use crate::agent::tools::ToolRole;
 
@@ -282,7 +284,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::agent::config::{AgentConfig, main_agent_key};
+    use wem_protocol::settings::main_agent_key;
+    use wem_protocol::wire::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
@@ -306,7 +309,7 @@ mod tests {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::agent::context::ContextEntry::ToolSet(tool_set) => Some(
+                wem_protocol::wire::agent::context::ContextEntry::ToolSet(tool_set) => Some(
                     tool_set
                         .tools
                         .iter()
@@ -342,7 +345,7 @@ mod tests {
             "demo",
             "mcp__demo__probe",
         );
-        let policy = wem_protocol::agent::context::ContextPolicy {
+        let policy = wem_protocol::settings::ContextPolicy {
             tool_schema_budget: 1,
             ..Default::default()
         };

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
-use wem_protocol::agent::event::AgentEvent;
-use wem_protocol::agent::event::AgentStreamEvent;
+use wem_protocol::wire::agent::event::AgentEvent;
+use wem_protocol::wire::agent::event::AgentStreamEvent;
 
 const EVENT_CAPACITY: usize = 256;
 
@@ -124,7 +124,7 @@ impl std::fmt::Debug for AgentEventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::agent::event::AgentEvent;
+    use wem_protocol::wire::agent::event::AgentEvent;
 
     #[tokio::test]
     async fn stream_is_isolated_and_sequenced() {
@@ -134,7 +134,7 @@ mod tests {
         let mut second_rx = second.subscribe();
 
         first.send(AgentEvent::RunSettled {
-            outcome: wem_protocol::agent::run::RunOutcome::Completed,
+            outcome: wem_protocol::wire::agent::run::RunOutcome::Completed,
         });
         second.send(AgentEvent::TextDelta { text: "sub".into() });
 
@@ -154,7 +154,7 @@ mod tests {
     fn replay_continues_after_the_cursor_and_gives_up_when_too_far_back() {
         let stream = AgentEventStream::new("s1", "main");
         let settled = || AgentEvent::RunSettled {
-            outcome: wem_protocol::agent::run::RunOutcome::Completed,
+            outcome: wem_protocol::wire::agent::run::RunOutcome::Completed,
         };
         for _ in 0..5 {
             stream.send(settled());

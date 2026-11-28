@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, mpsc};
 
-use wem_protocol::agent::message::Message;
+use wem_protocol::wire::agent::message::Message;
 
 use crate::agent::source_id::SourceId;
 
@@ -252,7 +252,7 @@ pub struct Notice {
     pub target_agent_id: Option<String>,
     pub text: String,
     /// 来源：决定模型侧前缀、队列优先级与界面渲染（是否进对话流）
-    pub source: wem_protocol::agent::run::InboundSource,
+    pub source: wem_protocol::wire::agent::run::InboundSource,
 }
 
 impl Notice {
@@ -261,17 +261,17 @@ impl Notice {
         Self {
             target_agent_id: None,
             text,
-            source: wem_protocol::agent::run::InboundSource::User,
+            source: wem_protocol::wire::agent::run::InboundSource::User,
         }
     }
 
     /// 任务完成 / 失败：回给发起该任务的 agent（主 agent 记 None）
     pub fn task(owner: &str, task_id: &str, text: String) -> Self {
         Self {
-            target_agent_id: (owner != wem_protocol::agent::config::MAIN_AGENT_ID)
+            target_agent_id: (owner != wem_protocol::wire::agent::kind::MAIN_AGENT_ID)
                 .then(|| owner.to_string()),
             text,
-            source: wem_protocol::agent::run::InboundSource::Task {
+            source: wem_protocol::wire::agent::run::InboundSource::Task {
                 id: task_id.to_string(),
             },
         }
@@ -280,9 +280,9 @@ impl Notice {
     /// 子 agent 交回主 agent 的汇报
     pub fn sub_agent_report(agent_id: &str, name: String, text: String) -> Self {
         Self {
-            target_agent_id: Some(wem_protocol::agent::config::MAIN_AGENT_ID.to_string()),
+            target_agent_id: Some(wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string()),
             text,
-            source: wem_protocol::agent::run::InboundSource::SubAgent {
+            source: wem_protocol::wire::agent::run::InboundSource::SubAgent {
                 id: agent_id.to_string(),
                 name,
             },
@@ -294,10 +294,10 @@ impl Notice {
     /// 所以内容会留在队列里，等下一次本来就要动起来时在边界被看到
     pub fn task_progress(owner: &str, task_id: &str, text: String) -> Self {
         Self {
-            target_agent_id: (owner != wem_protocol::agent::config::MAIN_AGENT_ID)
+            target_agent_id: (owner != wem_protocol::wire::agent::kind::MAIN_AGENT_ID)
                 .then(|| owner.to_string()),
             text,
-            source: wem_protocol::agent::run::InboundSource::TaskProgress {
+            source: wem_protocol::wire::agent::run::InboundSource::TaskProgress {
                 id: task_id.to_string(),
             },
         }
@@ -308,7 +308,7 @@ impl Notice {
         Self {
             target_agent_id,
             text,
-            source: wem_protocol::agent::run::InboundSource::Timer,
+            source: wem_protocol::wire::agent::run::InboundSource::Timer,
         }
     }
 
@@ -317,7 +317,7 @@ impl Notice {
         Self {
             target_agent_id,
             text,
-            source: wem_protocol::agent::run::InboundSource::System,
+            source: wem_protocol::wire::agent::run::InboundSource::System,
         }
     }
 
@@ -583,9 +583,9 @@ impl TaskRegistry {
 /// 返回 None = 没有在跑的任务，不需要交代。
 pub fn interruption_notice(
     running: &[Arc<TaskRecord>],
-) -> Option<wem_protocol::agent::message::Message> {
+) -> Option<wem_protocol::wire::agent::message::Message> {
     use wem_primitives::MessageSender;
-    use wem_protocol::agent::message::Message;
+    use wem_protocol::wire::agent::message::Message;
     if running.is_empty() {
         return None;
     }
@@ -711,7 +711,7 @@ mod tests {
         assert_eq!(got.text, "build ok");
         assert!(matches!(
             got.source,
-            wem_protocol::agent::run::InboundSource::Task { id } if id == guard_id
+            wem_protocol::wire::agent::run::InboundSource::Task { id } if id == guard_id
         ));
         assert!(matches!(
             reg.find(&guard_id).unwrap().status,

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use wem_protocol::agent::snapshot::TaskOutputResult;
+use wem_protocol::wire::agent::snapshot::TaskOutputResult;
 
 use crate::agent::ledger::HistoryWrite;
 use crate::agent::tasks::Notice;
@@ -175,7 +175,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::agent::config::AgentConfig;
+    use wem_protocol::wire::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::SessionRegistry;
 
@@ -217,7 +217,7 @@ mod tests {
             let event = event.expect("event channel open");
             if matches!(
                 &event.event,
-                wem_protocol::agent::event::AgentEvent::InputQueued { text, .. }
+                wem_protocol::wire::agent::event::AgentEvent::InputQueued { text, .. }
                     if text.contains("first finished")
             ) {
                 saw_notice = true;
@@ -262,7 +262,7 @@ mod tests {
                 Ok(Ok(event)) => assert!(
                     !matches!(
                         event.event,
-                        wem_protocol::agent::event::AgentEvent::SystemNotice { ref text }
+                        wem_protocol::wire::agent::event::AgentEvent::SystemNotice { ref text }
                             if text.contains("build ok")
                     ),
                     "任务完成通知不应广播到对话流"

@@ -9,7 +9,7 @@
 //! fork 上下文转交分别复用这两个清洗阶段。
 
 use wem_primitives::{ContentBlock, ToolArtifactRef};
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 use crate::agent::tools::result::tool_message_budget;
 

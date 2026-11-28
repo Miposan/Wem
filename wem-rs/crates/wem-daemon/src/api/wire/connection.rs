@@ -12,7 +12,7 @@ use dashmap::DashMap;
 use futures::stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
-use wem_protocol::jsonrpc::{Id, Request, Response};
+use wem_protocol::wire::jsonrpc::{Id, Request, Response};
 
 use super::reply;
 use super::stream::{self, ConnectionSubscriptions, WsSink};
@@ -114,7 +114,7 @@ async fn handle_text(text: &str, state: &WsState, conn: &Connection) {
                 &conn.sink,
                 Response::error(
                     Id::Num(0),
-                    wem_protocol::jsonrpc::PARSE_ERROR,
+                    wem_protocol::wire::jsonrpc::PARSE_ERROR,
                     format!("JSON 解析失败: {error}"),
                 ),
             )

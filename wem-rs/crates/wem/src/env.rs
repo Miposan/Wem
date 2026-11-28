@@ -10,7 +10,7 @@ pub fn resolve_port() -> u16 {
     std::env::var("WEM_PORT")
         .ok()
         .and_then(|p| p.parse::<u16>().ok())
-        .unwrap_or_else(wem_protocol::config::default_port)
+        .unwrap_or_else(wem_layout::default_port)
 }
 
 /// 工作目录：-C/--cd 指定（相对路径以 current_dir 解析），缺省 current_dir。

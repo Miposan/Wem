@@ -41,16 +41,6 @@ pub enum ResolveQuestionError {
     QuestionChannelClosed,
 }
 
-/// 目录一层列表项（session.list_files RPC 用；对齐桌面端 fs:readdir 的 JSON 形状，
-/// webview 的 @ 文件候选直接复用 wem-web 的 readDir 调用面）
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DirEntryInfo {
-    pub name: String,
-    pub path: String,
-    pub is_directory: bool,
-    pub is_file: bool,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateContextError {
     #[error("Session not found")]

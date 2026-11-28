@@ -3,7 +3,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use wem_protocol::agent::session::CreateSessionRequest;
+use wem_protocol::wire::ack::Ack;
+use wem_protocol::wire::agent::session::{CreateSessionRequest, CreatedSession, SessionList};
 
 use super::session::SessionIdParams;
 use crate::api::error::AppError;
@@ -45,7 +46,7 @@ struct ListSessionsParams {
 /// sessions.create：建一个会话，交回它的 id
 pub(crate) fn create(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let r: CreateSessionRequest = decode(params)?;
-    let mut config: wem_protocol::agent::config::AgentConfig = r.into();
+    let mut config: wem_protocol::wire::agent::config::AgentConfig = r.into();
     // 会话默认值（wem.json [agent] 启动快照；会话级未显式指定时填）
     {
         let defaults = state
@@ -65,7 +66,7 @@ pub(crate) fn create(params: &Value, state: &WsState) -> Result<Value, AppError>
         .session_manager
         .create_session(config)
         .map_err(AppError::Internal)?;
-    to_value(json!({ "session_id": id }))
+    to_value(CreatedSession { session_id: id })
 }
 
 /// sessions.list：会话摘要列表（可按文件夹过滤）
@@ -74,19 +75,33 @@ pub(crate) fn list(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let empty = json!({});
     let p: ListSessionsParams = decode(if params.is_null() { &empty } else { params })?;
     let folder = p.folder.as_deref().filter(|w| !w.is_empty());
-    to_value(json!({ "sessions": state.daemon.session_manager.list_session_summaries(folder) }))
+    to_value(SessionList {
+        sessions: state.daemon.session_manager.list_session_summaries(folder),
+    })
 }
 
 /// sessions.unload：把会话从内存里卸载（历史留在库里）
 pub(crate) async fn unload(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SessionIdParams = decode(params)?;
-    to_value(json!({ "ok": state.daemon.session_manager.unload_session(&p.session_id).await }))
+    to_value(Ack {
+        ok: state
+            .daemon
+            .session_manager
+            .unload_session(&p.session_id)
+            .await,
+    })
 }
 
 /// sessions.destroy：删掉会话连同它的数据
 pub(crate) async fn destroy(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: SessionIdParams = decode(params)?;
-    to_value(json!({ "ok": state.daemon.session_manager.destroy_session(&p.session_id).await }))
+    to_value(Ack {
+        ok: state
+            .daemon
+            .session_manager
+            .destroy_session(&p.session_id)
+            .await,
+    })
 }
 
 /// sessions.set_model：改模型 / 思考档位（会话级与子 agent 级是两个作用对象，
@@ -128,7 +143,7 @@ pub(crate) async fn set_model(params: &Value, state: &WsState) -> Result<Value, 
             .await
             .map_err(AppError::BadRequest)?;
     }
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 #[cfg(test)]

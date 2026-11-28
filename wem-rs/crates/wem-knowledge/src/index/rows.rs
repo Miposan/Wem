@@ -8,9 +8,9 @@
 //! 位置就是一个整数：df 是阅读顺序，一棵子树是一段连续的区间。
 
 use sha2::{Digest, Sha256};
-use wem_protocol::knowledge::{BlockType, DocTree};
+use wem_protocol::wire::knowledge::DocTree;
 
-use crate::wemd::{BlockNode, BodyError, Package, canonical};
+use crate::wemd::{BlockNode, BlockType, BodyError, Package, canonical};
 
 // ─── 行 ──────────────────────────────────────────────────────────
 

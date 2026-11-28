@@ -1,17 +1,17 @@
 //! Provider 类型定义（流式事件 + 错误 + trait）
 //!
 //! 与具体 API（Chat/Responses/Anthropic）无关的共享类型。
-//! 消息模型（Role/ContentBlock/Message）与用量回报是客户端↔服务端协议，
-//! 在 wem-protocol；这里只引用，不另立一份。
+//! 消息模型（Role/ContentBlock）是共用词汇，在 wem-primitives；发给模型的那条
+//! 消息在 message，用量回报在 usage。
 
 use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::message::ProviderMessage;
-use wem_protocol::agent::provider::WireApi;
+use wem_protocol::settings::WireApi;
 
+use crate::message::ProviderMessage;
 use crate::usage::Usage;
 
 // ─── 工具定义 ──────────────────────────────────────────────

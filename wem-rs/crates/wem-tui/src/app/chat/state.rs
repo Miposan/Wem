@@ -3,7 +3,7 @@
 use std::cell::OnceCell;
 use std::collections::HashSet;
 
-use wem_protocol::agent::event::AgentEvent;
+use wem_protocol::wire::agent::event::AgentEvent;
 
 use super::blocks::{ChatRender, StreamingRender};
 use super::entry::{

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use wem_knowledge::workspace::{Workspace, WorkspaceError};
-use wem_protocol::knowledge::WorkspaceInfo;
+use wem_protocol::wire::knowledge::WorkspaceInfo;
 
 use super::events::KnowledgeEvent;
 

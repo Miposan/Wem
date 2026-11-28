@@ -5,8 +5,8 @@
 //! 组装管线只按返回值执行——判断散在管线里，同一段代码就会对同一个量给出
 //! 两个答案（一边读估算、一边读校准后的占用），压完的结论也就各说各话。
 
-use wem_protocol::agent::context::ContextPolicy;
-use wem_protocol::agent::message::Message;
+use wem_protocol::settings::ContextPolicy;
+use wem_protocol::wire::agent::message::Message;
 
 use super::masking::{self, FoldPlan};
 use super::unit::{self, compact_line_tokens, hot_window_tokens, summary_target_tokens};

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use wem_db::{Db, DbInitError, lock_db};
-use wem_protocol::knowledge::{Backlink, SearchHit};
+use wem_protocol::wire::knowledge::{Backlink, SearchHit};
 
 use super::rows::{DocRows, RefKind};
 use super::schema;

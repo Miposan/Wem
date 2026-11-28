@@ -15,7 +15,12 @@ import type {
   SessionSummary,
 } from './types'
 import type { AgentSnapshot } from './generated/AgentSnapshot'
+import type { CreatedSession } from './generated/CreatedSession'
 import type { McpServerConfig } from './generated/McpServerConfig'
+import type { McpStatus } from './generated/McpStatus'
+import type { ModelList } from './generated/ModelList'
+import type { ProviderModels } from './generated/ProviderModels'
+import type { SessionList } from './generated/SessionList'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
 import { adoptSnapshot, cursorOf } from './resume'
@@ -112,14 +117,12 @@ export async function writeMcpServers(servers: McpServerConfig[]): Promise<void>
 
 /** MCP server 最近一次连不上的原因（键是 server 名；没有条目 = 这个 server 正常） */
 export async function readMcpStatus(): Promise<Record<string, string>> {
-  const r = await wsClient.rpc<{ failures: Record<string, string> }>(
-    rpcMethods.agent_mcp_status,
-  )
+  const r = await wsClient.rpc<McpStatus>(rpcMethods.agent_mcp_status)
   return r.failures ?? {}
 }
 
 export async function listModels(): Promise<string[]> {
-  const r = await wsClient.rpc<{ models: string[] }>('agent.model.list')
+  const r = await wsClient.rpc<ModelList>('agent.model.list')
   return r.models ?? []
 }
 
@@ -131,7 +134,7 @@ export async function listModels(): Promise<string[]> {
 export async function listProviderModels(
   provider: Pick<ProviderConfig, 'id' | 'wire' | 'base_url' | 'api_key'>,
 ): Promise<string[]> {
-  const r = await wsClient.rpc<{ models: string[] }>('agent.provider.models', { provider })
+  const r = await wsClient.rpc<ProviderModels>('agent.provider.models', { provider })
   return r.models ?? []
 }
 
@@ -165,7 +168,7 @@ export interface CreateSessionOpts {
 
 /** 创建会话（后端返回 session_id；权限模式恒为 bypass，不再下发） */
 export async function createSession(opts?: CreateSessionOpts): Promise<{ sessionId: string }> {
-  const r = await wsClient.rpc<{ session_id: string }>(rpcMethods.sessions_create, {
+  const r = await wsClient.rpc<CreatedSession>(rpcMethods.sessions_create, {
     model: opts?.model,
     temperature: opts?.temperature,
     system_prompt: opts?.systemPrompt,
@@ -184,20 +187,20 @@ export async function destroySession(id: string): Promise<void> {
 
 /** 会话摘要列表（folder 过滤：传文件夹只看该文件夹；缺省全部） */
 export async function listSessionSummaries(folder?: string): Promise<SessionSummary[]> {
-  const r = await wsClient.rpc<{ sessions: SessionSummary[] }>(rpcMethods.sessions_list, {
+  const r = await wsClient.rpc<SessionList>(rpcMethods.sessions_list, {
     folder: folder || undefined,
   })
   return r.sessions ?? []
 }
 
-/** 文件夹聚合列表（folder.list：按最近活跃倒序） */
+/** 文件夹聚合列表（folders.list：按最近活跃倒序） */
 export async function listFolders(): Promise<
   Array<import('./types').FolderSummary>
 > {
-  const r = await wsClient.rpc<{ folder: Array<import('./types').FolderSummary> }>(
-    'folder.list',
+  const r = await wsClient.rpc<{ folders: Array<import('./types').FolderSummary> }>(
+    rpcMethods.folders_list,
   )
-  return r.folder ?? []
+  return r.folders ?? []
 }
 
 /** 建立 Session 订阅并取快照。带上「看到第几条了」：内核补得上就接着补发 */

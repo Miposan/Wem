@@ -4,7 +4,8 @@
 //! 真实请求逐字节一致，投影规则各写一份就开始漂移。
 
 use wem_primitives::{ContentBlock, Role};
-use wem_protocol::agent::message::{Message, MessageKind, ProviderMessage};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
+use wem_provider::ProviderMessage;
 
 /// ToolResult 里的 artifact 引用补进正文头部：模型看到的是「输出被截断、
 /// 全文在哪个文件」，而不是一份没头没尾的结果。

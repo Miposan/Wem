@@ -47,7 +47,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     // 不是异常——用 accent 标记、不用告警色。混合档位时报计数分布
     //（只报队首档位会在 2 条 steer + 1 条 follow-up 时误导：另两条何时
     // 生效看不出来）；全同档位保持单档位文案
-    use wem_protocol::agent::run::DeliveryMode;
+    use wem_protocol::wire::agent::run::DeliveryMode;
     let steers = queued
         .iter()
         .filter(|q| q.delivery == DeliveryMode::Steer)
@@ -96,7 +96,12 @@ fn user_inputs(app: &App) -> Vec<&crate::app::root::agent_comm::QueuedInput> {
     app.agent
         .queued_inputs
         .iter()
-        .filter(|q| matches!(q.source, wem_protocol::agent::run::InboundSource::User))
+        .filter(|q| {
+            matches!(
+                q.source,
+                wem_protocol::wire::agent::run::InboundSource::User
+            )
+        })
         .collect()
 }
 
@@ -123,8 +128,8 @@ mod tests {
         crate::app::root::agent_comm::QueuedInput {
             id: id.to_string(),
             text: text.to_string(),
-            source: wem_protocol::agent::run::InboundSource::User,
-            delivery: wem_protocol::agent::run::DeliveryMode::Steer,
+            source: wem_protocol::wire::agent::run::InboundSource::User,
+            delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
         }
     }
 
@@ -155,8 +160,8 @@ mod tests {
             .push(crate::app::root::agent_comm::QueuedInput {
                 id: "t1".into(),
                 text: "background task completed".into(),
-                source: wem_protocol::agent::run::InboundSource::Task { id: "t1".into() },
-                delivery: wem_protocol::agent::run::DeliveryMode::Steer,
+                source: wem_protocol::wire::agent::run::InboundSource::Task { id: "t1".into() },
+                delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
             });
         assert_eq!(height(&app), 0, "机器事件不占排队区");
     }

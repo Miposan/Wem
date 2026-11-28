@@ -18,9 +18,9 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use wem_primitives::{ContentBlock, Role};
-use wem_protocol::agent::message::ProviderMessage;
-use wem_protocol::agent::provider::normalize_model;
+use wem_protocol::settings::normalize_model;
 
+use crate::message::ProviderMessage;
 use crate::usage::Usage;
 
 use crate::{

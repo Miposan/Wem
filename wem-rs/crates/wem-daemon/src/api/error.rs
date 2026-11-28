@@ -4,7 +4,7 @@
 //! 客户端凭错误码决定下一步（NotFound 是重新找，VersionConflict 是重读之后再改，
 //! NotInitialized 是提示「在这里初始化」），所以这条链只此一份。
 
-use wem_protocol::jsonrpc::{Id, Response};
+use wem_protocol::wire::jsonrpc::{Id, Response};
 
 // ─── 应用错误枚举 ───────────────────────────────────────────────
 
@@ -75,15 +75,18 @@ pub(crate) fn map_snapshot_error(e: wem_agent::agent::sessions::SnapshotError) -
 /// 接口错误 → JSON-RPC 错误应答（错误码与文案的唯一出处）
 pub(crate) fn to_response(id: Id, e: AppError) -> Response {
     let (code, msg) = match &e {
-        AppError::BadRequest(m) => (wem_protocol::jsonrpc::INVALID_PARAMS, m.clone()),
-        AppError::NotFound(m) => (wem_protocol::jsonrpc::NOT_FOUND, format!("未找到: {m}")),
+        AppError::BadRequest(m) => (wem_protocol::wire::jsonrpc::INVALID_PARAMS, m.clone()),
+        AppError::NotFound(m) => (
+            wem_protocol::wire::jsonrpc::NOT_FOUND,
+            format!("未找到: {m}"),
+        ),
         AppError::VersionConflict(m) => (
-            wem_protocol::jsonrpc::VERSION_CONFLICT,
+            wem_protocol::wire::jsonrpc::VERSION_CONFLICT,
             format!("{m} 在你读过之后被别人改过了，重读之后再改"),
         ),
-        AppError::NotInitialized(m) => (wem_protocol::jsonrpc::NOT_INITIALIZED, m.clone()),
-        AppError::MethodNotFound(m) => (wem_protocol::jsonrpc::METHOD_NOT_FOUND, m.clone()),
-        AppError::Internal(m) => (wem_protocol::jsonrpc::INTERNAL_ERROR, m.clone()),
+        AppError::NotInitialized(m) => (wem_protocol::wire::jsonrpc::NOT_INITIALIZED, m.clone()),
+        AppError::MethodNotFound(m) => (wem_protocol::wire::jsonrpc::METHOD_NOT_FOUND, m.clone()),
+        AppError::Internal(m) => (wem_protocol::wire::jsonrpc::INTERNAL_ERROR, m.clone()),
     };
     Response::error(id, code, msg)
 }

@@ -17,7 +17,7 @@
 use rusqlite::{Connection, params};
 
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 use crate::agent::ledger::HistoryWrite;
 use crate::agent::sessions::history::HistoryAction;

@@ -7,7 +7,7 @@ use crate::editing::OpError;
 use crate::index::DocEntry;
 use crate::index::rows::{self, DocRows};
 use crate::wemd::{Asset, AssetId, DocTree, Package, PackageError};
-use wem_protocol::knowledge::{AssetsPutResult, BlockLookup, DocumentSnapshot};
+use wem_protocol::wire::knowledge::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 
 use super::WorkspaceError;
 use super::open::Workspace;

@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex, broadcast};
 
-use wem_protocol::agent::config::{AgentKind, MAIN_AGENT_ID, main_agent_key};
-use wem_protocol::agent::context::{
+use wem_protocol::settings::main_agent_key;
+use wem_protocol::wire::agent::context::{
     ContextEntry as SnapshotEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
     ContextTokenUsage, ContextToolDefinition, ContextToolSet,
 };
-use wem_protocol::agent::event::AgentRunState;
-use wem_protocol::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
-use wem_protocol::agent::session::{RosterEntry, SessionRoster, SessionSnapshot};
-use wem_protocol::agent::snapshot::{
+use wem_protocol::wire::agent::event::AgentRunState;
+use wem_protocol::wire::agent::kind::{AgentKind, MAIN_AGENT_ID};
+use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
+use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster, SessionSnapshot};
+use wem_protocol::wire::agent::snapshot::{
     AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, AgentUsageSnapshot,
 };
 
@@ -295,9 +296,7 @@ impl Session {
             .context
             .entries
             .iter()
-            .filter(|entry| {
-                entry.context_type() == wem_protocol::agent::context::ContextType::Environment
-            })
+            .filter(|entry| entry.context_type() == crate::agent::context::ContextType::Environment)
             .count();
         let index = crate::agent::message_index::MessageIndex::from_messages(&messages);
         Ok(ContextSnapshot {
@@ -600,8 +599,10 @@ impl Session {
     }
 
     /// Session 元数据订阅的当前投影。
-    pub async fn metadata(&self) -> wem_protocol::agent::session::SessionMetadataNotification {
-        wem_protocol::agent::session::SessionMetadataNotification {
+    pub async fn metadata(
+        &self,
+    ) -> wem_protocol::wire::agent::session::SessionMetadataNotification {
+        wem_protocol::wire::agent::session::SessionMetadataNotification {
             session_id: self.id.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
@@ -612,7 +613,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::agent::config::AgentConfig;
+    use wem_protocol::wire::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
@@ -652,7 +653,7 @@ mod tests {
             .runtime()
             .lock()
             .await
-            .set_state(wem_protocol::agent::event::AgentRunState::Running);
+            .set_state(wem_protocol::wire::agent::event::AgentRunState::Running);
 
         let snapshot = mgr
             .agent_snapshot(&id, "main", None, 10)
@@ -660,7 +661,7 @@ mod tests {
             .expect("main snapshot");
         assert_eq!(
             snapshot.run_state,
-            Some(wem_protocol::agent::event::AgentRunState::Running)
+            Some(wem_protocol::wire::agent::event::AgentRunState::Running)
         );
     }
 
@@ -674,8 +675,8 @@ mod tests {
         runtime.lock().await.enqueue(
             crate::agent::runtime::DeliveryTiming::NextTurn,
             "q1".into(),
-            wem_protocol::agent::message::Message::user("queued"),
-            wem_protocol::agent::run::InboundSource::User,
+            wem_protocol::wire::agent::message::Message::user("queued"),
+            wem_protocol::wire::agent::run::InboundSource::User,
         );
 
         let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");
@@ -699,11 +700,11 @@ mod tests {
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         let log = session.agent_message_log();
-        log.append(&wem_protocol::agent::message::Message::user("hello"))
+        log.append(&wem_protocol::wire::agent::message::Message::user("hello"))
             .unwrap();
         log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
-            run: wem_protocol::agent::run::RunEnded {
-                outcome: wem_protocol::agent::run::RunOutcome::Failed,
+            run: wem_protocol::wire::agent::run::RunEnded {
+                outcome: wem_protocol::wire::agent::run::RunOutcome::Failed,
                 error: Some("boom".into()),
                 at: "2026-11-12T00:00:00Z".into(),
             },
@@ -717,7 +718,7 @@ mod tests {
         assert_eq!(snapshot.history.entries.len(), 2);
         assert_eq!(
             snapshot.last_run.unwrap().outcome,
-            wem_protocol::agent::run::RunOutcome::Failed
+            wem_protocol::wire::agent::run::RunOutcome::Failed
         );
     }
 }

@@ -922,13 +922,13 @@ mod tests {
     #[tokio::test]
     async fn tool_begin_seeds_summary_from_description() {
         let mut app = test_app().await;
-        app.main
-            .chat
-            .apply_event(&wem_protocol::agent::event::AgentEvent::ToolCallBegin {
+        app.main.chat.apply_event(
+            &wem_protocol::wire::agent::event::AgentEvent::ToolCallBegin {
                 id: "t1".into(),
                 name: "shell_exec".into(),
                 args: serde_json::json!({"command": "cargo test", "description": "跑一遍测试"}),
-            });
+            },
+        );
         let summary = app
             .main
             .chat

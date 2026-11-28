@@ -637,7 +637,7 @@ mod startup_tests {
         let mut app = test_app_with_session_picker().await;
         app.landing_state
             .sessions
-            .push(wem_protocol::agent::session::SessionSummary {
+            .push(wem_protocol::wire::agent::session::SessionSummary {
                 id: "s1".into(),
                 folder: Some(app.env.working_dir.to_string_lossy().into_owned()),
                 title: "整理登录模块".into(),
@@ -670,7 +670,7 @@ mod startup_tests {
         {
             app.landing_state
                 .sessions
-                .push(wem_protocol::agent::session::SessionSummary {
+                .push(wem_protocol::wire::agent::session::SessionSummary {
                     id: id.into(),
                     folder: Some(app.env.working_dir.to_string_lossy().into_owned()),
                     title: title.into(),

@@ -4,7 +4,7 @@
 //! - methods — 一个协议命名空间一个文件（文件名就是命名空间前缀），一个方法一个函数
 //! - error — 领域错误 ↔ JSON-RPC 错误码，全 crate 唯一的翻译处
 //!
-//! 唯一的 method → 处理函数的路由表是本文件的 dispatch：wem_protocol::rpc::methods 的方法名
+//! 唯一的 method → 处理函数的路由表是本文件的 dispatch：wem_protocol::wire::rpc::methods 的方法名
 //! 常量是唯一来源，每个方法名一条臂。没有按前缀猜归属的第二张表。
 //!
 //! 四个订阅方法在这张表里也各有一条臂：它们要动这条连接自己的转发任务，所以
@@ -18,8 +18,8 @@ pub(crate) use error::AppError;
 pub(crate) use wire::connection::{WsState, ws_handler};
 pub(crate) use wire::stream::{WsSink, spawn_knowledge_broadcaster};
 
-use wem_protocol::jsonrpc::{Request, Response};
-use wem_protocol::rpc::methods as m;
+use wem_protocol::wire::jsonrpc::{Request, Response};
+use wem_protocol::wire::rpc::methods as m;
 
 use methods::{
     agent, assets, audio, blocks, documents, info, session, sessions, settings, workspaces,
@@ -140,7 +140,7 @@ mod tests {
 
     use wem_agent::agent::SessionRegistry;
     use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
-    use wem_protocol::jsonrpc::{Id, METHOD_NOT_FOUND, Request};
+    use wem_protocol::wire::jsonrpc::{Id, METHOD_NOT_FOUND, Request};
 
     use super::*;
     use crate::knowledge::Knowledge;
@@ -193,7 +193,7 @@ mod tests {
         let state = ws_state(home.path());
         let (conn, _outbox) = connection();
 
-        for method in wem_protocol::rpc::methods::ALL {
+        for method in wem_protocol::wire::rpc::methods::ALL {
             let response =
                 dispatch(Request::new(Id::Num(1), method, json!({})), &state, &conn).await;
             assert_ne!(

@@ -17,11 +17,10 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{Mutex, broadcast};
 
-use wem_protocol::agent::config::{AgentConfig, main_agent_key};
-use wem_protocol::agent::context::ContextLimits;
-use wem_protocol::agent::session::SessionSummary;
+use wem_protocol::wire::agent::config::AgentConfig;
+use wem_protocol::wire::agent::session::SessionSummary;
 
-use wem_protocol::config::Config;
+use wem_protocol::settings::{Config, ContextLimits, main_agent_key};
 
 use super::catalog::SessionCatalog;
 use super::control::SessionControl;
@@ -35,7 +34,7 @@ use crate::agent::runtime::resources::ExecutionResources;
 /// SessionRegistry 从全局配置接收的运行参数。
 #[derive(Debug, Clone)]
 pub struct SessionRegistryConfig {
-    pub global_policy: wem_protocol::agent::context::ContextPolicy,
+    pub global_policy: wem_protocol::settings::ContextPolicy,
     pub context_limits: ContextLimits,
     pub max_sub_agents: usize,
     pub idle_timeout_secs: u64,
@@ -44,7 +43,7 @@ pub struct SessionRegistryConfig {
 impl Default for SessionRegistryConfig {
     fn default() -> Self {
         Self {
-            global_policy: wem_protocol::agent::context::ContextPolicy::default(),
+            global_policy: wem_protocol::settings::ContextPolicy::default(),
             context_limits: ContextLimits::default(),
             max_sub_agents: 10,
             idle_timeout_secs: 300,
@@ -52,8 +51,8 @@ impl Default for SessionRegistryConfig {
     }
 }
 
-impl From<&wem_protocol::config::AgentSettings> for SessionRegistryConfig {
-    fn from(settings: &wem_protocol::config::AgentSettings) -> Self {
+impl From<&wem_protocol::settings::AgentSettings> for SessionRegistryConfig {
+    fn from(settings: &wem_protocol::settings::AgentSettings) -> Self {
         Self {
             global_policy: settings.context_policy.clone(),
             context_limits: settings.context_limits,
@@ -236,13 +235,13 @@ impl SessionRegistry {
         id: String,
         config: AgentConfig,
         folder: Option<String>,
-        viewed: Vec<wem_protocol::agent::message::Message>,
+        viewed: Vec<wem_protocol::wire::agent::message::Message>,
     ) {
         let session_cancel = tokio_util::sync::CancellationToken::new();
         let main_agent_id = main_agent_key(&id);
         // 每个 Session 自己拥有事件和元数据通道；daemon 只能显式订阅。
         let event_tx =
-            AgentEventStream::new(id.clone(), wem_protocol::agent::config::MAIN_AGENT_ID);
+            AgentEventStream::new(id.clone(), wem_protocol::wire::agent::kind::MAIN_AGENT_ID);
         let (metadata_tx, _) = broadcast::channel(64);
         let execution = Arc::new(ExecutionResources::for_session(
             self.deps.db.clone(),
@@ -639,7 +638,7 @@ impl SessionRegistry {
     }
 
     /// 文件夹聚合列表（folders.list）
-    pub fn list_folders(&self) -> Vec<wem_protocol::folder_info::FolderSummary> {
+    pub fn list_folders(&self) -> Vec<wem_protocol::wire::folder_info::FolderSummary> {
         let Some(db) = self.deps.db.as_ref() else {
             return Vec::new();
         };
@@ -749,7 +748,7 @@ mod tests {
         let mgr = SessionRegistry::new();
 
         // 助手：请求方 even 带了 working_dir 也被忽略（锚点由 daemon 统一决定）
-        let req = wem_protocol::agent::session::CreateSessionRequest {
+        let req = wem_protocol::wire::agent::session::CreateSessionRequest {
             global: Some(true),
             folder: Some("C:/somewhere/else".into()),
             ..Default::default()
@@ -880,14 +879,14 @@ mod tests {
         let mut events_b = mgr.get_event_sender(&b).unwrap().subscribe();
 
         mgr.get_session(&a).unwrap().event_sender().send(
-            wem_protocol::agent::event::AgentEvent::RunSettled {
-                outcome: wem_protocol::agent::run::RunOutcome::Completed,
+            wem_protocol::wire::agent::event::AgentEvent::RunSettled {
+                outcome: wem_protocol::wire::agent::run::RunOutcome::Completed,
             },
         );
         mgr.get_session(&b)
             .unwrap()
             .event_sender()
-            .send(wem_protocol::agent::event::AgentEvent::TextDelta { text: "x".into() });
+            .send(wem_protocol::wire::agent::event::AgentEvent::TextDelta { text: "x".into() });
 
         let event_a = events_a.recv().await.unwrap();
         let event_b = events_b.recv().await.unwrap();
@@ -942,7 +941,7 @@ mod tests {
 
     #[tokio::test]
     async fn unload_session_requires_idle() {
-        use wem_protocol::agent::event::AgentRunState;
+        use wem_protocol::wire::agent::event::AgentRunState;
 
         let mgr = SessionRegistry::new();
         let id = mgr

@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
-use wem_protocol::agent::context::UserContext;
-use wem_protocol::agent::permission::ApprovalDecision;
-use wem_protocol::agent::snapshot::TaskOutputResult;
+use wem_protocol::wire::agent::context::UserContext;
+use wem_protocol::wire::agent::files::FileEntry;
+use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::snapshot::TaskOutputResult;
 
 use super::registry::SessionRegistry;
 use super::session::Session;
@@ -49,7 +50,7 @@ impl SessionRegistry {
         id: &str,
         user_msg: String,
         request_id: Option<String>,
-        delivery: Option<wem_protocol::agent::run::DeliveryMode>,
+        delivery: Option<wem_protocol::wire::agent::run::DeliveryMode>,
         attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
         let session = self
@@ -82,7 +83,7 @@ impl SessionRegistry {
     pub async fn list_rewind_points(
         &self,
         id: &str,
-    ) -> Result<Vec<wem_protocol::agent::rewind::RewindPoint>, String> {
+    ) -> Result<Vec<wem_protocol::wire::agent::rewind::RewindPoint>, String> {
         let session = self
             .commands()
             .load(id)
@@ -161,7 +162,7 @@ impl SessionRegistry {
         &self,
         id: &str,
         subdir: Option<&str>,
-    ) -> Result<Vec<crate::agent::sessions::types::DirEntryInfo>, String> {
+    ) -> Result<Vec<FileEntry>, String> {
         let session = self
             .commands()
             .load(id)
@@ -203,7 +204,7 @@ impl SessionRegistry {
     pub async fn resolve_question(
         &self,
         id: &str,
-        reply: wem_protocol::agent::event::QuestionReply,
+        reply: wem_protocol::wire::agent::event::QuestionReply,
     ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
         let session = self
             .commands()
@@ -228,7 +229,7 @@ impl SessionRegistry {
     pub async fn session_snapshot(
         &self,
         id: &str,
-    ) -> Result<wem_protocol::agent::session::SessionSnapshot, SnapshotError> {
+    ) -> Result<wem_protocol::wire::agent::session::SessionSnapshot, SnapshotError> {
         let session = self
             .commands()
             .load(id)
@@ -243,7 +244,7 @@ impl SessionRegistry {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<wem_protocol::agent::snapshot::AgentSnapshot, SnapshotError> {
+    ) -> Result<wem_protocol::wire::agent::snapshot::AgentSnapshot, SnapshotError> {
         let session = self
             .commands()
             .load(id)
@@ -256,7 +257,7 @@ impl SessionRegistry {
         &self,
         id: &str,
         agent_id: &str,
-    ) -> Option<broadcast::Receiver<wem_protocol::agent::event::AgentStreamEvent>> {
+    ) -> Option<broadcast::Receiver<wem_protocol::wire::agent::event::AgentStreamEvent>> {
         let stream = self
             .commands()
             .load(id)
@@ -279,7 +280,7 @@ impl SessionRegistry {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<wem_protocol::agent::snapshot::AgentHistoryPage, SnapshotError> {
+    ) -> Result<wem_protocol::wire::agent::snapshot::AgentHistoryPage, SnapshotError> {
         self.commands()
             .load(id)
             .await
@@ -291,7 +292,7 @@ impl SessionRegistry {
     pub async fn list_permissions(
         &self,
         id: &str,
-    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String> {
+    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String> {
         let session = self
             .commands()
             .load(id)
@@ -385,7 +386,7 @@ impl SessionRegistry {
         agent_id: &str,
         epoch: &str,
         seq: u64,
-    ) -> Option<Vec<wem_protocol::agent::event::AgentStreamEvent>> {
+    ) -> Option<Vec<wem_protocol::wire::agent::event::AgentStreamEvent>> {
         self.get_session(id)?
             .agent_stream(agent_id)
             .await?

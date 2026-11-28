@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::wemd::{DocTree, Package, new_id};
-use wem_protocol::knowledge::DocumentSnapshot;
+use wem_protocol::wire::knowledge::DocumentSnapshot;
 
 use super::WorkspaceError;
 use super::naming::{file_name, folder_of, folder_path};

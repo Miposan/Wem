@@ -3,7 +3,7 @@
 use axum::extract::ws::Message;
 use serde_json::Value;
 
-use wem_protocol::jsonrpc::{Id, Response};
+use wem_protocol::wire::jsonrpc::{Id, Response};
 
 use super::stream::WsSink;
 use crate::api::error::{self, AppError};
@@ -25,6 +25,16 @@ pub(crate) fn decode_base64(text: &str) -> Result<Vec<u8>, base64::DecodeError> 
 
 pub(crate) fn to_value<T: serde::Serialize>(v: T) -> Result<Value, AppError> {
     serde_json::to_value(v).map_err(|e| AppError::Internal(format!("序列化失败: {e}")))
+}
+
+/// 一条成功回包：结果按协议类型序列化。订阅方法自己拼回包（它们要动这条连接
+/// 的转发任务，不经过处理函数那条路），形状仍是协议类型——序列化失败也回一帧
+/// 可读的错误，不静默给客户端一个 null
+pub(crate) fn success(id: Id, result: impl serde::Serialize) -> Response {
+    match to_value(result) {
+        Ok(value) => Response::success(id, value),
+        Err(error) => error::to_response(id, error),
+    }
 }
 
 /// 一个一次性请求的应答：成功带结果，失败换成错误码（唯一翻译在 api::error）。

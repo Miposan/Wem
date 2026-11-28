@@ -7,7 +7,10 @@
 //! 请求就被拒绝。人的操作按锚点生效，不带它；AI 的操作应该带。
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+
+use wem_protocol::wire::ack::Ack;
+use wem_protocol::wire::knowledge::DocumentList;
 
 use crate::api::error::AppError;
 use crate::api::wire::reply::{decode, to_value};
@@ -64,7 +67,7 @@ struct DeleteDocumentParams {
 pub(crate) fn list(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: WorkspaceParams = decode(params)?;
     let documents = knowledge.list_documents(&p.workspace)?;
-    to_value(json!({ "documents": documents }))
+    to_value(DocumentList { documents })
 }
 
 /// documents.get：打开一篇文档，拿整棵树和它此刻的版本号
@@ -95,7 +98,7 @@ pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, App
 pub(crate) fn delete(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: DeleteDocumentParams = decode(params)?;
     knowledge.delete_document(&p.workspace, &p.doc_id, p.version.as_deref())?;
-    to_value(json!({ "ok": true }))
+    to_value(Ack::DONE)
 }
 
 #[cfg(test)]

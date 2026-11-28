@@ -13,7 +13,8 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
-use wem_protocol::agent::config::{MAIN_AGENT_ID, main_agent_key};
+use wem_protocol::settings::main_agent_key;
+use wem_protocol::wire::agent::kind::MAIN_AGENT_ID;
 
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, ExecutionResources, RunHandle, WorkLease};
@@ -288,7 +289,7 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::agent::config::AgentConfig;
+    use wem_protocol::wire::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::SessionRegistry;
 

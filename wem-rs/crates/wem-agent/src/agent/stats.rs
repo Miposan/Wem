@@ -11,7 +11,14 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use wem_protocol::agent::stats::{StatsSnapshot, ToolStat};
+pub use wem_protocol::wire::agent::stats::StatsSnapshot;
+
+/// 单个工具的调用统计（累计器内部用；快照把它摊成元组出线）
+#[derive(Debug, Clone, Default)]
+pub struct ToolStat {
+    pub calls: u64,
+    pub errors: u64,
+}
 
 /// 全局 agent 统计（跨 session 累计）
 pub struct AgentStats {

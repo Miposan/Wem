@@ -6,7 +6,7 @@
 //! 优先；无任何配置时，本地模型文件在位则隐式本地兜底——「本地是
 //! 出厂默认」的完整语义：模型放好，开箱即用。
 
-use wem_protocol::agent::audio::{AudioBackend, AudioConfig, AudioProvider};
+use wem_protocol::settings::{AudioBackend, AudioConfig, AudioProvider};
 
 use super::local;
 

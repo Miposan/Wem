@@ -10,7 +10,7 @@ use std::hash::Hash;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use wem_protocol::agent::context::UserContext;
+use wem_protocol::wire::agent::context::UserContext;
 
 /// git 状态缓存窗口。git status 是一次真实子进程（本仓库实测 100–200ms），
 /// 而采集挡在每次模型调用的组装路径上——不缓存就是每步白等一两百毫秒

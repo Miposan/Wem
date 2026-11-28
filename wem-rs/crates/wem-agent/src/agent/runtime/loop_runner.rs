@@ -53,13 +53,13 @@ use tokio::sync::Mutex;
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
 use crate::agent::permission::PermissionEngine;
 use wem_primitives::MessageSender;
-use wem_protocol::agent::config::AgentKind;
-use wem_protocol::agent::run::{RunEnded, RunOutcome};
+use wem_protocol::wire::agent::kind::AgentKind;
+use wem_protocol::wire::agent::run::{RunEnded, RunOutcome};
 
 use crate::agent::ledger::{HistoryWrite, InputCommand};
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::event::{AgentEvent, AgentRunState, Phase, RequestUsage};
-use wem_protocol::agent::message::Message;
+use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState, Phase, RequestUsage};
+use wem_protocol::wire::agent::message::Message;
 use wem_provider::retry::{self, RetryPolicy};
 use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
 
@@ -207,7 +207,7 @@ struct TurnModel {
     model: String,
     provider: Option<Arc<dyn wem_provider::Provider>>,
     context_budget: u32,
-    agent_config: wem_protocol::agent::config::AgentConfig,
+    agent_config: wem_protocol::wire::agent::config::AgentConfig,
 }
 
 /// LLM 单次响应的解析结果
@@ -795,7 +795,7 @@ impl AgentLoop {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if !hooks.has_hooks_for(crate::agent::hooks::HookEvent::Stop) {
+        if !hooks.has_hooks_for(wem_protocol::settings::HookEvent::Stop) {
             return Ok(false);
         }
         let cwd = {
@@ -808,7 +808,7 @@ impl AgentLoop {
             "cwd": cwd,
         });
         let outcome = hooks
-            .run(crate::agent::hooks::HookEvent::Stop, None, &payload)
+            .run(wem_protocol::settings::HookEvent::Stop, None, &payload)
             .await;
         if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
             state.stop_denials += 1;
@@ -975,7 +975,7 @@ impl AgentLoop {
     async fn maybe_schedule_compact(
         &self,
         provider: &Option<Arc<dyn wem_provider::Provider>>,
-        agent_config: &wem_protocol::agent::config::AgentConfig,
+        agent_config: &wem_protocol::wire::agent::config::AgentConfig,
     ) {
         let Some(session_provider) = provider.clone() else {
             return;

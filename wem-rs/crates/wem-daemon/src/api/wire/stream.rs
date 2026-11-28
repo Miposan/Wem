@@ -18,11 +18,15 @@ use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use wem_agent::agent::SessionRegistry;
-use wem_protocol::agent::event::AgentStreamEvent;
-use wem_protocol::jsonrpc::{Id, Response};
-use wem_protocol::rpc::notifications;
+use wem_protocol::wire::ack::UnsubscribeAck;
+use wem_protocol::wire::agent::event::AgentStreamEvent;
+use wem_protocol::wire::agent::session::AgentErrorNotification;
+use wem_protocol::wire::jsonrpc::{Id, Response};
+use wem_protocol::wire::knowledge::DocumentChangeNotification;
+use wem_protocol::wire::rpc::notifications;
 
 use super::connection::{Connection, WsState};
+use super::reply;
 use crate::api::DEFAULT_HISTORY_LIMIT;
 use crate::api::error::{map_snapshot_error, to_response};
 use crate::knowledge::{Knowledge, KnowledgeEvent};
@@ -62,8 +66,10 @@ enum SendOutcome {
 /// 推一条通知。一次序列化：参数直接内联进通知（先 to_value 建 Value 树、再
 /// to_string 遍历它，是每条通知每连接两遍分配）
 async fn notify<T: serde::Serialize>(sink: &WsSink, method: &str, params: &T) -> SendOutcome {
-    let text = serde_json::to_string(&wem_protocol::jsonrpc::NotificationRef::new(method, params))
-        .unwrap_or_default();
+    let text = serde_json::to_string(&wem_protocol::wire::jsonrpc::NotificationRef::new(
+        method, params,
+    ))
+    .unwrap_or_default();
     // 队列满时等待而不是丢帧：压力留给本连接自己的转发任务，广播随即落到
     // RecvError::Lagged——那条路径已带显式的「重取状态」通知
     match sink.send(Message::Text(text.into())).await {
@@ -126,7 +132,8 @@ async fn resume_or_snapshot(
     };
     // 位置认不出来就当没带：退回快照，不让一个坏参数把订阅挡住
     let Some(cursor) = since.and_then(|value| {
-        serde_json::from_value::<wem_protocol::agent::snapshot::EventCursor>(value.clone()).ok()
+        serde_json::from_value::<wem_protocol::wire::agent::snapshot::EventCursor>(value.clone())
+            .ok()
     }) else {
         return fallback();
     };
@@ -163,7 +170,7 @@ pub(crate) async fn session_subscribe(
     else {
         return Response::error(
             id,
-            wem_protocol::jsonrpc::INVALID_PARAMS,
+            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
             "session.subscribe 需要 session_id".to_string(),
         );
     };
@@ -178,19 +185,19 @@ pub(crate) async fn session_subscribe(
     else {
         return Response::error(
             id,
-            wem_protocol::jsonrpc::NOT_FOUND,
+            wem_protocol::wire::jsonrpc::NOT_FOUND,
             format!("session {session_id} 不存在"),
         );
     };
     let Some(events) = state
         .daemon
         .session_manager
-        .subscribe_agent_events(session_id, wem_protocol::agent::config::MAIN_AGENT_ID)
+        .subscribe_agent_events(session_id, wem_protocol::wire::agent::kind::MAIN_AGENT_ID)
         .await
     else {
         return Response::error(
             id,
-            wem_protocol::jsonrpc::NOT_FOUND,
+            wem_protocol::wire::jsonrpc::NOT_FOUND,
             format!("session {session_id} 的主 Agent 不存在"),
         );
     };
@@ -206,7 +213,7 @@ pub(crate) async fn session_subscribe(
     let (watermark, replay, resumed) = resume_or_snapshot(
         &state.daemon.session_manager,
         session_id,
-        wem_protocol::agent::config::MAIN_AGENT_ID,
+        wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
         params.get("since"),
         &snapshot.main_agent.stream_epoch,
         snapshot.main_agent.last_seq,
@@ -226,7 +233,7 @@ pub(crate) async fn session_subscribe(
         .replace(
             format!(
                 "agent:{session_id}:{}",
-                wem_protocol::agent::config::MAIN_AGENT_ID
+                wem_protocol::wire::agent::kind::MAIN_AGENT_ID
             ),
             events_token.clone(),
         )
@@ -243,11 +250,11 @@ pub(crate) async fn session_subscribe(
         watermark,
         replay,
         session_id.to_string(),
-        wem_protocol::agent::config::MAIN_AGENT_ID.to_string(),
+        wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string(),
         conn.sink.clone(),
         events_token,
     ));
-    Response::success(id, serde_json::to_value(snapshot).unwrap_or(Value::Null))
+    reply::success(id, snapshot)
 }
 
 /// session.unsubscribe：停掉这个会话的两条转发。
@@ -259,7 +266,7 @@ pub(crate) async fn session_unsubscribe(id: Id, params: &Value, conn: &Connectio
     else {
         return Response::error(
             id,
-            wem_protocol::jsonrpc::INVALID_PARAMS,
+            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
             "session.unsubscribe 需要 session_id".to_string(),
         );
     };
@@ -271,12 +278,15 @@ pub(crate) async fn session_unsubscribe(id: Id, params: &Value, conn: &Connectio
         .subscriptions
         .cancel(&format!(
             "agent:{session_id}:{}",
-            wem_protocol::agent::config::MAIN_AGENT_ID
+            wem_protocol::wire::agent::kind::MAIN_AGENT_ID
         ))
         .await;
-    Response::success(
+    reply::success(
         id,
-        json!({ "ok": true, "cancelled": cancelled || agent_cancelled }),
+        UnsubscribeAck {
+            ok: true,
+            cancelled: cancelled || agent_cancelled,
+        },
     )
 }
 
@@ -298,7 +308,7 @@ pub(crate) async fn agent_subscribe(
     let (Some(session_id), Some(agent_id)) = (session_id, agent_id) else {
         return Response::error(
             id,
-            wem_protocol::jsonrpc::INVALID_PARAMS,
+            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
             "agent.subscribe 需要 session_id 和 agent_id".to_string(),
         );
     };
@@ -311,7 +321,7 @@ pub(crate) async fn agent_subscribe(
     else {
         return Response::error(
             id,
-            wem_protocol::jsonrpc::NOT_FOUND,
+            wem_protocol::wire::jsonrpc::NOT_FOUND,
             format!("agent {agent_id} 不存在"),
         );
     };
@@ -354,7 +364,7 @@ pub(crate) async fn agent_subscribe(
         conn.sink.clone(),
         token,
     ));
-    Response::success(id, serde_json::to_value(snapshot).unwrap_or(Value::Null))
+    reply::success(id, snapshot)
 }
 
 /// agent.unsubscribe：停掉单个成员的转发。
@@ -370,7 +380,7 @@ pub(crate) async fn agent_unsubscribe(id: Id, params: &Value, conn: &Connection)
     let (Some(session_id), Some(agent_id)) = (session_id, agent_id) else {
         return Response::error(
             id,
-            wem_protocol::jsonrpc::INVALID_PARAMS,
+            wem_protocol::wire::jsonrpc::INVALID_PARAMS,
             "agent.unsubscribe 需要 session_id 和 agent_id".to_string(),
         );
     };
@@ -378,7 +388,13 @@ pub(crate) async fn agent_unsubscribe(id: Id, params: &Value, conn: &Connection)
         .subscriptions
         .cancel(&format!("agent:{session_id}:{agent_id}"))
         .await;
-    Response::success(id, json!({ "ok": true, "cancelled": cancelled }))
+    reply::success(
+        id,
+        UnsubscribeAck {
+            ok: true,
+            cancelled,
+        },
+    )
 }
 
 // ─── 事件转发 ───────────────────────────────────────────────────
@@ -449,13 +465,12 @@ async fn forward_agent_events(
                     let message = format!(
                         "实时事件流落后（已丢弃 {skipped} 条），界面可能与内核不一致；请重新打开会话以重新同步"
                     );
+                    let complaint = AgentErrorNotification {
+                        session_id: session_id.clone(),
+                        error: message,
+                    };
                     if matches!(
-                        notify(
-                            &sink,
-                            notifications::AGENT_ERROR,
-                            &json!({ "session_id": &session_id, "error": message })
-                        )
-                        .await,
+                        notify(&sink, notifications::AGENT_ERROR, &complaint).await,
                         SendOutcome::Closed
                     ) {
                         break;
@@ -520,7 +535,7 @@ pub(crate) async fn push_chat(
     session_id: &str,
     message: String,
     request_id: Option<String>,
-    delivery: Option<wem_protocol::agent::run::DeliveryMode>,
+    delivery: Option<wem_protocol::wire::agent::run::DeliveryMode>,
     attachments: Vec<String>,
     sink: WsSink,
 ) {
@@ -546,7 +561,10 @@ pub(crate) async fn push_chat(
         let _ = notify(
             &sink,
             notifications::AGENT_ERROR,
-            &json!({ "session_id": session_id, "error": msg }),
+            &AgentErrorNotification {
+                session_id: session_id.to_string(),
+                error: msg,
+            },
         )
         .await;
     }
@@ -570,7 +588,7 @@ pub(crate) fn spawn_knowledge_broadcaster(
                         broadcast(
                             &connections,
                             notifications::DOCUMENT_CHANGED,
-                            json!({ "workspace": workspace, "doc_id": doc_id }),
+                            &DocumentChangeNotification { workspace, doc_id },
                         )
                         .await;
                     }
@@ -578,12 +596,14 @@ pub(crate) fn spawn_knowledge_broadcaster(
                         broadcast(
                             &connections,
                             notifications::DOCUMENT_DELETED,
-                            json!({ "workspace": workspace, "doc_id": doc_id }),
+                            &DocumentChangeNotification { workspace, doc_id },
                         )
                         .await;
                     }
                     KnowledgeEvent::WorkspacesChanged => {
-                        broadcast(&connections, notifications::WORKSPACES_CHANGED, json!({})).await;
+                        // 空载荷：没有字段可漂移，界面收到就重列一遍工作空间
+                        broadcast(&connections, notifications::WORKSPACES_CHANGED, &json!({}))
+                            .await;
                     }
                 },
                 // 落后是丢帧，不是关闭。丢掉的那几条只是说「这篇变了」，界面重新拉一次就对；
@@ -598,13 +618,17 @@ pub(crate) fn spawn_knowledge_broadcaster(
 }
 
 /// 广播 notification 给所有连接（先收集全部 sink 的副本，不拿着注册表的读锁去等写入）。
-async fn broadcast(connections: &DashMap<usize, WsSink>, method: &str, params: serde_json::Value) {
+async fn broadcast<T: serde::Serialize>(
+    connections: &DashMap<usize, WsSink>,
+    method: &str,
+    params: &T,
+) {
     let sinks: Vec<WsSink> = connections
         .iter()
         .map(|entry| entry.value().clone())
         .collect();
     for sink in &sinks {
-        let _ = notify(sink, method, &params).await;
+        let _ = notify(sink, method, params).await;
     }
 }
 
@@ -614,7 +638,7 @@ mod tests {
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
     use wem_agent::agent::SessionRegistry;
-    use wem_protocol::agent::event::{AgentEvent, AgentStreamEvent};
+    use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent};
 
     fn stream_event(epoch: &str, seq: u64) -> AgentStreamEvent {
         AgentStreamEvent {
@@ -676,7 +700,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).expect("JSON 帧");
         assert_eq!(
             value["method"],
-            wem_protocol::rpc::notifications::AGENT_EVENT
+            wem_protocol::wire::rpc::notifications::AGENT_EVENT
         );
         let forwarded: AgentStreamEvent =
             serde_json::from_value(value["params"].clone()).expect("事件可解码");
@@ -735,7 +759,7 @@ mod tests {
     async fn metadata_push_is_full_projection() {
         let sessions = SessionRegistry::new();
         let session_id = sessions
-            .create_session(wem_protocol::agent::config::AgentConfig::default())
+            .create_session(wem_protocol::wire::agent::config::AgentConfig::default())
             .expect("建会话");
         let (sink, mut outbox) = mpsc::channel(4);
         assert!(
@@ -751,9 +775,9 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).expect("JSON 帧");
         assert_eq!(
             value["method"],
-            wem_protocol::rpc::notifications::SESSION_METADATA
+            wem_protocol::wire::rpc::notifications::SESSION_METADATA
         );
-        let notification: wem_protocol::agent::session::SessionMetadataNotification =
+        let notification: wem_protocol::wire::agent::session::SessionMetadataNotification =
             serde_json::from_value(value["params"].clone()).expect("元数据可解码");
         assert_eq!(notification.session_id, session_id);
         assert!(

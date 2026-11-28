@@ -16,19 +16,10 @@ export type ApprovalDecision =
   | { action: 'deny' }
 
 /** 会话列表项：sessions.list 的响应形状，后端未生成对应 TS 类型。 */
-export interface SessionSummary {
-  id: string
-  folder: string | null
-  title: string
-  updated_at: string
-  message_count: number
-}
+export type { SessionSummary } from './generated/SessionSummary'
 
-/** agent.error 通知（宿主侧观测到的运行失败），后端未生成对应 TS 类型。 */
-export interface AgentErrorNotification {
-  session_id: string
-  error: string
-}
+/** agent.error 通知（rpc 已回 ok，启动失败的异步回执）。 */
+export type { AgentErrorNotification } from './generated/AgentErrorNotification'
 
 /** 时间线条目：对话面板的渲染单位，由历史与事件流共同产生。 */
 export type Entry =

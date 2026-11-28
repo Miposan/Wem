@@ -11,16 +11,16 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use wem_protocol::agent::event::AgentEvent;
-use wem_protocol::agent::permission::ApprovalDecision;
-use wem_protocol::agent::rewind::RewindPoint;
-use wem_protocol::agent::run::DeliveryMode;
-use wem_protocol::agent::session::{
+use wem_protocol::wire::agent::event::AgentEvent;
+use wem_protocol::wire::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::rewind::RewindPoint;
+use wem_protocol::wire::agent::run::DeliveryMode;
+use wem_protocol::wire::agent::session::{
     CreateSessionRequest, SessionRoster, SessionSnapshot, SessionSummary,
 };
-use wem_protocol::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
+use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
 
-use wem_protocol::agent::stats::StatsSnapshot;
+use wem_protocol::wire::agent::stats::StatsSnapshot;
 
 /// 发一条用户消息。delivery 决定忙时的投递时机（空闲时直接开工，
 /// 两档无差别）：steer = 下一个 step 边界并入当前轮；follow_up = 等本轮结束
@@ -103,7 +103,7 @@ pub trait DaemonApi: Send + Sync {
     async fn resolve_question(
         &self,
         session_id: &str,
-        reply: wem_protocol::agent::event::QuestionReply,
+        reply: wem_protocol::wire::agent::event::QuestionReply,
     ) -> Result<(), String>;
 
     /// 统一回退点：有效消息边界 + 可选编辑快照
@@ -164,7 +164,7 @@ pub trait DaemonApi: Send + Sync {
         &self,
         session_id: &str,
         agent_id: &str,
-    ) -> Result<wem_protocol::agent::context::ContextSnapshot, String>;
+    ) -> Result<wem_protocol::wire::agent::context::ContextSnapshot, String>;
 
     /// 切换模型。agent_id = None 是主 agent；Some(子 agent id) 只换那个子
     /// agent 的模型（下一轮生效，不打断它正在跑的一轮）
@@ -179,15 +179,17 @@ pub trait DaemonApi: Send + Sync {
     async fn update_context(
         &self,
         session_id: &str,
-        context: &wem_protocol::agent::context::UserContext,
+        context: &wem_protocol::wire::agent::context::UserContext,
     ) -> Result<(), String>;
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
 
     /// 文件夹信息（文件夹名 + git 分支/脏数）。采集只在内核做一份——客户端不再
     /// 自己跑 git（界面里没有业务）
-    async fn folder_info(&self, dir: &str)
-    -> Result<wem_protocol::folder_info::FolderInfo, String>;
+    async fn folder_info(
+        &self,
+        dir: &str,
+    ) -> Result<wem_protocol::wire::folder_info::FolderInfo, String>;
 
     /// daemon 版本标识（连接后对比自己编译的版本，不一致 = 旧 daemon 未重启）。
     /// 默认实现不支持（内存实现等测试替身无需关心）。
@@ -224,7 +226,7 @@ pub trait DaemonApi: Send + Sync {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<wem_protocol::agent::permission::PermissionSnapshot, String>;
+    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String>;
 
     /// 清空会话对话（/clear）：服务端落清空边界 + 清上下文，客户端清本地条目。
     /// 只清本地会让「界面空了、恢复后又全回来」，服务端不清则这一轮请求仍带着

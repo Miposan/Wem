@@ -37,10 +37,7 @@ use crate::app::App;
 /// 加了新协议没人提醒，表单里永远切不到
 pub fn wires() -> [&'static str; 3] {
     let mut out = [""; 3];
-    for (i, w) in wem_protocol::agent::provider::WireApi::ALL
-        .into_iter()
-        .enumerate()
-    {
+    for (i, w) in wem_protocol::settings::WireApi::ALL.into_iter().enumerate() {
         out[i] = w.as_str();
     }
     out
@@ -440,7 +437,9 @@ impl McpServerForm {
 /// 整个还原回去，用户接着敲在打码值后面的新密钥就白敲了
 fn masked_row_key(line: &str) -> Option<String> {
     let (key, value) = line.split_once('=')?;
-    wem_protocol::config::is_masked_key(value).then(|| key.to_string())
+    value
+        .starts_with(wem_protocol::settings::MASKED_KEY_PREFIX)
+        .then(|| key.to_string())
 }
 
 // ─── 状态 ─────────────────────────────────────────────────────

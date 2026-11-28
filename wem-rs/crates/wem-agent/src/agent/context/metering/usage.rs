@@ -6,8 +6,8 @@
 use std::collections::VecDeque;
 
 use wem_primitives::ContentBlock;
-use wem_protocol::agent::context::{CompactStatus, ContextUsageSample};
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::context::{CompactStatus, ContextUsageSample};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 use crate::agent::context::ContextEntry;
 use crate::agent::estimate::{estimate_text_tokens, estimate_tools};
@@ -291,7 +291,7 @@ pub(crate) fn estimate_tokens(messages: &[Message]) -> u32 {
 mod tests {
     use super::{ContextEntry, ContextUsage, Message, RECENT_USAGE_SNAPSHOT_LIMIT};
     use crate::agent::estimate::estimate_tools;
-    use wem_protocol::agent::context::CompactStatus;
+    use wem_protocol::wire::agent::context::CompactStatus;
     use wem_provider::ToolDef;
 
     /// 估算到 1 字 1 token 的一段正文（CJK 按字计）

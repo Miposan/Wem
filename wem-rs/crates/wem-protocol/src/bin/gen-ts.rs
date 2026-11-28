@@ -5,18 +5,26 @@
 use std::path::{Path, PathBuf};
 
 use ts_rs::TS;
-use wem_protocol::agent::context::ContextSnapshot;
-use wem_protocol::agent::event::AgentStreamEvent;
-use wem_protocol::agent::session::{SessionMetadataNotification, SessionSnapshot};
-use wem_protocol::agent::snapshot::TaskOutputResult;
-use wem_protocol::config::McpServerConfig;
-
-use wem_protocol::knowledge::{
-    AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlocksLookupParams,
-    BlocksLookupResult, BlocksRefsParams, BlocksRefsResult, DocumentSnapshot, DocumentSummary,
-    Position, SearchHit, WorkspaceInfo,
+use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig};
+use wem_protocol::wire::agent::audio::AudioSection;
+use wem_protocol::wire::agent::config::AgentSection;
+use wem_protocol::wire::agent::context::ContextSnapshot;
+use wem_protocol::wire::agent::event::AgentStreamEvent;
+use wem_protocol::wire::agent::mcp::McpStatus;
+use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
+use wem_protocol::wire::agent::session::{
+    AgentErrorNotification, CreatedSession, SessionList, SessionMetadataNotification,
+    SessionSnapshot,
 };
-use wem_protocol::rpc::{methods, notifications};
+use wem_protocol::wire::agent::snapshot::TaskOutputResult;
+
+use wem_protocol::wire::knowledge::{
+    AssetsPutParams, AssetsPutResult, Backlink, BlockChange, BlockLookup, BlockSearch,
+    BlocksLookupParams, BlocksLookupResult, BlocksRefsParams, BlocksRefsResult,
+    DocumentChangeNotification, DocumentList, DocumentSnapshot, DocumentSummary, Position,
+    SearchHit, WorkspaceInfo,
+};
+use wem_protocol::wire::rpc::{methods, notifications};
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -30,13 +38,24 @@ fn main() {
     for dir in dirs {
         export::<SessionSnapshot>(&dir);
         export::<AgentStreamEvent>(&dir);
-        export::<wem_protocol::agent::snapshot::EventCursor>(&dir);
+        export::<wem_protocol::wire::agent::snapshot::EventCursor>(&dir);
         export::<SessionMetadataNotification>(&dir);
         export::<TaskOutputResult>(&dir);
         export::<ContextSnapshot>(&dir);
+        export::<SessionList>(&dir);
+        export::<CreatedSession>(&dir);
+        export::<AgentErrorNotification>(&dir);
+        export::<AgentSection>(&dir);
+        export::<AudioSection>(&dir);
+        export::<McpStatus>(&dir);
+        export::<ModelList>(&dir);
+        export::<ProviderModels>(&dir);
         export::<DocumentSnapshot>(&dir);
+        export::<DocumentList>(&dir);
+        export::<DocumentChangeNotification>(&dir);
         export::<DocumentSummary>(&dir);
         export::<SearchHit>(&dir);
+        export::<BlockSearch>(&dir);
         export::<Position>(&dir);
         export::<BlockChange>(&dir);
         export::<Backlink>(&dir);
@@ -66,6 +85,18 @@ fn main() {
         );
         if let Err(error) = std::fs::write(dir.join("rpcMethods.ts"), source) {
             eprintln!("generate rpc methods to {} failed: {error}", dir.display());
+            std::process::exit(1);
+        }
+        // 两端约定的字面量：Rust 常量落成 TS 常量。前端从这里取，不手抄一份
+        let constants = format!(
+            "// This file was generated from wem-protocol. Do not edit manually.\n\
+             export const MASKED_KEY_PREFIX = {MASKED_KEY_PREFIX:?};\n"
+        );
+        if let Err(error) = std::fs::write(dir.join("protocolConstants.ts"), constants) {
+            eprintln!(
+                "generate protocol constants to {} failed: {error}",
+                dir.display()
+            );
             std::process::exit(1);
         }
         if let Err(error) = trim_trailing_whitespace(&dir) {

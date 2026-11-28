@@ -13,7 +13,7 @@ use rmcp::model::{ClientInfo, ServerCapabilities};
 use rmcp::service::{NotificationContext, RoleClient, ServiceError};
 use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::{Mutex, mpsc};
-use wem_protocol::config::McpServerConfig;
+use wem_protocol::settings::McpServerConfig;
 
 use super::command;
 

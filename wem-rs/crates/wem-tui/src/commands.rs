@@ -7,10 +7,10 @@ use crate::app::{App, ChatEntry};
 
 /// Slash 命令描述条目——类型与常量来自 wem-protocol::commands（单一来源：
 /// TUI / Web / VSCode 共用一份清单，增删只改协议层）
-pub type SlashCommand = wem_protocol::commands::BuiltinCommand;
+pub type SlashCommand = wem_protocol::wire::commands::BuiltinCommand;
 
 /// 内置命令表（协议层单一来源）
-pub const COMMANDS: &[SlashCommand] = wem_protocol::commands::BUILTIN_COMMANDS;
+pub const COMMANDS: &[SlashCommand] = wem_protocol::wire::commands::BUILTIN_COMMANDS;
 
 /// 补全候选（内置 + 自定义统一后的展示单元）
 pub struct CmdCandidate {
@@ -257,9 +257,13 @@ impl App {
                 // 占用率与状态栏芯片同源（EnvInfo::context_percent），不各算一遍
                 let ctx = if let Some(pct) = self.env.context_percent() {
                     let compact_tag = match self.env.compact {
-                        wem_protocol::agent::context::CompactStatus::Running => "（后台压缩中）",
-                        wem_protocol::agent::context::CompactStatus::Pending => "（压缩待应用）",
-                        wem_protocol::agent::context::CompactStatus::Idle => "",
+                        wem_protocol::wire::agent::context::CompactStatus::Running => {
+                            "（后台压缩中）"
+                        }
+                        wem_protocol::wire::agent::context::CompactStatus::Pending => {
+                            "（压缩待应用）"
+                        }
+                        wem_protocol::wire::agent::context::CompactStatus::Idle => "",
                     };
                     format!(
                         "{} / {} ({}%){}",

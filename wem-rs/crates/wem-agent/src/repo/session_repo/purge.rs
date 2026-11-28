@@ -95,9 +95,9 @@ mod tests {
     use super::*;
     use crate::agent::ledger::{HistoryWrite, InputCommand};
     use crate::repo::agent_repo::SubAgentStart;
-    use wem_protocol::agent::config::AgentConfig;
-    use wem_protocol::agent::message::Message;
-    use wem_protocol::agent::run::DeliveryMode;
+    use wem_protocol::wire::agent::config::AgentConfig;
+    use wem_protocol::wire::agent::message::Message;
+    use wem_protocol::wire::agent::run::DeliveryMode;
 
     /// 六张表一次删净：造出会话（主 agent + 子 agent）的全部事实，删完按同一份
     /// 表清单逐张断言无残留；别的会话一行都不能少。

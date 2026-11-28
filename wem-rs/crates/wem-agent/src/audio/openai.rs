@@ -4,7 +4,7 @@
 //! 以 OpenAI transcriptions 为校准基准（与 LLM 以 deepseek 为基准同理）。
 
 use serde::Deserialize;
-use wem_protocol::agent::audio::AudioProvider;
+use wem_protocol::settings::AudioProvider;
 
 #[derive(Deserialize)]
 struct TranscriptionsResponse {
@@ -64,7 +64,7 @@ mod tests {
         let p = AudioProvider {
             id: "t".into(),
             name: None,
-            wire: wem_protocol::agent::audio::AudioBackend::Openai,
+            wire: wem_protocol::settings::AudioBackend::Openai,
             base_url: "https://api.example.com/v1/".into(),
             api_key: None,
             env_key: None,

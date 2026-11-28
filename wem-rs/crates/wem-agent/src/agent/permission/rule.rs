@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::Glob;
 
-use wem_protocol::agent::permission::RuleValue;
+use wem_protocol::wire::agent::permission::RuleValue;
 
 // ─── 规则字符串解析（对照 permissionRuleValueFromString）────────
 

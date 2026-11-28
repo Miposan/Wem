@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use wem_protocol::agent::event::QuestionResolution;
-use wem_protocol::agent::permission::ApprovalDecision;
+use wem_protocol::wire::agent::event::QuestionResolution;
+use wem_protocol::wire::agent::permission::ApprovalDecision;
 
 use super::command::{BackendCommand, CommandOutcome, StopResult};
 
@@ -27,11 +27,11 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
             let ide_context =
                 crate::ide_context::fetch_ide_context(&working_dir.to_string_lossy()).await;
             if let Some(ide) = ide_context {
-                use wem_protocol::agent::injection::ContextFragment as _;
+                use crate::ide_context::ContextFragment as _;
                 let _ = client
                     .update_context(
                         &session_id,
-                        &wem_protocol::agent::context::UserContext {
+                        &wem_protocol::wire::agent::context::UserContext {
                             ide_context: Some(ide.render()),
                         },
                     )
@@ -46,7 +46,7 @@ pub(super) async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand)
                     crate::daemon_api::StartChatRequest {
                         message: text,
                         request_id,
-                        delivery: wem_protocol::agent::run::DeliveryMode::Steer,
+                        delivery: wem_protocol::wire::agent::run::DeliveryMode::Steer,
                         attachments,
                     },
                 )

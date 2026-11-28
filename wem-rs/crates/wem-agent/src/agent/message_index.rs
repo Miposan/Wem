@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use wem_protocol::agent::message::{Message, MessageKind};
+use wem_protocol::wire::agent::message::{Message, MessageKind};
 
 #[derive(Debug, Clone, Default)]
 pub struct MessageIndex {
@@ -32,7 +32,7 @@ impl MessageIndex {
 mod tests {
     use super::MessageIndex;
     use wem_primitives::MessageSender;
-    use wem_protocol::agent::message::{Message, MessageKind};
+    use wem_protocol::wire::agent::message::{Message, MessageKind};
 
     #[test]
     fn classifies_custom_senders_and_kinds() {

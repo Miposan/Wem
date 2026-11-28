@@ -1,8 +1,9 @@
 //! wem-tui — 终端 UI 客户端库
 //!
-//! TUI 渲染 + 交互 + WS 客户端，只依赖 wem-protocol（客户端契约）。
+//! TUI 渲染 + 交互 + WS 客户端，只依赖 wem-protocol（客户端契约：报文形状与
+//! 配置文件形状都在里面）与机器环境的约定（wem-layout）。
 //! 装成可执行文件（wem 的主模式）是入口包 crates/wem 的事——库自己不
-//! 引用内核或服务端，测试替身（memory_daemon）才在 cfg(test) 下拉 wem-core。
+//! 引用内核或服务端，测试替身（memory_daemon）才在 cfg(test) 下拉 wem-agent。
 //!
 //! 模块组织：
 //! - run — ratatui 事件主循环（crossterm 事件 → App 状态 → 绘制）

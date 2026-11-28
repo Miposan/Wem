@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
 use tokio::sync::{Mutex, mpsc};
-use wem_protocol::config::McpServerConfig;
+use wem_protocol::settings::McpServerConfig;
 
 use crate::agent::source_id::SourceId;
 use crate::agent::tools::registry::{ToolOrigin, ToolRegistry};

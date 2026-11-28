@@ -3,7 +3,7 @@ use std::path::Path;
 use wem_knowledge::editing::{insert, update};
 use wem_knowledge::wemd::{AssetId, BlockNode, DocTree, Package, parse};
 use wem_knowledge::workspace::{Scan, Workspace, WorkspaceError};
-use wem_protocol::knowledge::{BlockChange, Position};
+use wem_protocol::wire::knowledge::{BlockChange, Position};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
 

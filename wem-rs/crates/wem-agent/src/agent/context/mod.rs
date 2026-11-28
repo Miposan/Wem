@@ -22,7 +22,7 @@ mod projection;
 
 pub(crate) use assembly::{sub_agent_copy_identity_section, sub_agent_identity_section};
 pub(crate) use compaction::background::{BackgroundCompactJob, schedule_compact};
-pub(crate) use entry::ContextEntry;
+pub(crate) use entry::{ContextEntry, ContextType};
 pub(crate) use manager::EnvironmentDelta;
 pub(crate) use manager::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
 pub(crate) use metering::limits::effective_context_budget;

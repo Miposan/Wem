@@ -4,10 +4,10 @@
 //! 改的请求都可以带 version（调用方读到的版本），带了这个版本已经旧了就拒绝。
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use wem_protocol::knowledge::{
-    BlockChange, BlockNode, BlocksLookupParams, BlocksLookupResult, BlocksRefsParams,
+use wem_protocol::wire::knowledge::{
+    BlockChange, BlockNode, BlockSearch, BlocksLookupParams, BlocksLookupResult, BlocksRefsParams,
     BlocksRefsResult, Position,
 };
 
@@ -113,7 +113,7 @@ pub(crate) fn delete(params: &Value, knowledge: &Knowledge) -> Result<Value, App
 pub(crate) fn search(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: SearchParams = decode(params)?;
     let hits = knowledge.search_blocks(&p.workspace, &p.query, p.doc_id.as_deref(), p.limit)?;
-    to_value(json!({ "hits": hits }))
+    to_value(BlockSearch { hits })
 }
 
 /// blocks.refs：谁引用了这个块或这篇文档（按块查和按文档查二选一）
