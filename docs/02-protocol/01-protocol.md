@@ -20,7 +20,7 @@
 
 客户端要跟 daemon 通信，但没有必要把内核的代码也编译进来。分开之后有两个好处：内核怎么改，客户端不用重编；契约一改，daemon 和客户端在编译时就报错，不会等跑起来才发现对不上。
 
-客户端因此只依赖这一层。终端界面库的依赖表里只有 wem-protocol；把界面和服务装成同一个 exe，是入口包（`crates/wem`）的事。
+客户端因此只依赖这一层。终端界面库的依赖表里只有 wem-protocol，外加不依赖任何东西的 wem-layout（机器环境的约定，不是契约）；把界面和服务装成同一个 exe，是入口包（`crates/wem`）的事。
 
 ## RPC：编解码和版本
 
@@ -46,8 +46,7 @@
 | context | ContextPolicy、默认上下文预算 |
 | permission | 权限规则、以及「要不要先问用户」的那几种决定 |
 | knowledge | Block、Document |
-| paths | 数据、配置、日志的位置约定 |
-| project | 工作区：形状（FolderInfo）与约定（规范化、家目录） |
+| folder_info | 工作区的形状：folder.info 的返回（FolderInfo）与 folders.list 的行（FolderSummary） |
 | injection | 临时塞进模型上下文的片段该长什么样 |
 | hooks | 在工具执行前后挂外部脚本的配置 |
 | stats | 统计快照 |
@@ -56,3 +55,5 @@
 | rpc | 方法名与通知名的常量表（两侧唯一来源） |
 
 清单之外没有第三类：一个新概念要么是两边传的形状，要么是两端同读的规则，要么它根本不该在这一层。
+
+数据根、日志、会话目录、配置路径、家目录与文件夹的规范形态不在这里：它们是「这台机器上的约定」，住 `wem-layout`。跑 git 取分支与变更数也不在这里：那是内核的采集动作，住 `wem-agent` 的 `folder.rs`。

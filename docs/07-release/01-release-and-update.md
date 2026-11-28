@@ -14,7 +14,7 @@
 
 1. **wem 程序**：一个可执行文件。终端界面和后台内核装在同一个文件里（直接运行是界面，`wem daemon` 是常驻内核）。装上它，终端界面就能用。
 2. **VSCode 插件**：装在 VSCode 里的一层界面，连的是同一个内核。
-3. **数据目录 `~/.wem`**：数据库 `wem.db`（全部会话历史）、配置文件 `wem.json`、日志 `logs/`、会话附件与快照 `sessions/`（`wem-protocol/src/paths.rs` 的 `data_root`）。**升级时唯一不能弄丢的就是它**。
+3. **数据目录 `~/.wem`**：数据库 `wem.db`（全部会话历史）、配置文件 `wem.json`、日志 `logs/`、会话附件与快照 `sessions/`（`wem-layout/src/paths.rs` 的 `data_root`）。**升级时唯一不能弄丢的就是它**。
 
 ## 二、用户怎么装、怎么升级
 

@@ -140,6 +140,8 @@ flowchart TB
 
 一个请求从接入进来，穿过应用、领域，到基础设施再回去。接入只解参数、调应用层、翻译结果；一个用例只有一个入口，在应用层；领域要用外面的东西走接口，实现留在基础设施。
 
+`wem-layout` 不在上面这八层里：它装的是「这台机器上 wem 的目录怎么摆」——数据根、日志、配置路径、家目录、文件夹的规范形态。谁都不拥有它（agent、daemon、tui 三家同一份），所以依赖为零。
+
 #### 顶层
 
 ```
@@ -169,11 +171,22 @@ wem-rs/crates/wem-protocol/src/
 ├── jsonrpc.rs    消息的外壳和错误码
 ├── commands.rs   斜杠命令的清单
 ├── config.rs     配置文件的形状
-├── folder.rs     文件夹的路径约定
-└── paths.rs      数据放在哪
+└── folder_info.rs 工作区的形状（folder.info 的返回、folders.list 的行）
 ```
 
 `wem-db` 只有一个文件：连接怎么开、锁怎么拿。
+
+#### 机器环境：wem-layout
+
+数据根、日志、会话目录、配置路径、家目录与助手的默认工作区，以及文件夹的规范形态。它们不是两端之间的契约，是这台机器上的约定：agent、daemon、tui 三家共用同一份，所以谁都不拥有，依赖为零（只用标准库）。
+
+```
+wem-rs/crates/wem-layout/src/
+├── paths.rs        目录布局：数据根、日志、会话、配置、家目录、助手工作区
+└── normalize.rs    文件夹的规范形态：同一个目录只认一个字符串
+```
+
+跑 git、向上找仓库根这类采集动作不在这里，在 `wem-agent` 的 `folder.rs`（采集一次，模型与客户端共用同一份结果）；两端传的形状（`FolderInfo`、`FolderSummary`）在契约里。
 
 #### 模型接入：wem-provider
 

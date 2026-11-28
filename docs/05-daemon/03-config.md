@@ -10,7 +10,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 2. 开发模式：数据根下的 `wem.json`；
 3. 生产模式：当前目录下的 `wem.json` 存在就用它，否则用数据根下的。
 
-数据根的位置：`WEM_DATA_ROOT` 设了就用它。否则开发模式取仓库根下的 `.wem_develop/`（仓库根是从可执行文件向上找到的含 `.git` 的目录，找不到就退回启动目录），生产模式取用户主目录下的 `.wem/`。开发与生产的判定在 `paths.rs` 的 `is_dev`：`WEM_ENV` 显式指定优先，没设时按编译类型，debug 编译算开发。
+数据根的位置：`WEM_DATA_ROOT` 设了就用它。否则开发模式取仓库根下的 `.wem_develop/`（仓库根是从可执行文件向上找到的含 `.git` 的目录，找不到就退回启动目录），生产模式取用户主目录下的 `.wem/`。开发与生产的判定在 `wem-layout/src/paths.rs` 的 `is_dev`：`WEM_ENV` 显式指定优先，没设时按编译类型，debug 编译算开发。
 
 读进来之后还会套一层环境变量覆盖（`config_file.rs` 的 `apply_env_overrides`）：`WEM_DB_PATH`、`WEM_DEFAULT_MODEL`。所以值的优先级是**环境变量 > 文件 > 代码默认**。daemon 的监听地址不来自配置文件：它走命令行（`wem daemon --host/--port`），客户端连哪个端口走 `WEM_PORT` 或按构建模式的默认。
 
