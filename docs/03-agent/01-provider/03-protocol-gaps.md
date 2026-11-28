@@ -19,13 +19,13 @@
 
 ## 二、用量缓存归一（三协议）
 
-**现状（已实现）。** TokenUsage 三字段齐全并已归一：`input_tokens` = **完整 prompt token 数（含缓存命中与写入）**，`cached_input_tokens` = 其中命中缓存的子集，`cache_creation_input_tokens` = 写入缓存的部分。三家解析都在这里对齐，消费方不按 provider 区分。
+**现状（已实现）。** provider 的 `Usage`（单次上报的内部形状）三字段齐全并已归一：`input_tokens` = **完整 prompt token 数（含缓存命中与写入）**，`cached_input_tokens` = 其中命中缓存的子集，`cache_creation_input_tokens` = 写入缓存的部分。三家解析都在这里对齐，消费方不按 provider 区分。
 
 **为什么是问题。** 缓存命中率是断点打法有效性的唯一证据：打三个断点到底省了多少钱，现在无从验证。将来做成本统计，缓存命中按十分之一计价，不分开记账就算不了账。
 
 **方案。**
 
-- TokenUsage 增加 `cached_input_tokens`（命中）与 `cache_creation_input_tokens`（写入）两个 u32 字段，默认 0。
+- `Usage` 增加 `cached_input_tokens`（命中）与 `cache_creation_input_tokens`（写入）两个 u32 字段，默认 0。
 - **口径定为「完整 prompt + 命中子集」**（原先设想的是四路分账：input=新鲜输入，总输入=三者相加）。这样 `input_tokens` 自带全量语义，calibrate 锚点、命中率分母、token 累计都直接用它；四路分账会让每个消费方各自求和，同一事实三处推导。
 - 各家 wire 的原始含义不同，差异在具体实现里抹平：
 
@@ -37,7 +37,7 @@
 
   `cache_creation` 只有 Anthropic 有；它的 `ephemeral_5m` / `ephemeral_1h` 两档细分本期不单独暴露，加总即可。
 
-- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 agent/event.rs）把服务商的回报放在 `request` 里，带 `cached_input_tokens` / `cache_creation_input_tokens`（`serde(default)`）。请求发出前的那条只有占用估算，没有 `request`：「没有回报」不写成 0，否则界面分不清「命中为零」和「还没回报」。消费方见文末落点表。
+- 流向：loop_runner 发的 Usage 事件（`wem-protocol/src/wire/agent/event.rs`）把服务商的回报放在 `request` 里，带 `cached_input_tokens` / `cache_creation_input_tokens`（`serde(default)`）。投影就在 loop_runner：provider 的 `Usage` 是内部对象，出线前换算成契约里的 `RequestUsage`。请求发出前的那条只有占用估算，没有 `request`：「没有回报」不写成 0，否则界面分不清「命中为零」和「还没回报」。消费方见文末落点表。
 - **calibrate 锚点**：归一口径下 input_tokens 天然是「模型看到的全量输入」，calibrate 无需再求和；四路分账版本要求的「锚点 = 三者相加」随归一一起消解。
 
 **验收（已过）。** 三家 usage 样例的解析测试（Anthropic 相加归一、OpenAI 子集、deepseek 命中字段）；`cache_hit_percent` 的累计/钳位/reset 测试；状态栏芯片的渲染测试。
@@ -64,9 +64,9 @@
 | 文件 | 改什么 |
 |---|---|
 | wem-provider/src/types.rs | ProviderConfig 加 `cache_key` |
-| wem-protocol/src/agent/provider.rs | ProviderInfo 加 `thinking_field`（serde default） |
-| wem-protocol/src/agent/event.rs | Usage 事件加 `cached_input_tokens` / `cache_creation_input_tokens`（serde default） |
-| wem-provider/src/usage.rs | RequestUsage 加两字段 |
+| wem-protocol/src/settings/provider.rs | ProviderInfo 加 `thinking_field`（serde default） |
+| wem-protocol/src/wire/agent/event.rs | Usage 事件加 `cached_input_tokens` / `cache_creation_input_tokens`（serde default） |
+| wem-provider/src/usage.rs | `Usage` 加两字段 |
 | wem-provider/src/chat_client.rs | delta 三 key 探测；回传 thinking_field；usage 解析 cached 双形态；发 prompt_cache_key |
 | wem-provider/src/responses_client.rs | usage 解析 cached_tokens；发 prompt_cache_key |
 | wem-provider/src/anthropic_client.rs | usage 解析 cache_read / cache_creation |

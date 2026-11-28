@@ -152,7 +152,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 ```mermaid
 flowchart TB
     f["wem.json（文本）"]
-    cfg["Config 结构（协议层的类型契约）"]
+    cfg["Config 结构（协议 settings 面的类型契约）"]
     reg["ModelRegistry（模型名 → 客户端实例）"]
     share["放进运行时共享句柄"]
     use["每一步组装上下文前解析路由（模型名 → 端点）"]

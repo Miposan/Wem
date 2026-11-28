@@ -589,7 +589,7 @@ agent 改过的东西可以退回去：先用 `session.snapshots` 拿到快照�
 
 `mcp_servers` 在落盘前会校验，不合法就整份拒绝、文件一个字节不动：名字空或重复、既没有 `url` 也没有 `command`、`url` 不是 `http(s)`、header 名或 `env` 键名不合规、名字里含 `__`（工具名按 `mcp__{server}__{tool}` 拼，会歧义）或含 `:`（来源标识按 `mcp:{server}` 拼，失败原因会挂到别人的键上）。通过之后热重载自己连上，不需要重启。
 
-API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内核按 provider 的 id 找回旧的真 key；传**空串** = 清掉明文，改用 `env_key`；传**其它值** = 当作新 key。MCP 的 `env` / `headers` 值同一条规则，只是还原时按 server 名 + 键名找旧值：找不到（新 server、已有 server 上新写的键）就整份拒绝，`***` 绝不会落进配置。判断「是不是打码值」只有 `wem-protocol/src/config.rs` 的 `is_masked_key` 一处实现，前缀格式改了只动一个地方。
+API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内核按 provider 的 id 找回旧的真 key；传**空串** = 清掉明文，改用 `env_key`；传**其它值** = 当作新 key。MCP 的 `env` / `headers` 值同一条规则，只是还原时按 server 名 + 键名找旧值：找不到（新 server、已有 server 上新写的键）就整份拒绝，`***` 绝不会落进配置。判断「是不是打码值」只有 `wem-daemon/src/config_secrets.rs` 的 `is_masked_key` 一处实现；前缀本身是两端约定，常量 `MASKED_KEY_PREFIX` 在 `wem-protocol/src/settings/secrets.rs`，由 gen-ts 生成成两个前端的 `generated/protocolConstants.ts`，客户端从这里取，格式改一处就够。
 
 **请求参数**
 
@@ -883,7 +883,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 `usage` 每一步发两条。请求发出前那条只有占用估算，没有 `request`；本步完成后那条才带 `request`，也就是服务商回报的这次请求的用量。服务商没给用量时同样没有 `request`：「没有」不写成 0。
 
-完整变体与字段以 `wem-protocol/src/agent/event.rs` 为准。**关键的一点**：客户端遇到没见过的 `type` 不要报错。TUI 的读循环按 `AgentStreamEvent` 解析整条通知，解析失败就整条丢掉，界面不会崩，代价是这条事件看不见。新增事件因此不会让老客户端出错，只是老客户端看不到它。
+完整变体与字段以 `wem-protocol/src/wire/agent/event.rs` 为准。**关键的一点**：客户端遇到没见过的 `type` 不要报错。TUI 的读循环按 `AgentStreamEvent` 解析整条通知，解析失败就整条丢掉，界面不会崩，代价是这条事件看不见。新增事件因此不会让老客户端出错，只是老客户端看不到它。
 
 ### 一个容易混的地方：两个「结束」
 

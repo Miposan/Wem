@@ -105,7 +105,7 @@ wem-vscode-1.2.0.vsix      ← 插件
 
 ### 协议版本握手
 
-VSCode 插件和内核是**分开升级**的：插件可能比内核新，也可能旧。做法是 `server.info` 里报一个「协议版本」数字（`wem-protocol/src/jsonrpc.rs` 的 `PROTOCOL_VERSION`），两边不匹配时，客户端明确提示「请升级另一侧」，而不是弹看不懂的报错。
+VSCode 插件和内核是**分开升级**的：插件可能比内核新，也可能旧。做法是 `server.info` 里报一个「协议版本」数字（`wem-protocol/src/wire/jsonrpc.rs` 的 `PROTOCOL_VERSION`），两边不匹配时，客户端明确提示「请升级另一侧」，而不是弹看不懂的报错。
 
 终端界面与内核在同一个文件里，永远同步，不受影响。
 

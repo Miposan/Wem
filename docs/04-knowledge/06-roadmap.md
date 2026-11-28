@@ -8,7 +8,7 @@
 
 - 在网页端把一个块缩进到另一个块下面，刷新后它回到最外层。编辑器按「块有父块」写成，后端只存缩进值，接口里没有父块这个参数。见 `wem-daemon/src/api/methods/blocks.rs`，和 `wem-web/src/renderer/src/api/knowledge.ts` 的 `createBlock`。
 - 一篇笔记拿不出去。它在数据库里是几十行块记录，没有一个能直接发给别人、放进 git、用别的工具打开的文件。
-- 图片存不下来。上传是一个直接报「未实现」的桩，daemon 没有对应的路由。见 `wem-web/src/renderer/src/api/asset.ts`。
+- 图片存不下来。上传是一个直接报「未实现」的桩，daemon 没有对应的路由。见 `wem-web/src/renderer/src/api/assets.ts`。
 - VSCode 扩展里没有知识库。接口白名单和通知转发是通的，没有代码在用。
 
 ## 做完了之后的功能

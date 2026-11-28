@@ -50,7 +50,7 @@ npm run build
 2. 开发目录 `../wem-rs/target/debug/wem.exe`；
 3. PATH。
 
-已有 daemon 直接复用；没有则启动 `wem daemon --host 127.0.0.1 --port <port>`。端口不是写死的，取 `daemon.ts` 的 `resolveDaemonPort`：`WEM_PORT` 覆盖一切，其次 `WEM_ENV`（dev/prod），都没设就按扩展的运行方式——`ExtensionMode.Development`（F5 加载源码，拉的是 `target/debug` 的 debug 构建）用开发端口 6810，正式安装用生产端口 6809，与 `wem-protocol/src/config.rs` 的 `default_port()` 同源。命令没有 `--managed` 参数，daemon 的退休机制是默认行为。
+已有 daemon 直接复用；没有则启动 `wem daemon --host 127.0.0.1 --port <port>`。端口不是写死的，取 `daemon.ts` 的 `resolveDaemonPort`：`WEM_PORT` 覆盖一切，其次 `WEM_ENV`（dev/prod），都没设就按扩展的运行方式——`ExtensionMode.Development`（F5 加载源码，拉的是 `target/debug` 的 debug 构建）用开发端口 6810，正式安装用生产端口 6809，与 `wem-layout/src/port.rs` 的 `default_port()` 同源。命令没有 `--managed` 参数，daemon 的退休机制是默认行为。
 
 ## 安全
 

@@ -61,7 +61,7 @@ max_sub_agents = 10
 idle_timeout_secs = 300
 ```
 
-两个默认值定义在 `agent/sessions/manager.rs` 的 `SessionManagerConfig`。
+两个默认值定义在 `agent/sessions/registry.rs` 的 `SessionRegistryConfig`。
 
 池上限统计 Active、Idle 和 Hibernated。到达上限时，主 Agent 需要释放一个成员，或自己执行当前工作。
 

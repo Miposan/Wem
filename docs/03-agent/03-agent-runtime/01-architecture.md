@@ -10,7 +10,7 @@ Session 保存一段对话的范围、成员和会话级资源。每个成员由
 
 ```mermaid
 flowchart TB
-    manager["SessionManager<br/>会话集合与装配"]
+    manager["SessionRegistry<br/>会话集合与装配"]
     session["Session<br/>对话范围与成员"]
     main["AgentEntry<br/>主 Agent 身份"]
     sub["AgentEntry<br/>子 Agent 身份"]
@@ -226,7 +226,7 @@ struct ModelOutput {
     thinking: String,
     thinking_signature: Option<String>,
     tool_calls: Vec<PendingToolCall>,
-    usage: Option<TokenUsage>,
+    usage: Option<Usage>,
 }
 ```
 
@@ -242,7 +242,7 @@ struct PendingToolCall {
 
 `args_json` 保持 JSON 字符串，因为模型也是逐字生成参数文本。调用结束后再统一解析。并行工具调用的增量可能交错到达，按 id 分槽可以避免参数写进错误的调用。
 
-Provider 返回真实 usage 后，ContextManager 用实际 token 校准本地估算。`Usage` 事件同时携带真实用量和当前上下文快照，供界面显示。
+Provider 返回真实 usage 后，ContextManager 用实际 token 校准本地估算。`Usage` 事件同时携带真实用量和当前上下文快照，供界面显示。用量在 provider 里是内部对象 `Usage`，出线之前由 `loop_runner` 投影成契约里的 `RequestUsage`，事件本身仍是协议层的 wire 形状。
 
 用量观测还包括 cache read 和 cache creation。ContextManager 在内存中保留最近 64 个样本，`ContextSnapshot` 展示最近 20 条，用于判断上下文组成、工具 schema 和缓存命中随时间的变化。
 
@@ -391,7 +391,7 @@ flowchart TB
     shell["shell_exec"]
     spawn["spawn_agent"]
     tasks["TaskRegistry<br/>统一任务视图"]
-    background["BackgroundTaskManager<br/>后台命令"]
+    background["BackgroundExecutor<br/>后台命令"]
     sub["子 AgentEntry + AgentRuntime"]
     notify["Session 任务通知"]
     main["主 AgentRuntime"]
@@ -407,7 +407,7 @@ flowchart TB
     notify --> main
 ```
 
-后台命令由 `BackgroundTaskManager` 托管，输出写入会话数据目录。命令完成时，任务通知回到发起它的 Agent；Runtime 通过统一 `deliver` 入口接收通知，需要唤醒时启动新 Run。
+后台命令由 `BackgroundExecutor` 托管，输出写入会话数据目录。命令完成时，任务通知回到发起它的 Agent；Runtime 通过统一 `deliver` 入口接收通知，需要唤醒时启动新 Run。
 
 子 Agent 是 Session 的正式成员，拥有独立 agent id、消息历史、事件流和 Runtime。主 Agent 通过 `spawn_agent` 创建成员，通过 `send_to_sub_agent` 派遣；子 Agent 的报告作为一条待投递消息回到主 Agent。`TaskRegistry` 查询子 Agent 时读取成员表投影，成员 Runtime 仍是实时状态的来源。
 
@@ -422,10 +422,10 @@ flowchart TB
 | 工具批次 | `PendingToolCall`、`execute_tools`、`reorder_tool_results` | `wem-rs/crates/wem-agent/src/agent/runtime/loop_runner.rs`、`wem-rs/crates/wem-agent/src/agent/runtime/tool_executor.rs` |
 | 上下文 | `ContextManager`、`ModelContext`、`ContextEntry` | `wem-rs/crates/wem-agent/src/agent/context/` |
 | 成员与会话 | `Session`、`AgentEntry`、`SessionDeps` | `wem-rs/crates/wem-agent/src/agent/sessions/` |
-| 消息事实 | `AgentMessageLog`、`Message` | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/agent/message.rs` |
+| 消息事实 | `AgentMessageLog`、`Message` | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/message.rs` |
 | 模型接入 | `ModelRegistry`、`Provider` | `wem-rs/crates/wem-provider/src/` |
-| 执行资源 | `ExecutionResources`、`BackgroundTaskManager`、`TaskRegistry` | `wem-rs/crates/wem-agent/src/agent/runtime/resources.rs`、`wem-rs/crates/wem-agent/src/agent/tasks/` |
-| 状态与事件 | `AgentRunState`、`Phase`、`AgentEvent` | `wem-rs/crates/wem-protocol/src/agent/event.rs` |
+| 执行资源 | `ExecutionResources`、`BackgroundExecutor`、`TaskRegistry` | `wem-rs/crates/wem-agent/src/agent/runtime/resources.rs`、`wem-rs/crates/wem-agent/src/agent/tasks/` |
+| 状态与事件 | `AgentRunState`、`Phase`、`AgentEvent` | `wem-rs/crates/wem-protocol/src/wire/agent/event.rs` |
 
 模块职责按执行边界划分：`loop_runner` 编排一次 Run，`tool_executor` 处理工具批次，`context` 负责模型输入，`provider` 负责模型协议，`sessions` 负责成员和会话生命周期，`tasks` 负责跨 Step 的后台对象。AgentLoop 只依赖 `RuntimeDeps` 和当前 Agent 的执行状态，Session 继续管理成员、租约和对外控制面。
 
