@@ -8,6 +8,31 @@ use std::sync::Arc;
 use crate::agent::runtime::ExecutionResources;
 use crate::agent::tools::context::{ToolContext, ToolEnv, ToolIdent, ToolResources};
 
+// ─── 数据根隔离 ──────────────────────────────────────────────
+
+/// 本进程的 WEM_DATA_ROOT 指到独占临时目录：测试不再读写真实的开发数据根
+///（exe 往上找 .git 得到的那份 .wem_develop——开发者的会话、tui-state.json
+/// 都在里面）。
+///
+/// 触碰数据根之前必须调用：环境变量是进程级的，晚一步就已经写进去了，而
+/// 已经建好的目录没法事后收回。目录刻意留到进程退出后不删——Rust 的静态量
+/// 在进程退出时不跑析构，能覆盖「整个测试进程生命周期」的只有不删。
+pub(crate) fn init_test_data_root() {
+    static DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DATA_ROOT.get_or_init(|| {
+        // 名字带 wem-test- 前缀：跑完留在系统临时目录里的垃圾一眼能认出来源
+        let dir = tempfile::Builder::new()
+            .prefix("wem-test-")
+            .tempdir()
+            .expect("系统临时目录不可用，测试无法隔离数据根");
+        // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
+        unsafe { std::env::set_var("WEM_DATA_ROOT", dir.path()) };
+        dir
+    });
+}
+
+// ─── 上下文与工具 ────────────────────────────────────────────
+
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
 pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
@@ -30,6 +55,8 @@ pub(crate) fn test_ctx_with(
     working_dir: &std::path::Path,
     sources: Arc<crate::agent::tools::ToolRegistry>,
 ) -> ToolContext {
+    // 上下文里挂着落盘的工具产物与会写穿的文件追踪器，两个都落在数据根下
+    init_test_data_root();
     let progress = crate::agent::event_stream::AgentEventStream::new("test", "main");
     let (roster_tx, _) = tokio::sync::broadcast::channel(1);
     let execution = Arc::new(ExecutionResources::for_session(

@@ -319,10 +319,10 @@ wem-rs/crates/wem-tui/src/
 │   └── shell/        整屏布局、底部区块、状态栏、输入框、单元条、排队区、键位提示
 ├── ws_client.rs      连内核
 ├── daemon_api.rs     内核接口在终端这一侧的形状
-├── memory_daemon.rs  测试用的内存内核
 ├── commands.rs       斜杠命令
 ├── ide_context.rs    向编辑器要当前的文件和选区
-└── terminal.rs       终端模式的进入与恢复
+├── terminal.rs       终端模式的进入与恢复
+└── tests/            仅测试编译：内存内核替身（memory_daemon.rs）、帧成本基准（frame_probe.rs）
 ```
 
 #### 入口：wem

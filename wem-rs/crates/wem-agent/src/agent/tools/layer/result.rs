@@ -288,6 +288,8 @@ mod tests {
 
     #[tokio::test]
     async fn spill_returns_a_structured_artifact_reference() {
+        // 落盘产物进数据根（session_dir），先把它指到临时目录
+        crate::tests::init_test_data_root();
         let session_id = format!("spill-test-{}", uuid::Uuid::new_v4().simple());
         // 正文要长过预览上限，落盘后才会真的出现截断
         let content = "0123456789".repeat(1_000);
@@ -336,6 +338,7 @@ mod tests {
     /// 预览放开：落盘后留在主历史里的头部正好是新的上限（2 万字的正文不被一刀切）
     #[tokio::test]
     async fn spill_preview_keeps_the_configured_cap() {
+        crate::tests::init_test_data_root();
         let session_id = format!("spill-preview-{}", uuid::Uuid::new_v4().simple());
         let content = "0123456789".repeat(2_000);
         let mut result = ToolResult::ok(content.clone());

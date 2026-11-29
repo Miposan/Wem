@@ -18,6 +18,27 @@ use wem_provider::{
     Usage,
 };
 
+// ─── 测试隔离 ─────────────────────────────────────────────────
+
+/// 本进程的 WEM_DATA_ROOT 指到独占临时目录：这些用例真的会跑工具、存快照，
+/// 产物不该落进开发者那份真实数据根（仓库旁的 .wem_develop）。
+///
+/// 集成测试拿不到 lib 的 #[cfg(test)] 模块，所以这里自备一份；环境变量是
+/// 进程级的，必须在建第一个会话之前设置。目录不删：静态量在进程退出时不跑
+/// 析构，能覆盖整个测试进程生命周期的只有不删——名字带前缀，垃圾一眼认得出。
+fn isolate_data_root() {
+    static DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DATA_ROOT.get_or_init(|| {
+        let dir = tempfile::Builder::new()
+            .prefix("wem-test-")
+            .tempdir()
+            .expect("系统临时目录不可用，测试无法隔离数据根");
+        // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
+        unsafe { std::env::set_var("WEM_DATA_ROOT", dir.path()) };
+        dir
+    });
+}
+
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
 
 enum Step {
@@ -159,6 +180,7 @@ fn build_hub_with_models(
     ctx: Option<u32>,
     limits: wem_protocol::settings::ContextLimits,
 ) -> Arc<SessionRegistry> {
+    isolate_data_root();
     let mut info = wem_protocol::settings::ProviderInfo::blank("mock");
     info.models = models
         .iter()

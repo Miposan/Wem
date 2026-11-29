@@ -340,6 +340,8 @@ mod tests {
     }
 
     fn session() -> String {
+        // 二进制载荷落盘进数据根（session_dir），先把它指到临时目录
+        crate::tests::init_test_data_root();
         format!("mcp-resource-test-{}", uuid::Uuid::new_v4().simple())
     }
 

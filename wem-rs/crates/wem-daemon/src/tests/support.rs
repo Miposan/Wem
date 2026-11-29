@@ -8,6 +8,25 @@ use serde_json::{Value, json};
 use crate::api::methods::{blocks, documents};
 use crate::knowledge::Knowledge;
 
+/// 本进程的 WEM_DATA_ROOT 指到独占临时目录：用例不再读写真实的开发数据根
+///（exe 往上找 .git 得到的那份 .wem_develop）。
+///
+/// 触碰数据根之前必须调用：环境变量是进程级的，晚一步就已经读进去了。目录
+/// 不删——静态量在进程退出时不跑析构，能覆盖整个测试进程生命周期的只有不删；
+/// 名字带前缀，跑完留在系统临时目录里的垃圾一眼认得出。
+pub(crate) fn init_test_data_root() {
+    static DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DATA_ROOT.get_or_init(|| {
+        let dir = tempfile::Builder::new()
+            .prefix("wem-test-")
+            .tempdir()
+            .expect("系统临时目录不可用，测试无法隔离数据根");
+        // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
+        unsafe { std::env::set_var("WEM_DATA_ROOT", dir.path()) };
+        dir
+    });
+}
+
 /// 一个建在临时目录里的知识库，那个目录自己就是一个工作空间。
 /// 用例里先建目录、后建它：后建的先放手，目录才删得掉。
 pub(crate) struct Fixture {

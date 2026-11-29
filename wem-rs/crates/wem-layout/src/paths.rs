@@ -60,8 +60,17 @@ pub fn data_root() -> PathBuf {
 /// 手动跑 / 桌面端开发模式），exe 都编译自同一个仓库，所以数据始终落在
 /// 文件夹的同一处；找不到 .git（exe 被拷走）就退回启动目录。
 fn dev_data_root() -> PathBuf {
-    let folder = std::env::current_exe()
-        .ok()
+    let exe = std::env::current_exe().ok();
+    let dir = dev_data_root_from(exe.as_deref());
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// dev_data_root 的纯计算部分：给定可执行文件路径算出它该用哪个数据根，
+/// 不碰文件系统。单独拎出来是为了能在临时目录搭的假仓库上验查找链——
+/// 直接测 dev_data_root 会去找本仓库旁边那个真实数据根。
+fn dev_data_root_from(exe: Option<&Path>) -> PathBuf {
+    let folder = exe
         .and_then(|exe| {
             exe.ancestors()
                 .skip(1)
@@ -70,9 +79,7 @@ fn dev_data_root() -> PathBuf {
                 .map(|d| d.to_path_buf())
         })
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let dir = folder.join(".wem_develop");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    folder.join(".wem_develop")
 }
 
 /// 日志目录（data_root/logs）
@@ -152,60 +159,103 @@ pub fn assistant_working_dir() -> PathBuf {
 mod tests {
     use super::*;
 
-    /// 环境变量是进程级的，而 cargo 默认并行跑测试——下面两个用例操作
-    /// 同一批变量（WEM_CONFIG / WEM_ENV / WEM_DATA_ROOT），并行会互相打乱
-    /// 断言（一个刚 set、另一个就清掉）。用一把进程内锁把它们串行化
+    /// 环境变量是进程级的，而 cargo 默认并行跑测试——下面几个用例操作
+    /// 同一批变量（WEM_CONFIG / WEM_ENV / WEM_DATA_ROOT / USERPROFILE），并行
+    /// 会互相打乱断言（一个刚 set、另一个就清掉）。用一把进程内锁把它们串行化
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// 查找链：WEM_CONFIG 显式指定直接命中（其余分支在 data_root_by_mode
+    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 查找链：WEM_CONFIG 显式指定直接命中（其余分支在 data_root_* 用例
     /// 一并覆盖）
     #[test]
     fn config_path_respects_env_override() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_env();
         // SAFETY: ENV_LOCK 保证与同类测试串行，进程内独占修改
         unsafe { std::env::set_var("WEM_CONFIG", "/tmp/zz-wem.json") };
         assert_eq!(config_path(), PathBuf::from("/tmp/zz-wem.json"));
         unsafe { std::env::remove_var("WEM_CONFIG") };
     }
 
-    /// 按模式分数据根 + 显式搬家最高优先。cargo test 是 debug 编译（dev），
-    /// 三种状态在一个测试里顺序切换断言
+    /// 开发数据根就是 exe 往上第一个含 .git 的目录下的 .wem_develop/。
+    /// 用临时目录搭一棵假的仓库树来验查找链：断言真实数据根长在哪，就会去
+    /// 碰本仓库旁边那个 .wem_develop
     #[test]
-    fn data_root_by_mode() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: ENV_LOCK 保证与同类测试串行，进程内独占修改
-        unsafe { std::env::remove_var("WEM_DATA_ROOT") };
-        unsafe { std::env::remove_var("WEM_ENV") };
-        unsafe { std::env::remove_var("WEM_CONFIG") };
+    fn dev_data_root_sits_below_the_git_root() {
+        let repo = tempfile::tempdir().expect("系统临时目录不可用");
+        std::fs::create_dir(repo.path().join(".git")).expect(".git 可建");
+        let exe = repo
+            .path()
+            .join("target")
+            .join("debug")
+            .join("deps")
+            .join("wem.exe");
+        std::fs::create_dir_all(exe.parent().expect("exe 有父目录")).expect("目录可建");
 
-        // dev（debug 编译默认）：仓库根（.git 所在处）的 .wem_develop
-        let dev_root = data_root();
-        assert!(
-            dev_root.ends_with(".wem_develop"),
-            "got {}",
-            dev_root.display()
+        assert_eq!(
+            dev_data_root_from(Some(&exe)),
+            repo.path().join(".wem_develop")
         );
-        assert!(dev_root.is_dir(), "首次访问应创建目录");
-        assert!(config_path().starts_with(&dev_root), "开发配置应在数据根下");
+    }
 
-        // prod：家目录 .wem
-        unsafe { std::env::set_var("WEM_ENV", "prod") };
-        let prod_root = data_root();
-        assert!(prod_root.ends_with(".wem"), "got {}", prod_root.display());
+    /// 一路往上都没有 .git（exe 被拷走）：退回启动目录
+    #[test]
+    fn dev_data_root_falls_back_to_the_launch_dir() {
+        let cwd = std::env::current_dir().expect("当前目录可读");
+        assert_eq!(dev_data_root_from(None), cwd.join(".wem_develop"));
+    }
 
-        // WEM_DATA_ROOT 覆盖一切
+    /// 生产模式：数据根是用户主目录下的 .wem/。USERPROFILE 指向临时目录，
+    /// 不碰真实家目录
+    #[test]
+    fn data_root_is_the_home_wem_dir_in_prod() {
+        let _guard = lock_env();
+        let home = tempfile::tempdir().expect("系统临时目录不可用");
+        let previous_home = std::env::var_os("USERPROFILE");
+        // SAFETY: ENV_LOCK 保证与同类测试串行，进程内独占修改
+        unsafe {
+            std::env::remove_var("WEM_DATA_ROOT");
+            std::env::set_var("WEM_ENV", "prod");
+            std::env::set_var("USERPROFILE", home.path());
+        }
+        let root = data_root();
+        assert_eq!(root, home.path().join(".wem"));
+        assert!(root.is_dir(), "首次访问应创建目录");
+        // SAFETY: 同上
+        unsafe {
+            std::env::remove_var("WEM_ENV");
+            match previous_home {
+                Some(home) => std::env::set_var("USERPROFILE", home),
+                None => std::env::remove_var("USERPROFILE"),
+            }
+        }
+    }
+
+    /// WEM_DATA_ROOT 覆盖一切：连生产模式都盖掉
+    #[test]
+    fn data_root_follows_the_explicit_override() {
+        let _guard = lock_env();
         let tmp = tempfile::tempdir().expect("系统临时目录不可用");
         let tmp_root = tmp.path().to_path_buf();
-        unsafe { std::env::set_var("WEM_DATA_ROOT", &tmp_root) };
+        // SAFETY: ENV_LOCK 保证与同类测试串行，进程内独占修改
+        unsafe {
+            std::env::set_var("WEM_ENV", "prod");
+            std::env::set_var("WEM_DATA_ROOT", &tmp_root);
+        }
         assert_eq!(data_root(), tmp_root);
-        unsafe { std::env::remove_var("WEM_DATA_ROOT") };
-        unsafe { std::env::remove_var("WEM_ENV") };
+        // SAFETY: 同上
+        unsafe {
+            std::env::remove_var("WEM_DATA_ROOT");
+            std::env::remove_var("WEM_ENV");
+        }
     }
 
     /// 首次运行把目录骨架建好：会话、日志、本地模型目录都在数据根下
     #[test]
     fn ensure_layout_creates_the_skeleton() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_env();
         let tmp = tempfile::tempdir().expect("系统临时目录不可用");
         let tmp_root = tmp.path().to_path_buf();
         // SAFETY: ENV_LOCK 保证与同类测试串行
@@ -215,6 +265,7 @@ mod tests {
         for dir in ["sessions", "logs", "models/asr"] {
             assert!(tmp_root.join(dir).is_dir(), "{dir} 应被创建");
         }
+        // SAFETY: 同上
         unsafe { std::env::remove_var("WEM_DATA_ROOT") };
     }
 }

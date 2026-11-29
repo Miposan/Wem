@@ -8,8 +8,6 @@
 //! - shell — 外壳与固定控件：整屏布局（ui::render 唯一入口）、顶部状态栏、
 //!   输入框、执行单元条、排队区、键位提示、底部区块栈
 //!
-//! frame_probe 是手动基准（跨两面：处理一个字符 + 画一帧），只在 cfg(test) 下编译。
-//!
 //! 引用一律走真路径（crate::ui::base::text 这种），不另立搬家前的别名。
 
 pub mod base;
@@ -19,6 +17,3 @@ pub mod overlay;
 pub mod shell;
 
 pub use shell::screen::render;
-
-#[cfg(test)]
-mod frame_probe;

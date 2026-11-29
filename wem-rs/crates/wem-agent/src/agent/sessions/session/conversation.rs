@@ -448,6 +448,8 @@ mod tests {
     #[tokio::test]
     async fn rewind_point_binds_snapshot_and_restores_conversation()
     -> Result<(), Box<dyn std::error::Error>> {
+        // 回退点存成快照，落在数据根下（session_dir），先把它指到临时目录
+        crate::tests::init_test_data_root();
         let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
             SessionRegistryConfig::default(),

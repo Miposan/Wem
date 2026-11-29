@@ -123,6 +123,8 @@ mod tests {
     /// 合并：深目录靠后、来源标注、总量截断
     #[tokio::test]
     async fn load_merges_with_source_headers() {
+        // 合并链还要读数据根下那份用户级 AGENTS.md，先把它指到临时目录
+        crate::tests::init_test_data_root();
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let root = dir.path();
         let sub = root.join("src");

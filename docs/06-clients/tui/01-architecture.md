@@ -159,7 +159,7 @@ flowchart LR
     srv -- "推送事件" --> key
 ```
 
-连 daemon 的接口被抽象成了一个 trait（`DaemonApi`），实际的网络实现在 `ws_client.rs`。测试的时候用 `memory_daemon.rs`——一个纯内存的假实现，不连网络。事件通过广播通道进入主循环；RPC 由后台 `CommandBus` 执行，结果再通过独立通道回到 UI 线程。这样主循环既不等待 30 秒级的慢 RPC，也不会因为后台结果乱序而覆盖当前会话。
+连 daemon 的接口被抽象成了一个 trait（`DaemonApi`），实际的网络实现在 `ws_client.rs`。测试的时候用 `src/tests/memory_daemon.rs`——一个纯内存的假实现，不连网络。事件通过广播通道进入主循环；RPC 由后台 `CommandBus` 执行，结果再通过独立通道回到 UI 线程。这样主循环既不等待 30 秒级的慢 RPC，也不会因为后台结果乱序而覆盖当前会话。
 
 ## 一处从头到尾都遵守的约定
 

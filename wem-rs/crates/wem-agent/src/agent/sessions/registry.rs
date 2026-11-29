@@ -926,6 +926,8 @@ mod tests {
 
     #[tokio::test]
     async fn destroy_removes_session_data_dir() {
+        // 这个用例真的往数据根里建目录，先把它指到临时目录
+        crate::tests::init_test_data_root();
         let mgr = SessionRegistry::new();
         let id = mgr
             .create_session(AgentConfig::default())

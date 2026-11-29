@@ -8,7 +8,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use super::daemon_api::{DaemonApi, SessionLoadError, StartChatRequest};
 use wem_agent::agent::SessionRegistry;
 use wem_protocol::wire::agent::event::AgentEvent;
 use wem_protocol::wire::agent::permission::ApprovalDecision;
@@ -20,13 +19,15 @@ use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
 
 use wem_protocol::wire::agent::stats::StatsSnapshot;
 
+use crate::daemon_api::{DaemonApi, SessionLoadError, StartChatRequest};
+
 /// DaemonApi 的内存实现（AgentRuntime + 内存库）
-pub struct MemoryDaemon {
+pub(crate) struct MemoryDaemon {
     runtime: Arc<SessionRegistry>,
 }
 
 impl MemoryDaemon {
-    pub fn new(runtime: Arc<SessionRegistry>) -> Self {
+    pub(crate) fn new(runtime: Arc<SessionRegistry>) -> Self {
         Self { runtime }
     }
 }

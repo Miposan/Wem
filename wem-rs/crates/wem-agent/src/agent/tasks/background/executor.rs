@@ -580,6 +580,7 @@ mod tests {
     /// 出生通道视角：spawn 登记、完成落定（状态只在登记表一份）
     #[tokio::test]
     async fn spawn_registers_in_task_registry() {
+        crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let mgr = BackgroundExecutor::new("session-1".into(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
@@ -630,6 +631,7 @@ mod tests {
     /// 前台等待者放弃后，同一任务完成时回到后台通知路径。
     #[tokio::test]
     async fn foreground_task_notifies_after_waiter_drops() {
+        crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let mgr = BackgroundExecutor::new("session-1".into(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
@@ -663,6 +665,7 @@ mod tests {
 
     #[tokio::test]
     async fn quick_foreground_command_does_not_create_persistent_task() {
+        crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let db = crate::repo::init_memory_db();
         let mut manager = std::sync::Arc::new(BackgroundExecutor::new(
@@ -714,6 +717,7 @@ mod tests {
 
     #[tokio::test]
     async fn promoted_foreground_command_gets_persistent_task_row() {
+        crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let db = crate::repo::init_memory_db();
         let mut manager = std::sync::Arc::new(BackgroundExecutor::new(
@@ -752,6 +756,7 @@ mod tests {
     /// 输出文件读到已产出部分——task_output 读的就是这个文件
     #[tokio::test]
     async fn running_background_output_is_readable_from_file() {
+        crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let mgr = BackgroundExecutor::new("session-stream".into(), registry.clone());
         let cmd = if cfg!(target_os = "windows") {
@@ -800,6 +805,7 @@ mod tests {
     /// 而落定前已写盘的输出始终读得到
     #[tokio::test]
     async fn settle_follows_process_exit_even_when_grandchild_holds_the_pipe() {
+        crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let mgr = BackgroundExecutor::new("session-pipe".into(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();

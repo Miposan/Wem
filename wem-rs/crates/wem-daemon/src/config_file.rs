@@ -218,6 +218,8 @@ mod tests {
     /// 校验只有一份：写盘前必须先在内存构建成功，构建失败就不会碰文件
     #[test]
     fn build_config_rejects_wrong_types() {
+        // 构建会补上数据根下的默认库路径，先把数据根指到临时目录
+        crate::tests::init_test_data_root();
         let error = super::build_config(&serde_json::json!({ "agent": { "max_tokens": "很多" } }))
             .expect_err("max_tokens 应为数字");
         assert!(
@@ -229,6 +231,7 @@ mod tests {
     /// 空配置取全部默认值：构建阶段不该向文件要东西
     #[test]
     fn build_config_fills_defaults() {
+        crate::tests::init_test_data_root();
         let config = super::build_config(&serde_json::json!({})).expect("空配置可构建");
         assert!(config.agent.providers.is_empty());
         assert!(

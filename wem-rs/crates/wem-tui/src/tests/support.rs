@@ -20,7 +20,27 @@ use wem_provider::ModelRegistry;
 use crate::app::App;
 use crate::app::root::agent_comm::PendingQuestionCtx;
 use crate::daemon_api::DaemonApi;
-use crate::memory_daemon::MemoryDaemon;
+use crate::tests::MemoryDaemon;
+
+/// 本进程的 WEM_DATA_ROOT 指到独占临时目录：界面测试不再读写真实的开发数据根
+///（exe 往上找 .git 得到的那份 .wem_develop——开发者的 tui-state.json、命令
+/// 文件、会话目录都在里面，测试按键走到保存路径会把它覆盖掉）。
+///
+/// 触碰数据根之前必须调用：App::new 一进去就读 tui-state.json，环境变量是
+/// 进程级的，晚一步就已经读到了。目录不删——静态量在进程退出时不跑析构，能
+/// 覆盖整个测试进程生命周期的只有不删；名字带前缀，垃圾一眼认得出。
+pub(crate) fn init_test_data_root() {
+    static DATA_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DATA_ROOT.get_or_init(|| {
+        let dir = tempfile::Builder::new()
+            .prefix("wem-test-")
+            .tempdir()
+            .expect("系统临时目录不可用，测试无法隔离数据根");
+        // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
+        unsafe { std::env::set_var("WEM_DATA_ROOT", dir.path()) };
+        dir
+    });
+}
 
 /// 内存 App（MemoryDaemon + 内存库）：所有 UI 测试的起点
 pub(crate) async fn test_app() -> App {
@@ -62,6 +82,7 @@ pub(crate) async fn test_app_with_session_picker() -> App {
 }
 
 async fn test_app_mode(start_in_session_picker: bool) -> App {
+    init_test_data_root();
     let db = init_memory_db();
     let provider = wem_provider::ProviderConfig {
         wire: WireApi::Chat,

@@ -295,6 +295,8 @@ mod tests {
     /// 恢复前状态另存（撤销自身可撤销）由调用方（Session::rewind）编排
     #[test]
     fn snapshot_roundtrip() {
+        // 快照落在数据根下（session_dir），先把它指到临时目录
+        crate::tests::init_test_data_root();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let sid = format!("test-snap-{nonce}");
         let store = SnapshotStore::new(&sid);
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "original-a");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "original-b");
 
-        // 快照目录落在真实数据根下（session_dir），TempDir 管不到，得自己收
+        // 快照目录在用例自己的数据根下，与别的用例互不相干；顺手收掉
         std::fs::remove_dir_all(wem_layout::session_dir(&sid)).ok();
     }
 }

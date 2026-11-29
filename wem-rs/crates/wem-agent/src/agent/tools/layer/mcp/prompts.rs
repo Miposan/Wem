@@ -298,6 +298,8 @@ mod tests {
     /// 图片消息不进上下文：落盘给路径
     #[tokio::test]
     async fn image_messages_are_saved_instead_of_pasted() {
+        // 图片落盘进数据根（session_dir），先把它指到临时目录
+        crate::tests::init_test_data_root();
         let session = format!("mcp-prompt-test-{}", uuid::Uuid::new_v4().simple());
         let rendered = render_prompt(
             prompt_messages(vec![PromptMessage::new_image(
