@@ -9,7 +9,6 @@ use std::sync::Arc;
 use crate::agent::ledger::LedgerMessage;
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::context::CompactStatus;
 use wem_protocol::wire::agent::context::UserContext;
 use wem_provider::Usage;
 
@@ -19,7 +18,7 @@ use wem_provider::Provider;
 
 use super::assembly::environment::EnvironmentSnapshot;
 use super::assembly::{folder_doc, pipeline};
-use super::compaction::{compact, decide};
+use super::compaction::{CompactStatus, compact, decide};
 use super::entry::ContextEntry;
 use super::message_view::{MessageFold, MessageView};
 use super::metering::usage::{ContextUsage, UsageSamples};
@@ -690,7 +689,6 @@ impl ContextManager {
 mod tests {
     use super::*;
     use crate::agent::ledger::MessageKind;
-    use wem_protocol::wire::agent::context::CompactStatus;
 
     /// 环境基线只在首次 / 压缩后 / 长时间空闲后重建：普通变动（git 状态、
     /// IDE 上下文）走尾部增量，前缀保持不动，prompt cache 才命中得了

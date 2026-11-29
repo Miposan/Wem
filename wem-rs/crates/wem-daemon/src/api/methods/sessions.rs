@@ -9,6 +9,7 @@ use wem_protocol::wire::agent::session::{CreateSessionRequest, CreatedSession, S
 use super::session::SessionIdParams;
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
+use crate::api::wire::projection::session_summary_view;
 use crate::api::wire::reply::{decode, to_value};
 
 /// 会话模型设置（一个概念一个入口：模型与思考档位可一起或单独更新）。
@@ -76,7 +77,13 @@ pub(crate) fn list(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let p: ListSessionsParams = decode(if params.is_null() { &empty } else { params })?;
     let folder = p.folder.as_deref().filter(|w| !w.is_empty());
     to_value(SessionList {
-        sessions: state.daemon.session_manager.list_session_summaries(folder),
+        sessions: state
+            .daemon
+            .session_manager
+            .list_session_summaries(folder)
+            .iter()
+            .map(session_summary_view)
+            .collect(),
     })
 }
 

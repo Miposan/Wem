@@ -16,6 +16,7 @@ use wem_protocol::wire::commands::CommandList;
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
+use crate::api::wire::projection::task_output_view;
 use crate::api::wire::reply::{decode, to_value};
 use crate::api::wire::stream::{WsSink, push_chat};
 
@@ -378,7 +379,7 @@ pub(crate) async fn task_output(params: &Value, state: &WsState) -> Result<Value
         .read_task_output(&p.session_id, &p.task_id, p.offset)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(&output)
+    to_value(task_output_view(output.as_deref()))
 }
 
 /// session.task_terminate：终止长任务（/agents 面板；与模型侧 task_terminate 同一入口）

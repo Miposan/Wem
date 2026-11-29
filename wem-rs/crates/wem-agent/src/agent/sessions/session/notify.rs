@@ -7,8 +7,6 @@
 
 use std::sync::Arc;
 
-use wem_protocol::wire::agent::snapshot::TaskOutputResult;
-
 use crate::agent::ledger::HistoryWrite;
 use crate::agent::tasks::Notice;
 
@@ -124,26 +122,20 @@ impl Session {
 
     /// 读长任务输出（观察视图的查看入口；与模型侧 task_output 同一读入口）。
     /// offset = None 从头读（首拉）；Some(n) 从第 n 字符起（增量）。
-    /// 输出源各按自身语义：文件按偏移跳过、存档给当前尾部
+    /// 输出源各按自身语义：文件按偏移跳过、存档给当前尾部。
+    /// None = 这一次没读到内容（界面保持空态，不追加占位）
     pub async fn read_task_output(
         &self,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<TaskOutputResult, String> {
+    ) -> Result<Option<String>, String> {
         let row = self
             .execution
             .tasks
             .find(task_id)
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         match &row.output {
-            Some(src) => {
-                let output = src.read(offset).await;
-                let has_output = output.is_some();
-                Ok(TaskOutputResult {
-                    output: output.unwrap_or_default(),
-                    has_output,
-                })
-            }
+            Some(src) => Ok(src.read(offset).await),
             None => Err("该任务没有可读输出".to_string()),
         }
     }

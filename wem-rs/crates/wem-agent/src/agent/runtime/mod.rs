@@ -18,7 +18,7 @@ pub mod tool_executor;
 
 pub(crate) use agent::RuntimeDeps;
 pub use agent::{
-    AgentRuntime, Delivered, Delivery, DeliveryTiming, DoneCallback, PendingApproval,
-    PendingInteraction, PendingMessage, PendingQuestion, RunCompletion, RunHandle, WorkLease,
+    AgentRuntime, ApprovalRequest, Delivered, Delivery, DeliveryTiming, DoneCallback,
+    PendingInteraction, PendingMessage, QuestionRequest, RunCompletion, RunHandle, WorkLease,
 };
 pub use resources::ExecutionResources;

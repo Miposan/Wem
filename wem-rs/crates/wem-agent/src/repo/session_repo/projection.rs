@@ -12,11 +12,11 @@
 use rusqlite::{Connection, params};
 
 use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
-use wem_protocol::wire::agent::session::SessionSummary;
 use wem_provider::ContentBlock;
 
 use crate::agent::ledger::{LedgerMessage, MessageKind};
 use crate::agent::sessions::history::{HistoryAction, HistoryActionRow, HistoryEntry, HistoryPage};
+use crate::agent::sessions::types::SessionSummary;
 
 /// 一条持久化的 LedgerMessage 及其存储位置。
 #[derive(Clone)]

@@ -18,7 +18,6 @@ use dashmap::DashMap;
 use tokio::sync::{Mutex, broadcast};
 
 use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::session::SessionSummary;
 
 use wem_protocol::settings::{Config, ContextLimits, main_agent_key};
 
@@ -26,7 +25,7 @@ use super::catalog::SessionCatalog;
 use super::control::SessionControl;
 use super::session::Session;
 use super::session_deps::SessionDeps;
-use super::types::ReloadSummary;
+use super::types::{ReloadSummary, SessionSummary};
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::resources::ExecutionResources;

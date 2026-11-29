@@ -13,7 +13,7 @@ use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
 use super::secrets::{mask_secrets, restore_api_keys, restore_mcp_secrets};
 use crate::api::error::{AppError, map_snapshot_error};
 use crate::api::wire::connection::WsState;
-use crate::api::wire::projection::{context_view, history_page_view};
+use crate::api::wire::projection::{context_view, history_page_view, stats_view};
 use crate::api::wire::reply::{decode, to_value};
 
 /// 从服务商拉取模型列表的探测参数（表单当前值；key 是打码值或新值）
@@ -122,7 +122,7 @@ pub(crate) fn model_list(state: &WsState) -> Result<Value, AppError> {
 
 /// agent.stats：这一程的累计统计
 pub(crate) fn stats(state: &WsState) -> Result<Value, AppError> {
-    to_value(state.daemon.session_manager.stats())
+    to_value(stats_view(&state.daemon.session_manager.stats()))
 }
 
 /// agent.config.read：模型配置表单数据源。密钥（provider 的 api_key 与 MCP 的

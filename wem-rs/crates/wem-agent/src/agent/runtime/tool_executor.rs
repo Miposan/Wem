@@ -20,7 +20,7 @@ use crate::agent::question::{Question, QuestionReply, QuestionResolution};
 use wem_protocol::wire::agent::event::AgentRunState;
 use wem_protocol::wire::agent::permission::{ApprovalDecision, DecisionReason};
 
-use super::agent::{PendingApproval, PendingInteraction, PendingQuestion};
+use super::agent::{ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::permission::Decision;
 use crate::agent::permission::ToolFacts;
 use crate::agent::tools::result::spill_limit_chars;
@@ -683,15 +683,17 @@ impl AgentLoop {
                     summary: format!("{} 审批冲突（已有挂起审批）", ready.call.name),
                 };
             }
-            runtime.pending_interaction = Some(PendingInteraction::Approval(PendingApproval {
-                approval_id: approval_id.clone(),
-                tool_name: ready.call.name.clone(),
-                args: ready.args.clone(),
-                message: message.clone(),
-                reason: reason.clone(),
-                suggestions: suggestions.clone(),
-                tx: approval_tx,
-            }));
+            runtime.pending_interaction = Some(PendingInteraction::Approval {
+                request: ApprovalRequest {
+                    approval_id: approval_id.clone(),
+                    tool_name: ready.call.name.clone(),
+                    args: ready.args.clone(),
+                    message: message.clone(),
+                    reason: reason.clone(),
+                    suggestions: suggestions.clone(),
+                },
+                reply: approval_tx,
+            });
             runtime.set_state(AgentRunState::WaitingForUser);
         }
 
@@ -879,11 +881,13 @@ impl crate::agent::tools::AskSink for LoopAskSink {
             if rt.pending_interaction.is_some() {
                 return dismissed_reply();
             }
-            rt.pending_interaction = Some(PendingInteraction::Question(PendingQuestion {
-                tx,
-                questions: questions.clone(),
-                auto_resolution_ms,
-            }));
+            rt.pending_interaction = Some(PendingInteraction::Question {
+                reply: tx,
+                request: QuestionRequest {
+                    questions: questions.clone(),
+                    auto_resolution_ms,
+                },
+            });
             rt.set_state(AgentRunState::WaitingForUser);
         }
         // auto_resolution_ms 交给客户端：非阻塞问题到点由 UI 用「推荐项 / 最佳判断」

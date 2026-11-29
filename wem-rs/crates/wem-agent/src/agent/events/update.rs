@@ -9,11 +9,11 @@
 //!   → ToolCallBegin → [PermissionRequired]? → ToolCallEnd → PhaseChanged(准备) …
 //!   → Usage → RunSettled
 
-use wem_protocol::wire::agent::context::CompactStatus;
 use wem_protocol::wire::agent::permission::{DecisionReason, RuleUpdate};
 use wem_protocol::wire::agent::run::{DeliveryMode, InboundSource, RunOutcome};
 use wem_provider::Usage;
 
+use crate::agent::context::CompactStatus;
 use crate::agent::ledger::MessageKind;
 use crate::agent::question::Question;
 

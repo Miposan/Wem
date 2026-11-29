@@ -1,28 +1,25 @@
-//! 会话对外视图：成员表查询与寻址、全景 / 快照 / 元数据投影
+//! 会话对外视图：内核读模型（成员快照、会话全景、名册、元数据）+ 成员表查询与寻址
 //!
 //! 变化的理由：界面与 RPC 想看会话里有什么（成员、任务、上下文、审批挂起项）
-//! 时，投影的形状会变——成员表本身不会。成员行的改写不变量在 state，这里
-//! 只有读侧：快照、寻址、标签、状态归并、元数据信号。
+//! 时，读模型的形状会变——成员表本身不会。成员行的改写不变量在 state，这里
+//! 只有读侧：快照、寻址、标签、状态归并、元数据信号。出线的那份由 daemon
+//! 投影（wem-daemon 的 api/wire/projection.rs）。
 
 use std::sync::Arc;
 
 use tokio::sync::{Mutex, broadcast};
 
 use wem_protocol::settings::main_agent_key;
-use wem_protocol::wire::agent::context::ContextTokenUsage;
-use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::event::AgentRunState;
 use wem_protocol::wire::agent::kind::{AgentKind, MAIN_AGENT_ID};
-use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 use wem_protocol::wire::agent::run::QueuedInput;
-use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
 use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
 
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::run::RunEnded;
 
 use crate::agent::context::{ContextStats, ContextView, effective_context_budget};
-use crate::agent::runtime::AgentRuntime;
-use crate::agent::runtime::PendingInteraction;
+use crate::agent::runtime::{AgentRuntime, ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::sessions::history::{HistoryEntry, HistoryPage};
 use crate::agent::sessions::types::SnapshotError;
 
@@ -34,8 +31,8 @@ use super::state::{AgentEntry, AgentTransition, Session};
 //
 // 出线用的 AgentSnapshot / SessionSnapshot 住在 wem-protocol，由 daemon 从这里
 // 投影过去：形状一致是刻意的（界面看到的样子不因内核怎么存而变），差别只有
-// 消息——这里带的是账本消息。resumed_from 不在这里：那是订阅续传的事，属于
-// 出线那一刻才知道的事实，由 daemon 填。
+// 消息与种类——这里带的是账本消息与内核枚举。resumed_from 不在这里：那是订阅
+// 续传的事，属于出线那一刻才知道的事实，由 daemon 填。
 
 /// 一个成员的完整可恢复状态（内核形状）。
 pub struct AgentView {
@@ -51,8 +48,9 @@ pub struct AgentView {
     pub history: HistoryPage,
     pub stream_epoch: String,
     pub last_seq: u64,
-    pub pending_approval: Option<PendingApprovalSnapshot>,
-    pub pending_question: Option<PendingQuestionSnapshot>,
+    /// 挂起审批的事实（回执通道不在快照里）
+    pub pending_approval: Option<ApprovalRequest>,
+    pub pending_question: Option<QuestionRequest>,
     pub usage: AgentUsageSnapshot,
     pub last_run: Option<RunEnded>,
 }
@@ -65,6 +63,43 @@ pub struct SessionView {
     pub queued_inputs: Vec<QueuedInput>,
     pub tools_generation: u64,
     pub main_agent: AgentView,
+}
+
+/// 会话元数据（订阅推送的全部内容）：名册、排队输入、工具面代际。
+/// 不含主 agent 的快照——推送是高频的，快照要读历史与用量。
+pub struct SessionMetadata {
+    pub session_id: String,
+    pub roster: SessionRoster,
+    pub queued_inputs: Vec<QueuedInput>,
+    pub tools_generation: u64,
+}
+
+/// 单个执行单元的登记条目（主 agent / Sub agent / 后台任务通用）。
+pub struct RosterEntry {
+    pub id: String,
+    /// 拥有这条记录的 agent；主/子 agent 行是自身，任务行是发起者
+    pub agent_id: Option<String>,
+    /// 用户可见的名字（子 agent 由主 agent 派发时命名；主 agent / 后台任务为空）
+    pub name: String,
+    /// 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
+    pub summary: String,
+    /// 状态字串（主 agent 用 AgentRunState 序列化名；bash 用登记状态列）
+    pub status: String,
+    /// agent 行实际生效的模型名；任务行留空——后台命令不跑模型
+    pub model: String,
+    /// 该 agent 名下仍在跑的后台任务数。「空闲」与「空闲但还在等后台任务」
+    /// 是两种状态：后者不该被休眠掉
+    pub running_tasks: u32,
+}
+
+/// 会话名下执行单元的一览（进程表视图）。主 agent 与 Sub 由内核内存侧产出，
+/// 后台任务由登记表补齐。
+pub struct SessionRoster {
+    pub main_agent: RosterEntry,
+    /// fork 出生 / 派发出生的 Sub agent
+    pub sub_agents: Vec<RosterEntry>,
+    /// 会话的长任务（后台命令；子 agent 在 sub_agents）
+    pub tasks: Vec<RosterEntry>,
 }
 
 /// 成员快照行：从成员表 clone 出来（id / 摘要 / runtime 句柄），
@@ -316,19 +351,7 @@ impl Session {
                 by_kind: index.by_kind.into_iter().collect(),
                 by_sender: index.by_sender.into_iter().collect(),
             },
-            tokens: ContextTokenUsage {
-                system: usage.system_tokens,
-                tools: usage.tools_tokens,
-                runtime: usage.runtime_tokens,
-                hooks: usage.hooks_tokens,
-                messages: usage.messages_tokens,
-                total: usage.used,
-                budget: usage.max,
-                tools_over_budget: usage.tools_over_budget,
-            },
-            compact: usage.compact,
-            last_usage: usage.last_usage,
-            recent_usage: usage.recent_usage,
+            usage,
         })
     }
 
@@ -376,24 +399,12 @@ impl Session {
                 let (config, run_state, cm, pending_approval, pending_question) = {
                     let rt = runtime.lock().await;
                     let (pending_approval, pending_question) = match &rt.pending_interaction {
-                        Some(PendingInteraction::Approval(p)) => (
-                            Some(PendingApprovalSnapshot {
-                                approval_id: p.approval_id.clone(),
-                                tool_name: p.tool_name.clone(),
-                                args: p.args.clone(),
-                                message: p.message.clone(),
-                                reason: p.reason.clone(),
-                                suggestions: p.suggestions.clone(),
-                            }),
-                            None,
-                        ),
-                        Some(PendingInteraction::Question(q)) => (
-                            None,
-                            Some(PendingQuestionSnapshot {
-                                questions: q.questions.iter().map(question_view).collect(),
-                                auto_resolution_ms: q.auto_resolution_ms,
-                            }),
-                        ),
+                        Some(PendingInteraction::Approval { request, .. }) => {
+                            (Some(request.clone()), None)
+                        }
+                        Some(PendingInteraction::Question { request, .. }) => {
+                            (None, Some(request.clone()))
+                        }
                         None => (None, None),
                     };
                     (
@@ -604,38 +615,13 @@ impl Session {
     }
 
     /// Session 元数据订阅的当前投影。
-    pub async fn metadata(
-        &self,
-    ) -> wem_protocol::wire::agent::session::SessionMetadataNotification {
-        wem_protocol::wire::agent::session::SessionMetadataNotification {
+    pub async fn metadata(&self) -> SessionMetadata {
+        SessionMetadata {
             session_id: self.id.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
             tools_generation: self.deps.tools.generation(),
         }
-    }
-}
-
-// ─── 提问的快照投影 ─────────────────────────────────────────
-//
-// 快照这一面还没搬进 daemon 的投影：挂起提问随成员快照出线，先在这里就地转
-// 一次。搬快照那一波，这份函数跟着进 daemon。
-
-fn question_view(question: &crate::agent::question::Question) -> UserQuestion {
-    UserQuestion {
-        id: question.id.clone(),
-        header: question.header.clone(),
-        question: question.question.clone(),
-        detail: question.detail.clone(),
-        options: question
-            .options
-            .iter()
-            .map(|option| QuestionOption {
-                label: option.label.clone(),
-                description: option.description.clone(),
-            })
-            .collect(),
-        multi_select: question.multi_select,
     }
 }
 

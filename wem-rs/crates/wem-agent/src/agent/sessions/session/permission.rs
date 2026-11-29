@@ -47,19 +47,20 @@ impl Session {
             let mut rt = runtime.lock().await;
             let matched = matches!(
                 rt.pending_interaction.as_ref(),
-                Some(PendingInteraction::Approval(pending)) if pending.approval_id == approval_id
+                Some(PendingInteraction::Approval { request, .. })
+                    if request.approval_id == approval_id
             );
             if !matched {
                 continue;
             }
-            let Some(PendingInteraction::Approval(pending)) = rt.pending_interaction.take() else {
+            let Some(PendingInteraction::Approval { reply, .. }) = rt.pending_interaction.take()
+            else {
                 unreachable!("matched pending approval must exist");
             };
             if rt.state == AgentRunState::WaitingForUser {
                 rt.set_state(AgentRunState::Running);
             }
-            return pending
-                .tx
+            return reply
                 .send(decision)
                 .map_err(|_| ResolvePermissionError::ApprovalChannelClosed);
         }
@@ -77,18 +78,19 @@ impl Session {
             .await
             .ok_or(ResolveQuestionError::QuestionChannelClosed)?;
         let main_rt = self.runtime();
-        let pending = {
+        let answer = {
             let mut rt = main_rt.lock().await;
-            let Some(PendingInteraction::Question(pending)) = rt.pending_interaction.take() else {
+            let Some(PendingInteraction::Question { reply, .. }) = rt.pending_interaction.take()
+            else {
                 return Err(ResolveQuestionError::NoPendingQuestion);
             };
             if rt.state == AgentRunState::WaitingForUser {
                 rt.set_state(AgentRunState::Running);
             }
-            pending
+            reply
         };
         let dismissed = reply.resolution == QuestionResolution::Dismissed;
-        match pending.tx.send(reply) {
+        match answer.send(reply) {
             Ok(()) => Ok(()),
             // 放弃送不出去不算错：等待端已不在（引擎侧窗口到点 / 取消）时它本来
             // 就按放弃收尾，用户的决定没丢；作答送不出去才要让用户知道

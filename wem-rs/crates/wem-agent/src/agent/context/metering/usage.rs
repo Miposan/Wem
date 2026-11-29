@@ -5,8 +5,8 @@
 
 use std::collections::VecDeque;
 
+use crate::agent::context::CompactStatus;
 use crate::agent::ledger::MessageKind;
-use wem_protocol::wire::agent::context::{CompactStatus, ContextUsageSample};
 use wem_provider::ContentBlock;
 
 use crate::agent::ledger::LedgerMessage;
@@ -20,33 +20,50 @@ const IMAGE_TOKENS: u32 = 1000;
 const USAGE_SAMPLE_CAPACITY: usize = 64;
 const RECENT_USAGE_SAMPLE_LIMIT: usize = 20;
 
+/// 最近一次 Provider usage 与当时上下文组成的观测样本：那一轮用掉多少，
+/// 那一刻上下文被什么吃掉。内核侧形状，出线那份在 wem-protocol，
+/// 由 daemon 逐字段翻过去。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UsageSample {
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    pub cached_input_tokens: u32,
+    pub cache_creation_input_tokens: u32,
+    pub context_used: u32,
+    pub context_budget: u32,
+    pub system_tokens: u32,
+    pub tools_tokens: u32,
+    pub runtime_tokens: u32,
+    pub hooks_tokens: u32,
+    pub messages_tokens: u32,
+}
+
 /// 用量采样（TUI ctx% 与 AgentUpdate::Usage 的单一来源）：当前占用与分账，
-/// 加上最近几次 provider 单次上报的采样历史
+/// 加上最近几次 provider 单次上报的采样历史。出线的 ContextSnapshot 与
+/// Usage 事件都从这里取数——同一个量只有这一个出口。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UsageSamples {
+pub struct UsageSamples {
     /// 上下文已用（估算 + 校准后的值）
-    pub(crate) used: u32,
+    pub used: u32,
     /// 上下文预算
-    pub(crate) max: u32,
-    /// 剩余
-    pub(crate) remaining: u32,
+    pub max: u32,
     /// 后台压缩状态（状态栏轻量标记）
-    pub(crate) compact: CompactStatus,
+    pub compact: CompactStatus,
     /// system prompt 的本地估算。
-    pub(crate) system_tokens: u32,
+    pub system_tokens: u32,
     /// 工具声明的本地估算。
-    pub(crate) tools_tokens: u32,
+    pub tools_tokens: u32,
     /// 运行时环境注入的本地估算。
-    pub(crate) runtime_tokens: u32,
+    pub runtime_tokens: u32,
     /// Hook 注入的本地估算。
-    pub(crate) hooks_tokens: u32,
+    pub hooks_tokens: u32,
     /// MessageView 的本地估算。
-    pub(crate) messages_tokens: u32,
+    pub messages_tokens: u32,
     /// 按来源分账（降序；「上下文被什么吃掉了」）
-    pub(crate) by_kind: Vec<(MessageKind, u32)>,
-    pub(crate) tools_over_budget: bool,
-    pub(crate) last_usage: ContextUsageSample,
-    pub(crate) recent_usage: Vec<ContextUsageSample>,
+    pub by_kind: Vec<(MessageKind, u32)>,
+    pub tools_over_budget: bool,
+    pub last_usage: UsageSample,
+    pub recent_usage: Vec<UsageSample>,
 }
 
 /// 一次 provider 对账：真实 input_tokens，以及建立锚点那一刻的本地估算。
@@ -88,7 +105,7 @@ pub(crate) struct ContextUsage {
     estimate: Estimate,
     /// 按来源的分账（消息分项，降序；snapshot 携带）
     by_kind: Vec<(MessageKind, u32)>,
-    recent_samples: VecDeque<ContextUsageSample>,
+    recent_samples: VecDeque<UsageSample>,
 }
 
 impl ContextUsage {
@@ -128,7 +145,7 @@ impl ContextUsage {
             input_tokens,
             estimated_at,
         });
-        let sample = ContextUsageSample {
+        let sample = UsageSample {
             input_tokens,
             output_tokens,
             cached_input_tokens,
@@ -174,7 +191,6 @@ impl ContextUsage {
         UsageSamples {
             used,
             max,
-            remaining: max.saturating_sub(used),
             compact,
             by_kind: self.by_kind.clone(),
             system_tokens: self.estimate.system,
@@ -292,9 +308,10 @@ pub(crate) fn estimate_tokens(messages: &[LedgerMessage]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContextEntry, ContextUsage, LedgerMessage, RECENT_USAGE_SAMPLE_LIMIT};
+    use super::{
+        CompactStatus, ContextEntry, ContextUsage, LedgerMessage, RECENT_USAGE_SAMPLE_LIMIT,
+    };
     use crate::agent::estimate::estimate_tools;
-    use wem_protocol::wire::agent::context::CompactStatus;
     use wem_provider::ToolDef;
 
     /// 估算到 1 字 1 token 的一段正文（CJK 按字计）

@@ -238,7 +238,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
         .context_view("main")
         .await
         .expect("main context snapshot");
-    assert_eq!(main.tokens.budget, 120_000);
+    assert_eq!(main.usage.max, 120_000);
 
     let sub_id = session
         .spawn_sub_agent("inspect one file", None, Some("worker".into()))
@@ -248,7 +248,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
         .context_view(&sub_id)
         .await
         .expect("sub agent context snapshot");
-    assert_eq!(sub.tokens.budget, 60_000);
+    assert_eq!(sub.usage.max, 60_000);
 }
 
 /// 子 agent 换模型（额度耗尽时的救火通道）：按名字寻址切它自己的 config，
@@ -562,10 +562,10 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     let session = hub.get_session(&id).unwrap();
 
     let initial = session.context_view("main").await.unwrap();
-    assert_eq!(initial.tokens.budget, 123_456);
-    assert!(initial.tokens.system > 0);
-    assert!(initial.tokens.tools > 0);
-    assert_eq!(initial.tokens.messages, 0);
+    assert_eq!(initial.usage.max, 123_456);
+    assert!(initial.usage.system_tokens > 0);
+    assert!(initial.usage.tools_tokens > 0);
+    assert_eq!(initial.usage.messages_tokens, 0);
 
     // 留下一轮真实的对话：一条用户消息、一条回复
     let mut events = session_events(&hub, &id);
@@ -589,8 +589,8 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
         .context_view("main")
         .await
         .unwrap();
-    assert_eq!(restored.tokens.budget, 123_456);
-    assert!(restored.tokens.messages > 0);
+    assert_eq!(restored.usage.max, 123_456);
+    assert!(restored.usage.messages_tokens > 0);
 
     std::fs::remove_dir_all(dir).ok();
     std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();

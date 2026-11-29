@@ -39,8 +39,10 @@ use wem_provider::ModelRegistry;
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
 
-/// 等待用户审批的工具调用（运行时状态，oneshot channel 将决定传回 AgentLoop）
-pub struct PendingApproval {
+/// 一次待批的工具调用：用户要看到的全部事实。
+/// 回执通道不在这里——它是运行时与 AgentLoop 之间的事，不是这条事实的一部分
+#[derive(Debug, Clone)]
+pub struct ApprovalRequest {
     /// 本次审批的全局唯一 id；与 PermissionRequired 事件及回执参数一致
     pub approval_id: String,
     pub tool_name: String,
@@ -48,23 +50,30 @@ pub struct PendingApproval {
     pub message: String,
     pub reason: wem_protocol::wire::agent::permission::DecisionReason,
     pub suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdate>,
-    pub tx: tokio::sync::oneshot::Sender<wem_protocol::wire::agent::permission::ApprovalDecision>,
 }
 
-/// 等待用户回答的提问（ask_user；与审批并列的交互槽，同一时刻至多一个挂起）
-pub struct PendingQuestion {
-    /// 回执 = 每问的答案（按 id 映射；选中索引 + 「其它」自由文本）+ 结束原因
-    pub tx: tokio::sync::oneshot::Sender<QuestionReply>,
+/// 一次待答的提问（ask_user）：问什么，以及非阻塞问题的自动解决窗口
+#[derive(Debug, Clone)]
+pub struct QuestionRequest {
     pub questions: Vec<Question>,
     pub auto_resolution_ms: Option<u64>,
 }
 
-/// 当前 Run 等待用户处理的唯一交互。
+/// 当前 Run 等待用户处理的唯一交互：事实 + 回执通道。
 ///
-/// 审批和提问共用同一个等待槽，避免两个 Option 同时存在。
+/// 审批和提问共用同一个等待槽，避免两个 Option 同时存在。事实（*Request）
+/// 是可克隆的那一面：快照投影读它，回执通道不进快照
 pub enum PendingInteraction {
-    Approval(PendingApproval),
-    Question(PendingQuestion),
+    Approval {
+        request: ApprovalRequest,
+        reply:
+            tokio::sync::oneshot::Sender<wem_protocol::wire::agent::permission::ApprovalDecision>,
+    },
+    Question {
+        /// 回执 = 每问的答案（按 id 映射；选中索引 + 「其它」自由文本）+ 结束原因
+        reply: tokio::sync::oneshot::Sender<QuestionReply>,
+        request: QuestionRequest,
+    },
 }
 
 /// 待投递的消息：内容 + 投递时机 + 来源（三者并列的字段；来源不藏在

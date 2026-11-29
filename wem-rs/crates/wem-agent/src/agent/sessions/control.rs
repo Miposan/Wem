@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use dashmap::DashMap;
 
-use super::session::Session;
+use super::session::{RosterEntry, Session};
 
 /// 工具回调路由：按 session_id 把 AgentControl 调用转给 Session。
 pub(crate) struct SessionControl(pub(crate) Arc<DashMap<String, Arc<Session>>>);
@@ -90,10 +90,7 @@ impl super::agent_tools::AgentControl for SessionControl {
 
     /// 列出子 agent：走会话自己的成员表（roster），不经 task 域——
     /// 子 agent 是对话伙伴，与后台命令/进程的生命周期不同
-    async fn list_agents(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<wem_protocol::wire::agent::session::RosterEntry>, String> {
+    async fn list_agents(&self, session_id: &str) -> Result<Vec<RosterEntry>, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         Ok(s.roster().await.sub_agents)
     }

@@ -10,14 +10,22 @@
 
 use wem_agent::agent::context::ContextView;
 use wem_agent::agent::ledger::LedgerMessage;
+use wem_agent::agent::question::Question;
 use wem_agent::agent::sessions::history::{HistoryEntry, HistoryPage};
-use wem_agent::agent::sessions::session::{AgentView, SessionView};
+use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
 use wem_protocol::wire::agent::context::{
-    ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot, ContextToolDefinition,
-    ContextToolSet,
+    CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
+    ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextUsageSample,
 };
-use wem_protocol::wire::agent::session::SessionSnapshot;
-use wem_protocol::wire::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage, AgentSnapshot};
+use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
+use wem_protocol::wire::agent::session::{
+    RosterEntry, SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary,
+};
+use wem_protocol::wire::agent::snapshot::{
+    AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, TaskOutputResult,
+};
+use wem_protocol::wire::agent::stats::StatsSnapshot;
 use wem_protocol::{ContentBlock, Message, MessageKind, MessageSender, ToolArtifactRef};
 
 // ─── 消息 ───────────────────────────────────────────────────────
@@ -203,8 +211,8 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
         last_seq: *last_seq,
         // 续传只在订阅那一刻才知道：由订阅侧填
         resumed_from: None,
-        pending_approval: pending_approval.clone(),
-        pending_question: pending_question.clone(),
+        pending_approval: pending_approval.as_ref().map(approval_view),
+        pending_question: pending_question.as_ref().map(question_request_view),
         usage: *usage,
         last_run: last_run.clone(),
     }
@@ -222,10 +230,129 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
     SessionSnapshot {
         session_id: session_id.clone(),
         folder: folder.clone(),
-        roster: roster.clone(),
+        roster: roster_view(roster),
         queued_inputs: queued_inputs.clone(),
         tools_generation: *tools_generation,
         main_agent: agent_view(main_agent),
+    }
+}
+
+// ─── 名册、元数据与挂起交互 ─────────────────────────────────────
+
+/// 登记条目 → 线上行：七个字段一一对应。
+pub(crate) fn roster_entry_view(
+    entry: &wem_agent::agent::sessions::session::RosterEntry,
+) -> RosterEntry {
+    let wem_agent::agent::sessions::session::RosterEntry {
+        id,
+        agent_id,
+        name,
+        summary,
+        status,
+        model,
+        running_tasks,
+    } = entry;
+    RosterEntry {
+        id: id.clone(),
+        agent_id: agent_id.clone(),
+        name: name.clone(),
+        summary: summary.clone(),
+        status: status.clone(),
+        model: model.clone(),
+        running_tasks: *running_tasks,
+    }
+}
+
+/// 名册 → 线上名册：主 agent、子 agent、后台任务三组行各自逐行翻。
+pub(crate) fn roster_view(
+    roster: &wem_agent::agent::sessions::session::SessionRoster,
+) -> SessionRoster {
+    let wem_agent::agent::sessions::session::SessionRoster {
+        main_agent,
+        sub_agents,
+        tasks,
+    } = roster;
+    SessionRoster {
+        main_agent: roster_entry_view(main_agent),
+        sub_agents: sub_agents.iter().map(roster_entry_view).collect(),
+        tasks: tasks.iter().map(roster_entry_view).collect(),
+    }
+}
+
+/// 会话元数据 → 线上通知：名册翻过去，队列与工具面代际原样带走。
+pub(crate) fn session_metadata_view(metadata: &SessionMetadata) -> SessionMetadataNotification {
+    let SessionMetadata {
+        session_id,
+        roster,
+        queued_inputs,
+        tools_generation,
+    } = metadata;
+    SessionMetadataNotification {
+        session_id: session_id.clone(),
+        roster: roster_view(roster),
+        queued_inputs: queued_inputs.clone(),
+        tools_generation: *tools_generation,
+    }
+}
+
+/// 挂起审批 → 线上快照：事实的六个字段一一对应。回执通道不在事实里，
+/// 快照也不带它——协议层不该有往内核送决定的路子。
+fn approval_view(request: &wem_agent::agent::runtime::ApprovalRequest) -> PendingApprovalSnapshot {
+    let wem_agent::agent::runtime::ApprovalRequest {
+        approval_id,
+        tool_name,
+        args,
+        message,
+        reason,
+        suggestions,
+    } = request;
+    PendingApprovalSnapshot {
+        approval_id: approval_id.clone(),
+        tool_name: tool_name.clone(),
+        args: args.clone(),
+        message: message.clone(),
+        reason: reason.clone(),
+        suggestions: suggestions.clone(),
+    }
+}
+
+/// 挂起提问 → 线上快照：每问逐档翻，自动解决窗口原样带走。
+fn question_request_view(
+    request: &wem_agent::agent::runtime::QuestionRequest,
+) -> PendingQuestionSnapshot {
+    let wem_agent::agent::runtime::QuestionRequest {
+        questions,
+        auto_resolution_ms,
+    } = request;
+    PendingQuestionSnapshot {
+        questions: questions.iter().map(user_question_view).collect(),
+        auto_resolution_ms: *auto_resolution_ms,
+    }
+}
+
+/// 内核提问 → 线上提问：七个字段一一对应。事件流与挂起快照共用这一份。
+pub(crate) fn user_question_view(question: &Question) -> UserQuestion {
+    let Question {
+        id,
+        header,
+        question,
+        detail,
+        options,
+        multi_select,
+    } = question;
+    UserQuestion {
+        id: id.clone(),
+        header: header.clone(),
+        question: question.clone(),
+        detail: detail.clone(),
+        options: options
+            .iter()
+            .map(|option| QuestionOption {
+                label: option.label.clone(),
+                description: option.description.clone(),
+            })
+            .collect(),
+        multi_select: *multi_select,
     }
 }
 
@@ -240,11 +367,23 @@ pub(crate) fn context_view(
         model,
         entries,
         stats,
-        tokens,
+        usage,
+    } = view;
+    let wem_agent::agent::context::UsageSamples {
+        used,
+        max,
         compact,
+        system_tokens,
+        tools_tokens,
+        runtime_tokens,
+        hooks_tokens,
+        messages_tokens,
+        // 分账只出线在 Usage 事件里：ContextSnapshot 的 tokens 是按项的占用
+        by_kind: _,
+        tools_over_budget,
         last_usage,
         recent_usage,
-    } = view;
+    } = usage;
     ContextSnapshot {
         session_id: session_id.to_string(),
         agent_id: agent_id.to_string(),
@@ -260,10 +399,59 @@ pub(crate) fn context_view(
                 .collect(),
             message_by_sender: stats.by_sender.clone(),
         },
-        tokens: *tokens,
-        compact: *compact,
-        last_usage: *last_usage,
-        recent_usage: recent_usage.clone(),
+        // 线上是「按项占用 + 总量 + 预算」一组：内核那边就是这一次的用量快照
+        tokens: ContextTokenUsage {
+            system: *system_tokens,
+            tools: *tools_tokens,
+            runtime: *runtime_tokens,
+            hooks: *hooks_tokens,
+            messages: *messages_tokens,
+            total: *used,
+            budget: *max,
+            tools_over_budget: *tools_over_budget,
+        },
+        compact: compact_view(*compact),
+        last_usage: usage_sample_view(last_usage),
+        recent_usage: recent_usage.iter().map(usage_sample_view).collect(),
+    }
+}
+
+/// 后台压缩状态 → 线上三档：一一对应。
+pub(crate) fn compact_view(status: wem_agent::agent::context::CompactStatus) -> CompactStatus {
+    match status {
+        wem_agent::agent::context::CompactStatus::Idle => CompactStatus::Idle,
+        wem_agent::agent::context::CompactStatus::Running => CompactStatus::Running,
+        wem_agent::agent::context::CompactStatus::Pending => CompactStatus::Pending,
+    }
+}
+
+/// 一次用量样本 → 线上样本：十一个字段一一对应。
+fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> ContextUsageSample {
+    let wem_agent::agent::context::UsageSample {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        cache_creation_input_tokens,
+        context_used,
+        context_budget,
+        system_tokens,
+        tools_tokens,
+        runtime_tokens,
+        hooks_tokens,
+        messages_tokens,
+    } = sample;
+    ContextUsageSample {
+        input_tokens: *input_tokens,
+        output_tokens: *output_tokens,
+        cached_input_tokens: *cached_input_tokens,
+        cache_creation_input_tokens: *cache_creation_input_tokens,
+        context_used: *context_used,
+        context_budget: *context_budget,
+        system_tokens: *system_tokens,
+        tools_tokens: *tools_tokens,
+        runtime_tokens: *runtime_tokens,
+        hooks_tokens: *hooks_tokens,
+        messages_tokens: *messages_tokens,
     }
 }
 
@@ -299,6 +487,62 @@ fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> Contex
         wem_agent::agent::context::ContextEntry::Message(message) => {
             ContextEntry::Message(message_view(message))
         }
+    }
+}
+
+// ─── 统计、会话列表与任务输出 ───────────────────────────────────
+
+/// 统计快照 → 线上快照：工具累计在线上是三元组（名, 调用数, 失败数）。
+pub(crate) fn stats_view(snapshot: &wem_agent::agent::stats::StatsSnapshot) -> StatsSnapshot {
+    let wem_agent::agent::stats::StatsSnapshot {
+        total_steps,
+        total_tokens_in,
+        total_tokens_out,
+        completed,
+        errors,
+        cancelled,
+        tools,
+    } = snapshot;
+    StatsSnapshot {
+        total_steps: *total_steps,
+        total_tokens_in: *total_tokens_in,
+        total_tokens_out: *total_tokens_out,
+        completed: *completed,
+        errors: *errors,
+        cancelled: *cancelled,
+        tools: tools
+            .iter()
+            .map(|(name, stat)| (name.clone(), stat.calls, stat.errors))
+            .collect(),
+    }
+}
+
+/// 会话摘要 → 线上摘要：五个字段一一对应。
+pub(crate) fn session_summary_view(
+    summary: &wem_agent::agent::sessions::SessionSummary,
+) -> SessionSummary {
+    let wem_agent::agent::sessions::SessionSummary {
+        id,
+        title,
+        updated_at,
+        message_count,
+        folder,
+    } = summary;
+    SessionSummary {
+        id: id.clone(),
+        title: title.clone(),
+        updated_at: updated_at.clone(),
+        message_count: *message_count,
+        folder: folder.clone(),
+    }
+}
+
+/// 任务输出读取 → 线上形状。内核用 None 说「这次没读到内容」（首拉时来源
+/// 还是空的），线上用 has_output 带同一件事：界面据此保持空态，不追加占位
+pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
+    TaskOutputResult {
+        output: output.unwrap_or_default().to_string(),
+        has_output: output.is_some(),
     }
 }
 

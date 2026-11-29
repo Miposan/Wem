@@ -19,6 +19,8 @@ use serde::Deserialize;
 
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
+use super::session::RosterEntry;
+
 /// agent 管理回调（SessionControl 实现；工具域只认这个面）
 #[async_trait]
 pub trait AgentControl: Send + Sync {
@@ -73,10 +75,7 @@ pub trait AgentControl: Send + Sync {
     ) -> Result<(), String>;
 
     /// 列出本会话的子 Agent（agent 域的查询面；不含后台命令与进程）
-    async fn list_agents(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<wem_protocol::wire::agent::session::RosterEntry>, String>;
+    async fn list_agents(&self, session_id: &str) -> Result<Vec<RosterEntry>, String>;
 
     /// 子 agent 池占用（已用, 上限）。agent_list 据此在接近上限时提醒释放——
     /// 提醒只在模型主动看名单时出现，不打断它的工作

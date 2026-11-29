@@ -69,3 +69,16 @@ pub struct ReloadSummary {
     pub provider_count: usize,
     pub max_tokens: u32,
 }
+
+// ─── 历史会话摘要（列表 / 恢复用）─────────────────────────────
+
+/// sessions 表索引行的读模型。出线那份在 wem-protocol，由 daemon 投影。
+#[derive(Debug, Clone)]
+pub struct SessionSummary {
+    pub id: String,
+    pub title: String,
+    pub updated_at: String,
+    pub message_count: u64,
+    /// 文件夹路径（None = 全局 session）
+    pub folder: Option<String>,
+}

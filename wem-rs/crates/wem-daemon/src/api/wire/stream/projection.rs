@@ -9,17 +9,15 @@ use tokio::sync::broadcast;
 use wem_agent::agent::SessionRegistry;
 use wem_agent::agent::event_stream::SequencedUpdate;
 use wem_agent::agent::events::{AgentUpdate, LoopPhase};
-use wem_agent::agent::question::Question;
-use wem_protocol::wire::agent::event::{
-    AgentEvent, AgentStreamEvent, Phase, QuestionOption, UsageReport, UserQuestion,
-};
+use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent, Phase, UsageReport};
 use wem_protocol::wire::agent::session::AgentErrorNotification;
 use wem_protocol::wire::knowledge::DocumentChangeNotification;
 use wem_protocol::wire::rpc::notifications;
 use wem_provider::Usage;
 
 use super::sink::{SendOutcome, WsSink, notify};
-use crate::api::wire::projection::kind_view;
+use crate::api::wire::projection::user_question_view;
+use crate::api::wire::projection::{compact_view, kind_view, session_metadata_view};
 use crate::knowledge::{Knowledge, KnowledgeEvent};
 
 // ─── 单条通知的形状 ─────────────────────────────────────────────
@@ -52,7 +50,7 @@ pub(crate) async fn push_metadata(
         // 会话已不在内存：没有可推的内容，订阅继续等着（它可能被重新装载）
         return true;
     };
-    let notification = session.metadata().await;
+    let notification = session_metadata_view(&session.metadata().await);
     !matches!(
         notify(sink, notifications::SESSION_METADATA, &notification).await,
         SendOutcome::Closed
@@ -145,7 +143,7 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
         } => AgentEvent::Usage {
             context_used: *context_used,
             context_max: *context_max,
-            compact: *compact,
+            compact: compact_view(*compact),
             by_kind: by_kind
                 .iter()
                 .map(|(kind, tokens)| (kind_view(*kind), *tokens))
@@ -178,24 +176,6 @@ fn phase_view(phase: LoopPhase) -> Phase {
         LoopPhase::Completed => Phase::Completed,
         LoopPhase::Cancelled => Phase::Cancelled,
         LoopPhase::Failed => Phase::Failed,
-    }
-}
-
-fn user_question_view(question: &Question) -> UserQuestion {
-    UserQuestion {
-        id: question.id.clone(),
-        header: question.header.clone(),
-        question: question.question.clone(),
-        detail: question.detail.clone(),
-        options: question
-            .options
-            .iter()
-            .map(|option| QuestionOption {
-                label: option.label.clone(),
-                description: option.description.clone(),
-            })
-            .collect(),
-        multi_select: question.multi_select,
     }
 }
 

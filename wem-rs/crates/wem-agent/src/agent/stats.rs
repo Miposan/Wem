@@ -4,20 +4,30 @@
 //! 由 AgentLoop 在 run() 循环里更新（原子操作 + 短临界区），
 //! 通过 AgentStats::snapshot 查询（供 /stats 命令 / daemon HTTP 展示）。
 //!
-//! 快照类型 StatsSnapshot / ToolStat 是协议类型（在 wem-protocol），
-//! 客户端展示统计用同一份定义。
+//! 内核侧只有这一份读模型；出线的 StatsSnapshot 在 wem-protocol，由 daemon 投影。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use wem_protocol::wire::agent::stats::StatsSnapshot;
-
-/// 单个工具的调用统计（累计器内部用；快照把它摊成元组出线）
+/// 单个工具的调用统计（累计器与快照共用这一份，不摊成元组）
 #[derive(Debug, Clone, Default)]
 pub struct ToolStat {
     pub calls: u64,
     pub errors: u64,
+}
+
+/// 统计快照（一次性拷出，供展示/序列化）
+#[derive(Debug, Clone)]
+pub struct StatsSnapshot {
+    pub total_steps: u64,
+    pub total_tokens_in: u64,
+    pub total_tokens_out: u64,
+    pub completed: u64,
+    pub errors: u64,
+    pub cancelled: u64,
+    /// (工具名, 该工具的累计)，按调用次数降序
+    pub tools: Vec<(String, ToolStat)>,
 }
 
 /// 全局 agent 统计（跨 session 累计）
@@ -79,11 +89,11 @@ impl AgentStats {
 
     pub fn snapshot(&self) -> StatsSnapshot {
         let tool_stats = self.tool_stats.lock().unwrap_or_else(|e| e.into_inner());
-        let mut tools: Vec<(String, u64, u64)> = tool_stats
+        let mut tools: Vec<(String, ToolStat)> = tool_stats
             .iter()
-            .map(|(name, s)| (name.clone(), s.calls, s.errors))
+            .map(|(name, stat)| (name.clone(), stat.clone()))
             .collect();
-        tools.sort_by_key(|(_, calls, _)| std::cmp::Reverse(*calls));
+        tools.sort_by_key(|(_, stat)| std::cmp::Reverse(stat.calls));
         StatsSnapshot {
             total_steps: self.total_steps.load(Ordering::Relaxed),
             total_tokens_in: self.total_tokens_in.load(Ordering::Relaxed),
@@ -124,18 +134,10 @@ mod tests {
         assert_eq!(snap.completed, 1);
         assert_eq!(snap.errors, 1);
         assert_eq!(snap.tools.len(), 3);
-        let read_file = snap
-            .tools
-            .iter()
-            .find(|(n, _, _)| n == "read_file")
-            .unwrap();
-        assert_eq!(read_file.2, 0);
-        let shell = snap
-            .tools
-            .iter()
-            .find(|(n, _, _)| n == "shell_exec")
-            .unwrap();
-        assert_eq!(shell.2, 1);
+        let read_file = snap.tools.iter().find(|(n, _)| n == "read_file").unwrap();
+        assert_eq!(read_file.1.errors, 0);
+        let shell = snap.tools.iter().find(|(n, _)| n == "shell_exec").unwrap();
+        assert_eq!(shell.1.errors, 1);
     }
 
     #[test]
@@ -144,6 +146,6 @@ mod tests {
         s.record_tools(&[("grep", false), ("grep", false), ("read_file", false)]);
         let snap = s.snapshot();
         assert_eq!(snap.tools[0].0, "grep");
-        assert_eq!(snap.tools[0].1, 2);
+        assert_eq!(snap.tools[0].1.calls, 2);
     }
 }

@@ -11,7 +11,6 @@ use tokio::sync::broadcast;
 use wem_protocol::wire::agent::context::UserContext;
 use wem_protocol::wire::agent::files::FileEntry;
 use wem_protocol::wire::agent::permission::ApprovalDecision;
-use wem_protocol::wire::agent::snapshot::TaskOutputResult;
 
 use super::registry::SessionRegistry;
 use super::session::Session;
@@ -177,7 +176,7 @@ impl SessionRegistry {
         id: &str,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<TaskOutputResult, String> {
+    ) -> Result<Option<String>, String> {
         let session = self
             .commands()
             .load(id)

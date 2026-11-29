@@ -11,6 +11,8 @@
 //! 有效消息视图），message_view 是它持有的有效消息，entry 是组装产物
 //! ModelContext 的条目形状，projection 是消息发给 Provider 的形状（装配与
 //! 压缩两个阶段共用），view 是出线前的只读视图。
+//!
+//! 出线（ContextSnapshot / Usage 事件）由 daemon 投影：这里只有内核形状。
 
 mod assembly;
 mod compaction;
@@ -22,6 +24,7 @@ mod projection;
 mod view;
 
 pub(crate) use assembly::{sub_agent_copy_identity_section, sub_agent_identity_section};
+pub use compaction::CompactStatus;
 pub(crate) use compaction::background::{BackgroundCompactJob, schedule_compact};
 pub use entry::ContextEntry;
 pub(crate) use entry::ContextType;
@@ -30,4 +33,5 @@ pub(crate) use manager::{
     AssembleRequest, ContextManager, ContextPreview, ModelContext, PreviewRequest,
 };
 pub(crate) use metering::limits::effective_context_budget;
+pub use metering::usage::{UsageSample, UsageSamples};
 pub use view::{ContextStats, ContextView};

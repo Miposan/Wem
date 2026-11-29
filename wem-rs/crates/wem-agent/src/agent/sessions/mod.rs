@@ -34,4 +34,6 @@ pub mod types;
 pub mod watchers;
 
 pub use registry::{SessionRegistry, SessionRegistryConfig};
-pub use types::{ReloadSummary, ResolveQuestionError, SnapshotError, StartChatError};
+pub use types::{
+    ReloadSummary, ResolveQuestionError, SessionSummary, SnapshotError, StartChatError,
+};

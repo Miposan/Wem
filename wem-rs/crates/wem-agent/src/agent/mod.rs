@@ -34,7 +34,7 @@ pub mod stats;
 pub mod tasks;
 pub mod tools;
 
-pub use runtime::{AgentRuntime, PendingApproval, PendingInteraction};
+pub use runtime::{AgentRuntime, PendingInteraction};
 // daemon / TUI 从这里拿的入口（其余类型的正确入口：crate 内走 sessions:: 全路径，
 // 客户端走 wem-protocol）
 pub use sessions::{SessionRegistry, SessionRegistryConfig};

@@ -145,6 +145,7 @@ impl DaemonApi for MemoryDaemon {
         self.runtime
             .read_task_output(session_id, task_id, offset)
             .await
+            .map(|output| super::wire_view::task_output_view(output.as_deref()))
     }
 
     async fn destroy_session(&self, session_id: &str) -> Result<(), String> {
@@ -164,7 +165,12 @@ impl DaemonApi for MemoryDaemon {
         &self,
         folder: Option<&str>,
     ) -> Result<Vec<SessionSummary>, String> {
-        Ok(self.runtime.list_session_summaries(folder))
+        Ok(self
+            .runtime
+            .list_session_summaries(folder)
+            .iter()
+            .map(super::wire_view::session_summary_view)
+            .collect())
     }
 
     async fn subscribe_session(
@@ -236,7 +242,7 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {
-        Ok(self.runtime.stats())
+        Ok(super::wire_view::stats_view(&self.runtime.stats()))
     }
 
     async fn folder_info(
