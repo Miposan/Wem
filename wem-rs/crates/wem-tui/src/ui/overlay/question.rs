@@ -13,6 +13,10 @@
 //! 短语时才退成单行省略号，始终保住标签。列表区因此按「整项」开窗——露出半
 //! 个选项（半句描述）看上去就是描述被砍掉，正是这里要消灭的样子。
 //!
+//! 问句行与 detail 同样不截断：放不下就折行（续行缩进到问句列）。面板高度
+//! 不够时先保这几段固定行，列表按整项开窗让位给它们，窄到极点时列表整块让给
+//! 溢出提示——问句是「在答什么」，比列表更不该丢。
+//!
 //! 「其它…」自由文本是可折行的输入位：按面板内容宽度软折行、面板随之
 //! 长高，超出行数上限时开窗保光标可见。输入态把真实终端光标落在**光标所在
 //! 位置**（不是恒在末尾）——左右移动 / 中间插入时 IME 的预编辑窗口都锚在它上。
@@ -71,15 +75,27 @@ struct Panel {
     overflow: bool,
 }
 
-/// 列表区的账：每个清单项占几行（选项按排版折行、「其它」按自由文本折行数）、
-/// 光标在哪个项的第几行——面板高度、开窗与渲染三处共用这一份
-struct ListMetrics {
+/// 面板各段的行账：问句行与 detail 折好的行、每个清单项占几行（选项按排版折行、
+/// 「其它」按自由文本折行数）、光标在哪个项的第几行——高度、开窗与渲染共用
+/// 这一份
+struct PanelRows {
+    /// 问句行（header 标签 + 问句 + 多选标记），已按内容宽折好
+    head: Vec<Line<'static>>,
+    /// detail 段已折好的行；空白 detail 不占行，故可能为空
+    detail: Vec<Line<'static>>,
     /// 选项排版（渲染取标签 / 描述折好的行）
     layouts: Vec<OptionLayout>,
     /// 每项占的行数：选项在前、「其它」最后
     heights: Vec<usize>,
     cursor_item: usize,
     cursor_row: usize,
+}
+
+impl PanelRows {
+    /// 列表区之外的行数（问句 + detail）；上下边框与键位行另算
+    fn body_rows(&self) -> usize {
+        self.head.len() + self.detail.len()
+    }
 }
 
 /// 一个选项的排版：标签按可用宽度折行；描述放得下就整段接在标签后（不折行），
@@ -166,6 +182,78 @@ fn flatten_newlines(s: &str) -> String {
     s.replace('\n', " ")
 }
 
+/// 问句行：header 作淡色标签、问句正文色；问句放不下就折行，续行缩进到问句列。
+/// 多选标记接在问句末尾，放不下就自己占一行——问句与标记都不许丢字
+fn head_lines(question: &UserQuestion, picked: usize, content_w: usize) -> Vec<Line<'static>> {
+    let badge = format!(" {} ", question.header);
+    let q_col = badge.width() + 1; // badge 之后还有一个空格
+    let q_w = content_w.saturating_sub(q_col).max(1);
+    let mut chunks = split_width(&flatten_newlines(&question.question), q_w, usize::MAX);
+    if chunks.is_empty() {
+        // 空问句也要占一行——否则连 header 标签一起消失
+        chunks.push(String::new());
+    }
+    let badge_style = Style::default()
+        .fg(theme::accent())
+        .add_modifier(Modifier::BOLD);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(chunks.len() + 1);
+    for (i, chunk) in chunks.into_iter().enumerate() {
+        let mut spans = Vec::new();
+        if i == 0 {
+            spans.push(Span::styled(badge.clone(), badge_style));
+            spans.push(Span::raw(" "));
+        } else {
+            spans.push(Span::raw(" ".repeat(q_col)));
+        }
+        spans.push(Span::styled(chunk, Style::default().fg(theme::text())));
+        lines.push(Line::from(spans));
+    }
+
+    let mut tail: Vec<Span<'static>> = Vec::new();
+    if question.multi_select {
+        tail.push(Span::styled(
+            "（可多选）",
+            Style::default().fg(theme::subtle()),
+        ));
+        // 多选没有「当前项即答案」这层暗示，勾了几项必须看得见
+        if picked > 0 {
+            tail.push(Span::styled(
+                format!(" 已选 {picked} 项"),
+                Style::default().fg(theme::accent()),
+            ));
+        }
+    }
+    if !tail.is_empty() {
+        let tail_w: usize = tail.iter().map(Span::width).sum();
+        let last_w = lines.last().map(Line::width).unwrap_or_default();
+        if last_w + tail_w <= content_w {
+            lines
+                .last_mut()
+                .expect("问句已至少占一行（空问句也补了一行）")
+                .spans
+                .extend(tail);
+        } else {
+            let mut spans = vec![Span::raw(" ".repeat(q_col))];
+            spans.extend(tail);
+            lines.push(Line::from(spans));
+        }
+    }
+    lines
+}
+
+/// detail 段：dim 斜体，缩进 3 列（贴齐问句正文的缩进），放不下就折行。空白 detail
+/// 不调用（判据见 has_detail）
+fn detail_lines(detail: &str, content_w: usize) -> Vec<Line<'static>> {
+    let w = content_w.saturating_sub(3).max(1);
+    let style = Style::default()
+        .fg(theme::subtle())
+        .add_modifier(Modifier::ITALIC);
+    split_width(&flatten_newlines(detail), w, usize::MAX)
+        .into_iter()
+        .map(|chunk| Line::from(vec![Span::raw("   "), Span::styled(chunk, style)]))
+        .collect()
+}
+
 /// 一个选项怎么排：标签放得下就一行；描述放得下就整段接在标签后，否则整段
 /// 缩进到标签下方按内容宽折行。渲染与高度计算都取自这一份
 fn option_layout(question: &UserQuestion, content_w: usize, opt: &QuestionOption) -> OptionLayout {
@@ -211,8 +299,8 @@ fn option_layout(question: &UserQuestion, content_w: usize, opt: &QuestionOption
     }
 }
 
-/// 当前题的列表区账目：每项行数、光标项与项内行号
-fn list_metrics(q: &PendingQuestionCtx, question: &UserQuestion, area: Rect) -> ListMetrics {
+/// 当前题的行账：问句行 / detail / 清单项各占几行，光标在哪一项的哪一行
+fn panel_rows(q: &PendingQuestionCtx, question: &UserQuestion, area: Rect) -> PanelRows {
     let content_w = content_width(area.width);
     let layouts: Vec<OptionLayout> = question
         .options
@@ -240,7 +328,15 @@ fn list_metrics(q: &PendingQuestionCtx, question: &UserQuestion, area: Rect) -> 
     } else {
         0
     };
-    ListMetrics {
+    let picked = q.selected.get(q.current).map_or(0, |s| s.len());
+    let detail = if has_detail(question) {
+        detail_lines(question.detail.as_deref().unwrap_or(""), content_w)
+    } else {
+        Vec::new()
+    };
+    PanelRows {
+        head: head_lines(question, picked, content_w),
+        detail,
         layouts,
         heights,
         cursor_item: q.cursor.min(n_opts),
@@ -292,16 +388,16 @@ fn window(
     (starts[first], used)
 }
 
-/// 面板布局计算：固定行（上下边框 2 + 问题 1 + 提示 1 + 可选 detail 1）+ 列表
-/// 区开窗的行数（必要时再留 1 行溢出提示）。上限 = 屏高 2/3
+/// 面板布局计算：固定行（上下边框 2 + 键位行 1 + 问句与 detail 的 body_rows 行）
+/// + 列表区开窗的行数（必要时再留 1 行溢出提示）。上限 = 屏高 2/3
 fn compute_layout(
     area_h: u16,
     heights: &[usize],
     cursor_item: usize,
     cursor_row: usize,
-    has_detail: bool,
+    body_rows: usize,
 ) -> Panel {
-    let fixed = 4 + usize::from(has_detail);
+    let fixed = 3 + body_rows;
     let max_h = usize::from((area_h * 2 / 3).min(area_h));
     let budget = max_h.saturating_sub(fixed);
     let total: usize = heights.iter().sum();
@@ -321,21 +417,20 @@ fn compute_layout(
     }
 }
 
-/// 当前题的面板尺寸与列表区的账（height 与 render 同源）。area 的高度按整屏
-/// 算——布局拿面板自身高度去算会把选项预算压成 0、只剩问题行（曾因此看不到
-/// 选项）
-fn panel_metrics(app: &App, area: Rect) -> Option<(Panel, ListMetrics, &UserQuestion)> {
+/// 当前题的面板尺寸与行账（height 与 render 同源）。area 的高度按整屏算——
+/// 布局拿面板自身高度去算会把选项预算压成 0、只剩问题行（曾因此看不到选项）
+fn panel_metrics(app: &App, area: Rect) -> Option<(Panel, PanelRows, &UserQuestion)> {
     let q = app.agent.pending_question.as_ref()?;
     let question = q.questions.get(q.current)?;
-    let metrics = list_metrics(q, question, area);
+    let rows = panel_rows(q, question, area);
     let panel = compute_layout(
         area.height,
-        &metrics.heights,
-        metrics.cursor_item,
-        metrics.cursor_row,
-        has_detail(question),
+        &rows.heights,
+        rows.cursor_item,
+        rows.cursor_row,
+        rows.body_rows(),
     );
-    Some((panel, metrics, question))
+    Some((panel, rows, question))
 }
 
 /// 底部面板高度（screen 分配这一块；输入框在此期间让位）
@@ -360,8 +455,6 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             ft.wrap_w = text_w;
         }
     }
-    let content_w = content_width(area.width);
-
     // 行构建全部在只读借用里完成，光标落点一并算出；出作用域后再写回
     // app.cursor_pos（输入态才给——IME 预编辑窗口锚在真实光标上）
     let (title, lines, cursor) = {
@@ -369,7 +462,7 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             height: full_h,
             ..area
         };
-        let Some((panel, metrics, question)) = panel_metrics(app, full) else {
+        let Some((panel, rows, question)) = panel_metrics(app, full) else {
             return;
         };
         let q = app
@@ -398,47 +491,9 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
         let selected = q.selected.get(q.current).cloned().unwrap_or_default();
 
         let mut lines: Vec<Line<'static>> = Vec::new();
-        // 问题行：header 作淡色标签（不再是整块 accent 底色——大色块是界面里
-        // 最吵的东西），问题正文色，多选提示压到 subtle
-        let mut head = vec![
-            Span::styled(
-                format!(" {} ", question.header),
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                truncate_width(&question.question, content_w.saturating_sub(3)),
-                Style::default().fg(theme::text()),
-            ),
-        ];
-        if question.multi_select {
-            head.push(Span::styled(
-                "（可多选）",
-                Style::default().fg(theme::subtle()),
-            ));
-            // 多选没有「当前项即答案」这层暗示，勾了几项必须看得见
-            let picked = q.selected.get(q.current).map_or(0, |s| s.len());
-            if picked > 0 {
-                head.push(Span::styled(
-                    format!(" 已选 {picked} 项"),
-                    Style::default().fg(theme::accent()),
-                ));
-            }
-        }
-        lines.push(Line::from(head));
-
-        // 辅助文本（detail）：dim 斜体，缩进在问题下
-        if has_detail(question) {
-            let detail = question.detail.as_deref().unwrap_or("");
-            lines.push(Line::from(Span::styled(
-                format!("   {}", truncate_width(detail, content_w.saturating_sub(3))),
-                Style::default()
-                    .fg(theme::subtle())
-                    .add_modifier(Modifier::ITALIC),
-            )));
-        }
+        // 问句行与 detail 已按内容宽折好（见 panel_rows），高度账与这里用的是同一份
+        lines.extend(rows.head.iter().cloned());
+        lines.extend(rows.detail.iter().cloned());
 
         // 列表区按 panel 里的开窗渲染（窗口两端落在项边界上，见 window）。
         // 输入态光标落在「其它」块的第 cursor_seg 折行上，保证正在编辑的那一行可见
@@ -448,17 +503,17 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
         let mut item_begin = 0usize;
         for line in panel.start..window_end {
             // 扁平行号 → 所在清单项 + 项内行号（每项至少占一行）
-            while line >= item_begin + metrics.heights[item] {
-                item_begin += metrics.heights[item];
+            while line >= item_begin + rows.heights[item] {
+                item_begin += rows.heights[item];
                 item += 1;
             }
             let sub = line - item_begin;
-            let item_end = item_begin + metrics.heights[item];
+            let item_end = item_begin + rows.heights[item];
             // 窗口压掉了该项的下半截（只有光标项自身比预算还高时才会）：末行补
             // 省略号，免得半句描述看着像被砍掉
             let cut_below = line + 1 == window_end && line + 1 < item_end;
             if item < n_opts {
-                let layout = &metrics.layouts[item];
+                let layout = &rows.layouts[item];
                 let at_cursor = item == q.cursor;
                 let mut spans = if sub == 0 {
                     // 首行：左缘 ▸ 标光标（单选）、☑/☐ 标勾选态（多选）、序号
@@ -719,14 +774,18 @@ mod tests {
             .collect()
     }
 
-    /// 单题样本：给定选项（标签, 描述），光标在第 0 项
-    fn single_question(options: Vec<(&str, &str)>) -> PendingQuestionCtx {
+    /// 单题样本：给定问句、detail 与选项（标签, 描述），光标在第 0 项
+    fn single_question(
+        question: &str,
+        detail: Option<&str>,
+        options: Vec<(&str, &str)>,
+    ) -> PendingQuestionCtx {
         PendingQuestionCtx {
             questions: vec![UserQuestion {
                 id: "q1".into(),
                 header: "范围".into(),
-                question: "改动应用在什么范围？".into(),
-                detail: None,
+                question: question.into(),
+                detail: detail.map(Into::into),
                 options: options
                     .into_iter()
                     .map(|(label, description)| QuestionOption {
@@ -752,12 +811,13 @@ mod tests {
     /// 布局：少量选项全展开；多选项开窗 + 溢出提示；高度封顶 2/3 屏
     #[test]
     fn layout_expands_small_and_windows_large() {
-        let few = compute_layout(40, &[1, 1, 1], 0, 0, false); // 2 选项 + 「其它」
+        // 2 选项 + 「其它」；body_rows = 1（只有问句行，无 detail）
+        let few = compute_layout(40, &[1, 1, 1], 0, 0, 1);
         assert!(!few.overflow);
         assert_eq!(few.shown, 3);
         assert_eq!(few.height, 7, "固定 4 + 3 列表项");
 
-        let many = compute_layout(40, &[1; 31], 0, 0, false);
+        let many = compute_layout(40, &[1; 31], 0, 0, 1);
         assert!(many.overflow, "31 项放不下");
         assert!(many.height <= 40 * 2 / 3, "高度封顶 2/3 屏");
         assert!(many.shown >= 1);
@@ -766,10 +826,10 @@ mod tests {
     /// detail 多占一行；极小终端不越界
     #[test]
     fn layout_accounts_detail_and_fits() {
-        let with_detail = compute_layout(40, &[1, 1, 1], 0, 0, true);
+        let with_detail = compute_layout(40, &[1, 1, 1], 0, 0, 2);
         assert_eq!(with_detail.height, 8, "固定 5（含 detail）+ 3 列表项");
         for h in 1..12u16 {
-            let p = compute_layout(h, &[1; 7], 0, 0, true);
+            let p = compute_layout(h, &[1; 7], 0, 0, 2);
             assert!(p.height <= h, "屏高 {h} 时面板高 {} 越界", p.height);
         }
     }
@@ -778,7 +838,7 @@ mod tests {
     /// 提示 —— 窗口两端都落在项边界上，不露半个选项
     #[test]
     fn layout_windows_by_whole_options() {
-        let p = compute_layout(12, &[1, 3, 1], 1, 0, false);
+        let p = compute_layout(12, &[1, 3, 1], 1, 0, 1);
         assert!(p.overflow);
         assert_eq!(
             (p.start, p.shown),
@@ -787,7 +847,7 @@ mod tests {
         );
         assert_eq!(p.height, 8, "固定 4 + 3 行 + 1 行溢出提示");
 
-        let p = compute_layout(12, &[1, 2, 2], 1, 0, false);
+        let p = compute_layout(12, &[1, 2, 2], 1, 0, 1);
         assert_eq!((p.start, p.shown), (0, 3), "1 + 2 正好装满预算");
     }
 
@@ -797,7 +857,7 @@ mod tests {
         let heights = [1usize, 3, 1, 2, 1];
         for area_h in 9..24u16 {
             for cursor in 0..heights.len() {
-                let p = compute_layout(area_h, &heights, cursor, 0, false);
+                let p = compute_layout(area_h, &heights, cursor, 0, 1);
                 let begin: usize = heights[..cursor].iter().sum();
                 let end = begin + heights[cursor];
                 assert!(
@@ -818,7 +878,7 @@ mod tests {
     #[test]
     fn oversized_cursor_item_keeps_the_cursor_row_visible() {
         let heights = [1usize, 1, 12];
-        let p = compute_layout(12, &heights, 2, 9, false);
+        let p = compute_layout(12, &heights, 2, 9, 1);
         assert_eq!(p.shown, 3, "列表预算 3 行");
         let block_begin: usize = heights[..2].iter().sum();
         let cursor_line = block_begin + 9;
@@ -857,8 +917,8 @@ mod tests {
     /// 自由文本折行后「其它」块占多行，面板随之长高（不截断整段）
     #[test]
     fn other_block_grows_panel() {
-        let one = compute_layout(40, &[1, 1, 1], 0, 0, false);
-        let three = compute_layout(40, &[1, 1, 3], 0, 0, false);
+        let one = compute_layout(40, &[1, 1, 1], 0, 0, 1);
+        let three = compute_layout(40, &[1, 1, 3], 0, 0, 1);
         assert_eq!(one.height, 7);
         assert_eq!(three.height, 9, "「其它」3 行 → 面板高 +2");
     }
@@ -871,10 +931,11 @@ mod tests {
         assert!(desc.chars().count() > 80, "样本要超过 80 字");
 
         let mut app = crate::tests::test_app().await;
-        app.agent.pending_question = Some(single_question(vec![
-            ("全部", desc.as_str()),
-            ("只 TUI", "只动一个 crate"),
-        ]));
+        app.agent.pending_question = Some(single_question(
+            "改动应用在什么范围？",
+            None,
+            vec![("全部", desc.as_str()), ("只 TUI", "只动一个 crate")],
+        ));
 
         let flat = render_flat(&mut app, 80, 24);
         let expect: String = desc.chars().filter(|c| !c.is_whitespace()).collect();
@@ -886,7 +947,11 @@ mod tests {
     async fn narrow_terminal_moves_description_below_the_label() {
         let desc = "只动 crates/wem-tui，不动协议与 daemon";
         let mut app = crate::tests::test_app().await;
-        app.agent.pending_question = Some(single_question(vec![("全部", desc)]));
+        app.agent.pending_question = Some(single_question(
+            "改动应用在什么范围？",
+            None,
+            vec![("全部", desc)],
+        ));
 
         // 40 列：内容宽 36、前缀 7 列、标签 4 列 → 标签后只剩 23 列，放不下 38 列的描述
         // 宽字符占两格（第二格是空格占位），逐行比文本前先去掉空白
@@ -912,18 +977,57 @@ mod tests {
         assert!(flat.contains(&expect), "窄终端下描述仍要看得全: {flat}");
     }
 
-    /// 极窄终端（10..=40 列）逐宽度渲染：不 panic、不越界，标签始终看得见
+    /// 极窄终端（10..=40 列）逐宽度渲染：不 panic、不越界。窄到极点时先保问句
+    /// （它不再截断），列表被压到 0 行、由溢出提示交代还有几项——列表开窗本身
+    /// 另由 cursor_option_is_always_inside_the_window 覆盖
     #[tokio::test]
     async fn narrow_widths_render_without_panic() {
+        let question = "改动应用在什么范围？";
         let long = "这一项的描述很长，窄终端下会折成很多行".repeat(3);
         for w in 10..=40u16 {
             let mut app = crate::tests::test_app().await;
-            app.agent.pending_question = Some(single_question(vec![
-                ("全部", long.as_str()),
-                ("只 TUI", "只动一个 crate"),
-            ]));
+            app.agent.pending_question = Some(single_question(
+                question,
+                None,
+                vec![("全部", long.as_str()), ("只 TUI", "只动一个 crate")],
+            ));
+            assert!(
+                height(&app, Rect::new(0, 0, w, 16)) <= 16,
+                "{w} 列时面板越界"
+            );
             let flat = render_flat(&mut app, w, 16);
-            assert!(flat.contains("全部"), "{w} 列时标签不见了: {flat}");
+            assert!(flat.contains(question), "{w} 列时问句丢字: {flat}");
+        }
+    }
+
+    /// 长问句（>80 字）与长 detail（>200 字）折行后整段可见：拼起来与原文相等；
+    /// 80 列与 40 列都试一遍（窄宽度下面板高度不越界、不 panic）
+    #[tokio::test]
+    async fn long_question_and_detail_wrap_instead_of_truncating() {
+        let question = "这个改动要应用在什么范围、要不要动协议层、是否连带更新文档".repeat(4);
+        let detail = format!(
+            "补充说明：{}",
+            "只动 crates/wem-tui，不动协议与 daemon，改完跑全量回归。".repeat(6)
+        );
+        assert!(question.chars().count() > 80, "样本问句要超过 80 字");
+        assert!(detail.chars().count() > 200, "样本 detail 要超过 200 字");
+        let want_q: String = question.chars().filter(|c| !c.is_whitespace()).collect();
+        let want_detail: String = detail.chars().filter(|c| !c.is_whitespace()).collect();
+
+        for (w, h) in [(80u16, 40u16), (40, 40)] {
+            let mut app = crate::tests::test_app().await;
+            app.agent.pending_question = Some(single_question(
+                &question,
+                Some(&detail),
+                vec![("全部", "含测试")],
+            ));
+            assert!(
+                height(&app, Rect::new(0, 0, w, h)) <= h,
+                "{w} 列时面板高度越界"
+            );
+            let flat = render_flat(&mut app, w, h);
+            assert!(flat.contains(&want_q), "{w} 列时问句丢字: {flat}");
+            assert!(flat.contains(&want_detail), "{w} 列时 detail 丢字: {flat}");
         }
     }
 
