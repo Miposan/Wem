@@ -2,7 +2,6 @@
 .github
 .claude
 wem-kernel/wem.toml
-CLAUDE.md
 Note
 node_modules
 **/out/
