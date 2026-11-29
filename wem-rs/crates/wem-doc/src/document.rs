@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(id.as_str(), "9f2c7b04d1e6a3c85b0f7d2e4a69c1b3");
         assert_eq!(AssetId::from_hex("00"), None, "长度不对");
         assert_eq!(
-            AssetId::from_hex(&"9F2C7B04D1E6A3C85B0F7D2E4A69C1B3"),
+            AssetId::from_hex("9F2C7B04D1E6A3C85B0F7D2E4A69C1B3"),
             None,
             "只认小写"
         );
