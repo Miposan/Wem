@@ -59,7 +59,7 @@ use wem_provider::retry::{self, RetryPolicy};
 use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
 
 use super::agent::RuntimeDeps;
-use super::tool_executor::ToolCallOutcome;
+use super::tool_gate::ToolCallOutcome;
 use crate::agent::tools::{
     ToolResult, ToolRole,
     result::{SPILL_PREVIEW_CHARS, tool_message_budget},

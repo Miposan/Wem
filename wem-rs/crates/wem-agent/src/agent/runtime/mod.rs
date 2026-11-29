@@ -6,7 +6,8 @@
 //! - resources — ExecutionResources（任务、进程、后台执行与文件追踪）
 //! - loop_runner — AgentLoop（一个实例跑一个 loop）+ StepInput / ModelOutput /
 //!   PendingToolCall（一次模型调用的进出边界）
-//! - tool_executor — execute_tools（AgentLoop 的 impl 扩展：权限检查、并发执行、重排）
+//! - tool_gate — execute_tools（AgentLoop 的 impl 扩展：一次工具调用的唯一入口，
+//!   权限 → 并发与超时 → 执行 → 审计 四步都在这一个文件里）
 //!
 //! 数据侧账本在 agent::session，上下文组装在 agent::context——本域只管「跑起来」。
 
@@ -15,7 +16,7 @@ pub mod checkpoint;
 pub mod config;
 pub mod loop_runner;
 pub mod resources;
-pub mod tool_executor;
+pub mod tool_gate;
 
 pub(crate) use agent::RuntimeDeps;
 pub use agent::{

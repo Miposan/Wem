@@ -27,7 +27,7 @@ pub use config::{
     LoadedRule, PermissionConfig, PermissionConfigError, folder_config_path, global_config_path,
     home_dir,
 };
-pub use decision::{ApprovalDecision, DecisionReason, RuleUpdate};
+pub use decision::{ApprovalDecision, Clearance, DecisionReason, RuleUpdate};
 pub use engine::PermissionSnapshot;
 pub use engine::{Decision, PermissionEngine, ToolFacts};
 pub use rule::{Behavior, PermissionRule, RuleSource, RuleValue};

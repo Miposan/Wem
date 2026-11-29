@@ -110,6 +110,8 @@ pub(crate) fn test_ctx_with(
             snapshot: Arc::new(|_| {}),
         },
         progress,
+        // 单元测试直接驱动工具本体（不经执行门），凭据走过测试专用通道
+        clearance: crate::agent::permission::Clearance::for_test(),
     }
 }
 

@@ -61,7 +61,7 @@ impl Session {
     /// 且广播恒发主 agent 流、与注入目标脱钩。SystemNotice 只保留给不进
     /// 任何队列的纯广播（loop_runner 的容灾切换/压缩停滞警告、回退回执）。
     ///
-    /// panic 隔离与工具执行（tool_executor）同一套纪律：投递路径上任何
+    /// panic 隔离与工具执行（tool_gate）同一套纪律：投递路径上任何
     /// 一处炸掉都转成带原因的 ERROR 后返回，泵继续消费下一条——
     /// 这也让下一次 panic 第一次变得可诊断
     async fn deliver_one_notice(self: &Arc<Self>, notice: Notice) {

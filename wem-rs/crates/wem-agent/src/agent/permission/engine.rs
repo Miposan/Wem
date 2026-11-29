@@ -13,7 +13,7 @@ use super::config::{
     LoadedRule, PermissionConfig, PermissionConfigError, folder_config_path, global_config_path,
 };
 use super::danger::confirm_for;
-use super::decision::{ApprovalDecision, DecisionReason, RuleUpdate};
+use super::decision::{ApprovalDecision, Clearance, DecisionReason, RuleUpdate};
 use super::rule::{Behavior, PermissionRule, RuleSource, RuleValue, command_matches, path_matches};
 use super::safety::check_path_safety;
 use super::verdict::ToolVerdict;
@@ -39,6 +39,10 @@ pub struct PermissionSnapshot {
 pub enum Decision {
     Allow {
         reason: DecisionReason,
+        /// 放行凭据：执行上下文（ToolContext）的构造前提，只有本引擎能签发。
+        /// 出线不需要它，所以序列化时跳过
+        #[serde(skip)]
+        clearance: Clearance,
     },
     Ask {
         message: String,
@@ -390,6 +394,7 @@ impl PermissionEngine {
         if self.bypass {
             return Decision::Allow {
                 reason: DecisionReason::Bypass,
+                clearance: Clearance::grant(),
             };
         }
 
@@ -400,6 +405,7 @@ impl PermissionEngine {
         if let Some(rule) = self.rules.find_full_session_allow(&matcher) {
             return Decision::Allow {
                 reason: DecisionReason::Rule { rule: rule.clone() },
+                clearance: Clearance::grant(),
             };
         }
 
@@ -450,6 +456,7 @@ impl PermissionEngine {
             {
                 return Decision::Allow {
                     reason: DecisionReason::Rule { rule: allow_rule },
+                    clearance: Clearance::grant(),
                 };
             }
             return Decision::Ask {
@@ -468,20 +475,27 @@ impl PermissionEngine {
         // 8. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
         Decision::Allow {
             reason: DecisionReason::Default,
+            clearance: Clearance::grant(),
         }
     }
 
     /// 应用用户审批决定（弹窗选择）。
     /// DenyAlways 落 Session deny；AllowAlways 落 Session allow（豁免同键 Confirm）。
-    pub fn apply_approval(&mut self, dec: &ApprovalDecision) {
+    ///
+    /// 返回值是放行凭据：用户点头就是一次放行，凭据同样由本引擎签发（见
+    /// Clearance）。拒绝的四种档里只有允许的两档给出凭据。
+    pub fn apply_approval(&mut self, dec: &ApprovalDecision) -> Option<Clearance> {
         match dec {
             ApprovalDecision::DenyAlways { rule } => {
                 self.rules.add_session(rule.clone(), Behavior::Deny);
+                None
             }
             ApprovalDecision::AllowAlways { rule } => {
                 self.rules.add_session(rule.clone(), Behavior::Allow);
+                Some(Clearance::grant())
             }
-            ApprovalDecision::AllowOnce | ApprovalDecision::Deny => { /* 不落规则 */ }
+            ApprovalDecision::AllowOnce => Some(Clearance::grant()),
+            ApprovalDecision::Deny => None,
         }
     }
 

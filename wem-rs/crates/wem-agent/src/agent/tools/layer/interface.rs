@@ -50,6 +50,8 @@ pub trait Tool: Send + Sync {
         Ok(())
     }
 
+    /// 执行本体。只经执行门（runtime 的 tool_gate）调用：上下文里带着权限引擎
+    /// 签发的放行凭据，构造不出上下文就调不动它——绕过权限门跑工具编译不过
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult;
 }
 

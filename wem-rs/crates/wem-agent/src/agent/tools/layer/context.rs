@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::agent::events::AgentUpdate;
 use crate::agent::ledger::LedgerMessage;
+use crate::agent::permission::Clearance;
 use crate::agent::question::{Question, QuestionReply};
 use crate::agent::tasks::{BackgroundExecutor, TaskRegistry};
 use tokio_util::sync::CancellationToken;
@@ -120,6 +121,9 @@ pub struct ToolContext {
     pub resources: ToolResources,
     /// 出口：事件通道（emit 底座）
     pub progress: crate::agent::event_stream::AgentEventStream,
+    /// 权限门签发的放行凭据。工具本体不读它——它在类型上让「执行」依赖
+    /// 「放行」：构造上下文就要交凭据，而凭据只能由权限引擎签发
+    pub clearance: Clearance,
 }
 
 impl ToolContext {

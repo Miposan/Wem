@@ -1,80 +1,164 @@
-//! 工具执行
+//! 工具执行门 — 一次工具调用的唯一入口
 //!
-//! 权限检查 + PreToolUse hook → 并发分批 → 审批 → 执行单工具（含 PostToolUse
-//! hook、超大输出落盘）。
-//! 工具执行链只提取事实；路径、命令、来源提示怎样变成 Allow / Ask / Deny
-//! 全部归 PermissionEngine；
-//! summary 由工具生成，随结果返回（loop_runner 转成 ToolCallEnd 事件）。
+//! 一次调用固定走四步，入口只有 execute_tools 一个：
+//!
+//! 1 判定 — judge_calls + apply_pre_hooks：参数解析与语义校验 → 抽能力事实
+//!   （文件路径 / 命令）→ PermissionEngine 判决 → 并入 PreToolUse 钩子的结论。
+//!   放行时由权限引擎签发 Clearance（放行凭据）。
+//! 2 调度 — run_auto + run_asking：能并发的并成一批（上限 MAX_TOOL_CONCURRENCY），
+//!   写类工具串行；要用户点头的走审批通道（窗口 120s，取消 / 超时 / 断线一律
+//!   按拒绝）。
+//! 3 执行 — run_cleared：唯一调用工具本体的地方——panic 隔离、PostToolUse 钩子、
+//!   超大结果落盘、界面摘要都在这里收口。
+//! 4 审计 — record_audits：每个调用一条结构化日志（工具、来源 agent、放没放行、
+//!   耗时、本次声明触碰的路径与命令）。落点是日志而不是事件流：客户端界面不需要
+//!   它，线上形状因此不动。
+//!
+//! 不变量：执行必须先拿到 Clearance。它是执行上下文（ToolContext）的构造前提，
+//! 而 Clearance 的构造函数只在权限域里可见——绕过本模块跑工具，编译不过。
+//! 行为面由 tests 的 denied_calls_never_reach_the_tool_body 钉住。
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{FutureExt, StreamExt};
 use tokio::sync::Mutex;
 
+use super::agent::{ApprovalRequest, PendingInteraction, QuestionRequest};
 use super::loop_runner::{AgentLoop, MAX_TOOL_CONCURRENCY, PendingToolCall};
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::events::AgentUpdate;
-use crate::agent::permission::{ApprovalDecision, DecisionReason};
+use crate::agent::permission::{ApprovalDecision, Clearance, Decision, DecisionReason, ToolFacts};
 use crate::agent::question::{Question, QuestionReply, QuestionResolution};
 use crate::agent::runtime::AgentRunState;
-
-use super::agent::{ApprovalRequest, PendingInteraction, QuestionRequest};
-use crate::agent::permission::Decision;
-use crate::agent::permission::ToolFacts;
 use crate::agent::tools::result::spill_limit_chars;
 use crate::agent::tools::{
     AgentToolSet, ToolContext, ToolEntry, ToolEnv, ToolIdent, ToolResources, ToolResult,
-    plain_summary,
 };
 
+// ─── 产出与审计 ────────────────────────────────────────────────
+
 /// 一次工具调用的完整产出：结果 + 工具给的界面摘要（随 ToolCallEnd 事件发出）
+/// + 审计事实（随结构化日志发出）
 pub(crate) struct ToolCallOutcome {
     pub id: String,
     pub result: ToolResult,
     pub summary: String,
+    audit: CallAudit,
 }
 
-/// 过了参数关的一次调用：解析好的参数，和给模型看的纠正说明（没有就不带）
-struct Ready<'a> {
+/// 一次调用的审计事实。字段按「事后要回答什么」定：谁（agent）调了什么
+/// （tool + footprint）、放没放行（cleared）、花了多久（elapsed_ms）。
+struct CallAudit {
+    tool: String,
+    /// 过了权限门。false = 被拒、工具不存在、参数无效、已取消、审批冲突
+    cleared: bool,
+    /// 执行耗时。没执行的调用没有耗时——「没有」不写成 0
+    elapsed_ms: Option<u64>,
+    /// 判定阶段抽出的资源面：写工具的 paths 就是它改的文件
+    footprint: ToolFootprint,
+}
+
+/// 一次调用声明的资源面。权限判定与审计读同一份事实——门看什么，账上记什么
+#[derive(Debug, Clone, Default)]
+struct ToolFootprint {
+    paths: Vec<PathBuf>,
+    command: Option<String>,
+}
+
+impl ToolCallOutcome {
+    /// 没执行就收尾的调用：拒绝、工具不存在、参数无效、取消、审批冲突
+    fn refused(
+        id: String,
+        tool: String,
+        footprint: ToolFootprint,
+        result: ToolResult,
+        summary: String,
+    ) -> Self {
+        Self {
+            id,
+            result,
+            summary,
+            audit: CallAudit {
+                tool,
+                cleared: false,
+                elapsed_ms: None,
+                footprint,
+            },
+        }
+    }
+}
+
+// ─── 判定结果 ──────────────────────────────────────────────────
+
+/// 一次调用判定的去向。能不能跑只在这里出结论，执行阶段照着它走
+enum Scheduled<'a> {
+    /// 过了权限门：可以执行。能不能和别人同时跑，决定它进并发批还是排队
+    Cleared {
+        cleared: ClearedCall<'a>,
+        concurrency_safe: bool,
+    },
+    /// 要先问用户（审批通过后才换成 ClearedCall）
+    Ask { call: CandidateCall<'a> },
+    /// 不执行，带一句回灌模型的话
+    Refused {
+        call: &'a PendingToolCall,
+        refusal: Refusal,
+        footprint: ToolFootprint,
+    },
+}
+
+/// 不执行的三种来由：各自的措辞与计数档位不同
+enum Refusal {
+    /// 权限规则 / 工具 Forbid / PreToolUse 钩子拦下。理由由判定点写好
+    Denied(String),
+    /// 本步工具集里没有这个工具
+    Unknown,
+    /// 参数解析或语义校验没过
+    Invalid(String),
+}
+
+/// 过了判定、还没走到执行的一次调用。要用户点头的调用停在这一步，
+/// 审批通过后才换成 ClearedCall
+struct CandidateCall<'a> {
     call: &'a PendingToolCall,
+    entry: &'a ToolEntry,
     args: serde_json::Value,
     note: Option<String>,
-}
-
-/// 过了权限引擎、还没过 PreToolUse 钩子的调用
-struct Candidate<'a> {
-    ready: Ready<'a>,
-    entry: &'a ToolEntry,
+    footprint: ToolFootprint,
+    /// 权限引擎的判决（钩子的结论稍后并入它）
     decision: Decision,
 }
 
-/// 一次调用判定的去向。这次调用能不能跑，只在判定阶段出结论，执行阶段照着它走
-enum Scheduled<'a> {
-    /// 可以执行；能不能和别人同时跑，决定它进并发批还是排队
-    Auto {
-        ready: Ready<'a>,
-        concurrency_safe: bool,
-    },
-    /// 要先问用户
-    Ask {
-        ready: Ready<'a>,
-        decision: Decision,
-    },
-    /// 被拒绝，带一句回灌模型的话。权限规则与钩子各有各的说法
-    Denied {
-        call: &'a PendingToolCall,
-        reason: String,
-    },
-    /// 工具不在本步的工具集里
-    Unknown(&'a PendingToolCall),
-    /// 参数解析或校验没过
-    Invalid {
-        call: &'a PendingToolCall,
-        message: String,
-    },
+impl<'a> CandidateCall<'a> {
+    fn name(&self) -> &str {
+        &self.call.name
+    }
 }
+
+/// 过了权限门、可以执行的一次调用。字段私有：只有本模块的判定步骤能造出来，
+/// 执行函数要求它，等于要求「先过权限门」
+struct ClearedCall<'a> {
+    /// 权限引擎为这次调用签发的放行凭据（执行上下文的构造前提）
+    clearance: Clearance,
+    entry: &'a ToolEntry,
+    /// 调用 id（结果与调用配对）
+    id: String,
+    args: serde_json::Value,
+    /// 名字 / 参数被自动纠正过时的说明，执行后随结果回灌模型
+    note: Option<String>,
+    footprint: ToolFootprint,
+}
+
+impl ClearedCall<'_> {
+    fn name(&self) -> &str {
+        &self.entry.spec.name
+    }
+}
+
+// ─── 几处小工具 ────────────────────────────────────────────────
 
 /// 几处纠正说明合成一句，用分号隔开
 fn merge_notes(first: Option<String>, second: Option<String>) -> Option<String> {
@@ -95,16 +179,23 @@ fn usage_hint_for(tool_set: &AgentToolSet, name: &str) -> String {
 
 /// 被拒绝、工具不存在、参数无效的调用各回一条结果。名字写错时附最近邻的建议：
 /// read、read_file 这类近似名是模型的常见失误，让模型下一步就能自纠，而不是接着猜
-fn refused_outcomes(scheduled: &[Scheduled<'_>], tool_set: &AgentToolSet) -> Vec<ToolCallOutcome> {
+fn refusal_outcomes(scheduled: &[Scheduled<'_>], tool_set: &AgentToolSet) -> Vec<ToolCallOutcome> {
     let available = available_tools(tool_set);
     scheduled
         .iter()
         .filter_map(|item| {
-            let (call, result, summary) = match item {
+            let Scheduled::Refused {
+                call,
+                refusal,
+                footprint,
+            } = item
+            else {
+                return None;
+            };
+            let (result, summary) = match refusal {
                 // 措辞必须说「这个工具不存在」：说成「当前步骤不可用」，模型会以为
                 // 换个时机就能用，于是反复重试同一个错名
-                Scheduled::Unknown(call) => (
-                    call,
+                Refusal::Unknown => (
                     ToolResult::denied(format!(
                         "Unknown tool '{}' for this agent.{}",
                         call.name,
@@ -114,8 +205,7 @@ fn refused_outcomes(scheduled: &[Scheduled<'_>], tool_set: &AgentToolSet) -> Vec
                 ),
                 // 理由由判定点写好。能走到权限拒绝的工具名必然在集合里，仍然过一遍
                 // 纠错，是为了「任何拒绝回灌都带纠错」不靠调用点自觉
-                Scheduled::Denied { call, reason } => (
-                    call,
+                Refusal::Denied(reason) => (
                     ToolResult::denied(format!(
                         "{reason}{}",
                         tool_hint(&call.name, &available).unwrap_or_default()
@@ -123,21 +213,21 @@ fn refused_outcomes(scheduled: &[Scheduled<'_>], tool_set: &AgentToolSet) -> Vec
                     format!("工具 {} 被拒绝", call.name),
                 ),
                 // 参数解析失败时名字也可能是错的（把参数写进名字的那种调用），同样补建议
-                Scheduled::Invalid { call, message } => (
-                    call,
+                Refusal::Invalid(message) => (
                     ToolResult::error(format!(
                         "{message}{}",
                         tool_hint(&call.name, &available).unwrap_or_default()
                     )),
                     format!("调用 {} 参数无效", call.name),
                 ),
-                _ => return None,
             };
-            Some(ToolCallOutcome {
-                id: call.id.clone(),
+            Some(ToolCallOutcome::refused(
+                call.id.clone(),
+                call.name.clone(),
+                footprint.clone(),
                 result,
                 summary,
-            })
+            ))
         })
         .collect()
 }
@@ -150,15 +240,21 @@ fn fill_cancelled(tool_calls: &[PendingToolCall], results: &mut Vec<ToolCallOutc
         tool_calls
             .iter()
             .filter(|call| !done.contains(&call.id))
-            .map(|call| ToolCallOutcome {
-                id: call.id.clone(),
-                result: ToolResult::denied(
-                    "Cancelled: the run was aborted before this tool executed".to_string(),
-                ),
-                summary: format!("工具 {} 已取消", call.name),
+            .map(|call| {
+                ToolCallOutcome::refused(
+                    call.id.clone(),
+                    call.name.clone(),
+                    ToolFootprint::default(),
+                    ToolResult::denied(
+                        "Cancelled: the run was aborted before this tool executed".to_string(),
+                    ),
+                    format!("工具 {} 已取消", call.name),
+                )
             }),
     );
 }
+
+// ─── 四步 ──────────────────────────────────────────────────────
 
 impl AgentLoop {
     /// 执行一步里的工具调用。先给每个调用出一条「能不能跑」的结论，再照着结论执行：
@@ -188,19 +284,19 @@ impl AgentLoop {
         tool_set: &'a AgentToolSet,
         working_dir: &std::path::Path,
     ) -> Vec<Scheduled<'a>> {
-        let (mut scheduled, candidates) = self.gate_calls(tool_calls, tool_set, working_dir).await;
+        let (mut scheduled, candidates) = self.judge_calls(tool_calls, tool_set, working_dir).await;
         self.apply_pre_hooks(candidates, session_id, working_dir, &mut scheduled)
             .await;
         scheduled
     }
 
-    /// 第一趟，拿着权限闸门的锁：解析并校验参数，再查权限引擎
-    async fn gate_calls<'a>(
+    /// 第一步，拿着权限闸门的锁：解析并校验参数，再查权限引擎
+    async fn judge_calls<'a>(
         &self,
         tool_calls: &'a [PendingToolCall],
         tool_set: &'a AgentToolSet,
         working_dir: &std::path::Path,
-    ) -> (Vec<Scheduled<'a>>, Vec<Candidate<'a>>) {
+    ) -> (Vec<Scheduled<'a>>, Vec<CandidateCall<'a>>) {
         let mut scheduled = Vec::with_capacity(tool_calls.len());
         let mut candidates = Vec::with_capacity(tool_calls.len());
         let mut gate = self.permission.lock().await;
@@ -222,11 +318,12 @@ impl AgentLoop {
                         args: serde_json::Value::Null,
                     });
                     let usage = usage_hint_for(tool_set, &call.name);
-                    scheduled.push(Scheduled::Invalid {
+                    scheduled.push(Scheduled::Refused {
                         call,
-                        message: format!(
+                        refusal: Refusal::Invalid(format!(
                             "参数无效（疑似输出被截断）：{error}。请重新发起该调用\n{usage}"
-                        ),
+                        )),
+                        footprint: ToolFootprint::default(),
                     });
                     continue;
                 }
@@ -243,49 +340,53 @@ impl AgentLoop {
             });
 
             let Some(entry) = tool_set.get(&call.name) else {
-                scheduled.push(Scheduled::Unknown(call));
+                scheduled.push(Scheduled::Refused {
+                    call,
+                    refusal: Refusal::Unknown,
+                    footprint: ToolFootprint::default(),
+                });
                 continue;
             };
 
             // 校验排在权限之前。失败回灌模型并附用法：校验不过最常见的原因就是参数形状不对
             if let Err(message) = entry.tool().validate_input(&args) {
-                scheduled.push(Scheduled::Invalid {
+                scheduled.push(Scheduled::Refused {
                     call,
-                    message: format!(
+                    refusal: Refusal::Invalid(format!(
                         "{message}\n{}",
                         crate::agent::tools::args::usage_hint(entry.tool())
-                    ),
+                    )),
+                    footprint: ToolFootprint::default(),
                 });
                 continue;
             }
 
-            // 能力面：文件类工具给路径，shell 类工具给命令，权限规则按它们匹配
+            // 能力面：文件类工具给路径，shell 类工具给命令，权限规则按它们匹配。
+            // 同一份事实也是审计要记的东西，判定完随调用带下去
             let paths = entry.path_targets(&args, working_dir);
             let command = entry.command_target(&args);
-            let facts = ToolFacts {
+            let decision = gate.check(&ToolFacts {
                 name: &call.name,
                 paths: &paths,
                 command: command.as_deref(),
                 provider_verdict: entry.provider_verdict().cloned(),
-            };
-            let decision = gate.check(&facts);
-            // 留痕：放行量大走 debug，拒绝与询问走 info，是事后复盘的关键节点
-            match &decision {
-                Decision::Allow { .. } => {
-                    tracing::debug!(tool = %call.name, "permission: allow")
-                }
-                Decision::Deny { reason, .. } => {
-                    tracing::info!(tool = %call.name, reason = ?reason, "permission: deny")
-                }
-                Decision::Ask { .. } => {
-                    tracing::info!(tool = %call.name, "permission: ask")
-                }
-            }
-            candidates.push(Candidate {
-                ready: Ready { call, args, note },
-                entry,
-                decision,
             });
+            let footprint = ToolFootprint { paths, command };
+            match decision {
+                Decision::Deny { .. } => scheduled.push(Scheduled::Refused {
+                    call,
+                    refusal: Refusal::Denied(format!("Permission denied for tool: {}", call.name)),
+                    footprint,
+                }),
+                decision => candidates.push(CandidateCall {
+                    call,
+                    entry,
+                    args,
+                    note,
+                    footprint,
+                    decision,
+                }),
+            }
         }
         (scheduled, candidates)
     }
@@ -294,28 +395,27 @@ impl AgentLoop {
     /// 询问只有一条通道，一次只等一个审批，所以在这里一次问清，执行时不再把关
     async fn apply_pre_hooks<'a>(
         &self,
-        candidates: Vec<Candidate<'a>>,
+        candidates: Vec<CandidateCall<'a>>,
         session_id: &str,
         working_dir: &std::path::Path,
         scheduled: &mut Vec<Scheduled<'a>>,
     ) {
-        let hooks = self
-            .deps
-            .hooks
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        for Candidate {
-            ready,
-            entry,
-            decision,
-        } in candidates
-        {
+        let hooks = self.hooks_snapshot();
+        for candidate in candidates {
+            let CandidateCall {
+                call,
+                entry,
+                args,
+                note,
+                footprint,
+                mut decision,
+            } = candidate;
             // 引擎已经拒绝：钩子只能收紧，收不动一个拒绝，脚本不必再跑
             if let Decision::Deny { .. } = decision {
-                scheduled.push(Scheduled::Denied {
-                    call: ready.call,
-                    reason: format!("Permission denied for tool: {}", ready.call.name),
+                scheduled.push(Scheduled::Refused {
+                    call,
+                    refusal: Refusal::Denied(format!("Permission denied for tool: {}", call.name)),
+                    footprint,
                 });
                 continue;
             }
@@ -324,51 +424,69 @@ impl AgentLoop {
                 "event": "pre_tool_use",
                 "session_id": session_id,
                 "cwd": working_dir.to_string_lossy(),
-                "tool": &ready.call.name,
-                "tool_input": &ready.args,
+                "tool": &call.name,
+                "tool_input": &args,
             });
             let pre = hooks
                 .run(
                     crate::agent::hooks::HookEvent::PreToolUse,
-                    Some(&ready.call.name),
+                    Some(&call.name),
                     &payload,
                 )
                 .await;
             // Pre 的 additionalContext 暂无附着点，结果还没产生。留痕，不静默
             if let Some(context) = &pre.additional_context {
-                tracing::debug!(tool = %ready.call.name, context = %context, "PreToolUse additionalContext（暂无回灌通道）");
+                tracing::debug!(tool = %call.name, context = %context, "PreToolUse additionalContext（暂无回灌通道）");
             }
             // 钩子要问就转成一次真实询问，问的也只是「这次调用能不能跑」。引擎已经在
             // 问时保留引擎那份：它带着命中的规则，理由更完整，不叠第二问
-            let decision = match pre.decision {
+            match pre.decision {
                 crate::agent::hooks::HookDecision::Block(message) => {
-                    scheduled.push(Scheduled::Denied {
-                        call: ready.call,
-                        reason: format!("blocked by PreToolUse hook: {message}"),
+                    scheduled.push(Scheduled::Refused {
+                        call,
+                        refusal: Refusal::Denied(format!("blocked by PreToolUse hook: {message}")),
+                        footprint,
                     });
                     continue;
                 }
-                crate::agent::hooks::HookDecision::Ask(message) => match decision {
-                    Decision::Ask { .. } => decision,
-                    _ => hook_ask(&ready.call.name, message),
-                },
-                crate::agent::hooks::HookDecision::Pass => decision,
-            };
-            match decision {
-                Decision::Allow { .. } => {
-                    let concurrency_safe = entry.tool().is_concurrency_safe(&ready.args);
-                    scheduled.push(Scheduled::Auto {
-                        ready,
-                        concurrency_safe,
-                    });
+                crate::agent::hooks::HookDecision::Ask(message) => {
+                    if !matches!(decision, Decision::Ask { .. }) {
+                        decision = hook_ask(&call.name, message);
+                    }
                 }
-                // 只剩 Ask：Deny 在上面已经出局
-                _ => scheduled.push(Scheduled::Ask { ready, decision }),
+                crate::agent::hooks::HookDecision::Pass => {}
             }
+            // 引擎已放行：凭据就在判决里，调用当场换成可执行的形态
+            if let Decision::Allow { clearance, .. } = decision {
+                let concurrency_safe = entry.tool().is_concurrency_safe(&args);
+                scheduled.push(Scheduled::Cleared {
+                    cleared: ClearedCall {
+                        clearance,
+                        entry,
+                        id: call.id.clone(),
+                        args,
+                        note,
+                        footprint,
+                    },
+                    concurrency_safe,
+                });
+                continue;
+            }
+            // 只剩 Ask：Deny 在上面已经出局
+            scheduled.push(Scheduled::Ask {
+                call: CandidateCall {
+                    call,
+                    entry,
+                    args,
+                    note,
+                    footprint,
+                    decision,
+                },
+            });
         }
     }
 
-    /// 照着判定执行。结果按完成先后收齐，调用方负责排回原始顺序
+    /// 第三步的前半：照着判定执行。结果按完成先后收齐，调用方负责排回原始顺序
     async fn run_scheduled(
         &self,
         scheduled: &[Scheduled<'_>],
@@ -380,14 +498,15 @@ impl AgentLoop {
         let mut results = self
             .run_auto(scheduled, tool_set, working_dir, session_id)
             .await;
-        results.extend(refused_outcomes(scheduled, tool_set));
+        results.extend(refusal_outcomes(scheduled, tool_set));
         self.run_asking(scheduled, tool_set, working_dir, session_id, &mut results)
             .await;
         fill_cancelled(tool_calls, &mut results);
+        self.record_audits(&results);
         results
     }
 
-    /// 能直接执行的调用：连续的「可以和别人同时跑」并成一批并发，其余各自串行。
+    /// 第二步的并发面：连续的「可以和别人同时跑」并成一批并发，其余各自串行。
     /// 取消到达时收下已就绪的结果，未完成的不再等，剩下的由收尾补「已取消」
     async fn run_auto(
         &self,
@@ -396,26 +515,26 @@ impl AgentLoop {
         working_dir: &std::path::Path,
         session_id: &str,
     ) -> Vec<ToolCallOutcome> {
-        let auto: Vec<(&Ready<'_>, bool)> = scheduled
+        let auto: Vec<(&ClearedCall<'_>, bool)> = scheduled
             .iter()
             .filter_map(|item| match item {
-                Scheduled::Auto {
-                    ready,
+                Scheduled::Cleared {
+                    cleared,
                     concurrency_safe,
-                } => Some((ready, *concurrency_safe)),
+                } => Some((cleared, *concurrency_safe)),
                 _ => None,
             })
             .collect();
         let mut results = Vec::new();
         let mut rest = auto.as_slice();
-        while let [(ready, concurrency_safe), tail @ ..] = rest {
+        while let [(cleared, concurrency_safe), tail @ ..] = rest {
             if !*concurrency_safe {
                 // 写类工具串行，避免互相踩；取消后不再启动新的
                 if self.cancel.is_cancelled() {
                     break;
                 }
                 results.push(
-                    self.execute_ready(ready, tool_set, working_dir, session_id)
+                    self.run_cleared(cleared, tool_set, working_dir, session_id)
                         .await,
                 );
                 rest = tail;
@@ -429,7 +548,7 @@ impl AgentLoop {
             rest = remaining;
             let futs: Vec<_> = batch
                 .iter()
-                .map(|(ready, _)| self.execute_ready(ready, tool_set, working_dir, session_id))
+                .map(|(cleared, _)| self.run_cleared(cleared, tool_set, working_dir, session_id))
                 .collect();
             // 并发批与取消赛跑。MCP 与网络类工具自己不看取消，这是它们唯一的可中断出口。
             // buffer_unordered 保持既有的并发上限
@@ -455,7 +574,8 @@ impl AgentLoop {
         results
     }
 
-    /// 要用户点头的调用依次问、依次执行。取消后剩下的不再等人，由收尾补「已取消」
+    /// 第二步的等待面：要用户点头的调用依次问、依次执行。用户点头等于一次放行，
+    /// 审批窗口见 APPROVAL_WINDOW；取消后剩下的不再等人，由收尾补「已取消」
     async fn run_asking(
         &self,
         scheduled: &[Scheduled<'_>],
@@ -468,134 +588,86 @@ impl AgentLoop {
             if self.cancel.is_cancelled() {
                 break;
             }
-            if let Scheduled::Ask { ready, decision } = item {
+            if let Scheduled::Ask { call } = item {
                 results.push(
-                    self.handle_ask_permission(ready, decision, tool_set, working_dir, session_id)
+                    self.ask_then_run(call, tool_set, working_dir, session_id)
                         .await,
                 );
             }
         }
     }
 
-    /// 执行一次过了判定的调用：计时与收口日志在这里，本体在 execute_single_tool_inner
-    async fn execute_ready(
+    /// 第三种也是最后一步：执行本体 + 收尾 + 审计事实。全 crate 唯一调用工具
+    /// 本体的地方——手里必须有一张已放行的凭据
+    async fn run_cleared(
         &self,
-        ready: &Ready<'_>,
+        cleared: &ClearedCall<'_>,
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         session_id: &str,
     ) -> ToolCallOutcome {
         let started = std::time::Instant::now();
-        let mut outcome = self
-            .execute_single_tool_inner(
-                ready.call.id.clone(),
-                ready.call.name.clone(),
-                ready.args.clone(),
+        let hooks = self.hooks_snapshot();
+        let ctx = self
+            .build_tool_context(
                 working_dir,
                 session_id,
+                cleared.id.clone(),
+                cleared.clearance.clone(),
                 tool_set,
             )
             .await;
+        let name = cleared.name().to_string();
+        let mut result = self.run_tool_body(cleared, &ctx).await;
+        // 收尾（Post hook 回灌 + 超限落盘）与执行走同一份实现：审批后执行的那条
+        // 路径此前绕过了它，hook 拦不住、大结果也不落盘
+        result = self
+            .finish_tool_result(&name, &cleared.args, &ctx, &hooks, result)
+            .await;
         // 调用被自动纠正过（名字别名、参数修复、形状归一）而执行照常成功：结果尾部附
         // 说明与正确用法，模型下一轮自己改对，而不是每轮都靠兼容层兜底
-        if let (Some(note), Some(entry)) = (ready.note.as_deref(), tool_set.get(&ready.call.name)) {
-            outcome.result.content.push_str(&format!(
+        if let Some(note) = cleared.note.as_deref() {
+            result.content.push_str(&format!(
                 "\n\n[hint] 调用已被自动纠正（{note}），本次调用已按纠正后的形式执行。{}",
-                crate::agent::tools::args::usage_hint(entry.tool())
+                crate::agent::tools::args::usage_hint(cleared.entry.tool())
             ));
         }
-        // 每次调用一条结构化记录：名称、耗时、成败、字节数
-        tracing::info!(
-            tool = %ready.call.name,
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            is_error = outcome.result.is_error(),
-            bytes = outcome.result.content.len(),
-            "tool call"
-        );
-        outcome
-    }
-
-    /// 执行单个工具调用本体（含 PostToolUse hook、超大输出落盘、界面摘要）。
-    /// PreToolUse 把关在调度阶段已经做完。
-    async fn execute_single_tool_inner(
-        &self,
-        id: String,
-        name: String,
-        args: serde_json::Value,
-        working_dir: &std::path::Path,
-        session_id: &str,
-        tool_set: &AgentToolSet,
-    ) -> ToolCallOutcome {
-        // hook 集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
-        // 收尾的 Post 判定用同一份 hook 集合（中途 reload 不影响进行中的工具），
-        // 且 std RwLock guard 不能跨 await
-        let hooks = self
-            .deps
-            .hooks
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let entry: Option<&ToolEntry> = tool_set.get(&name);
-        let ctx = self
-            .build_tool_context(working_dir, session_id, id.clone(), tool_set)
-            .await;
-        let mut result = self
-            .run_tool_body(entry, &name, args.clone(), &ctx, tool_set)
-            .await;
-        // 收尾（Post hook 回灌 + 超限落盘）与执行走同一份实现：
-        // 审批后执行的那条路径此前绕过了它，hook 拦不住、大结果也不落盘
-        result = self
-            .finish_tool_result(&name, &args, &ctx, &hooks, result)
-            .await;
-        // 界面摘要：工具自己说这一次干了什么（无工具可用时退化为内容截断）
-        let summary = match &entry {
-            Some(e) => e.tool().summary(&args, &result),
-            None => plain_summary(&result),
-        };
+        let summary = cleared.entry.tool().summary(&cleared.args, &result);
         ToolCallOutcome {
-            id,
+            id: cleared.id.clone(),
             result,
             summary,
+            audit: CallAudit {
+                tool: name,
+                cleared: true,
+                elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                footprint: cleared.footprint.clone(),
+            },
         }
     }
 
-    /// 工具本体执行（Auto 批与 Approve 后两条路径共用）。
-    /// panic 隔离在这一次做：单个工具 panic 不该拖垮整批与循环，
-    /// 转成普通错误结果——配对、连续失败计数与界面展示全部照常
-    async fn run_tool_body(
-        &self,
-        entry: Option<&ToolEntry>,
-        name: &str,
-        args: serde_json::Value,
-        ctx: &ToolContext,
-        tool_set: &AgentToolSet,
-    ) -> ToolResult {
-        match entry {
-            Some(e) => {
-                match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
-                    e.tool().execute(args, ctx),
+    /// 工具本体执行 + panic 隔离：单个工具 panic 不该拖垮整批与循环，转成普通
+    /// 错误结果——配对、连续失败计数与界面展示全部照常
+    async fn run_tool_body(&self, cleared: &ClearedCall<'_>, ctx: &ToolContext) -> ToolResult {
+        match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+            cleared.entry.tool().execute(cleared.args.clone(), ctx),
+        ))
+        .await
+        {
+            Ok(result) => result,
+            Err(payload) => {
+                let reason = super::loop_runner::panic_message(&payload);
+                tracing::error!(tool = %cleared.name(), reason = %reason, "tool panicked");
+                ToolResult::error(format!(
+                    "Tool '{}' panicked internally: {}",
+                    cleared.name(),
+                    reason
                 ))
-                .await
-                {
-                    Ok(r) => r,
-                    Err(payload) => {
-                        let reason = super::loop_runner::panic_message(&payload);
-                        tracing::error!(tool = %name, reason = %reason, "tool panicked");
-                        ToolResult::error(format!(
-                            "Tool '{}' panicked internally: {}",
-                            name, reason
-                        ))
-                    }
-                }
             }
-            None => ToolResult::error(format!(
-                "Unknown tool: {name}{}",
-                tool_hint(name, &available_tools(tool_set)).unwrap_or_default()
-            )),
         }
     }
 
-    /// 工具结果收尾（两条路径共用）：PostToolUse hook 回灌 + 超大输出落盘。
+    /// 工具结果收尾（两条执行路径共用）：PostToolUse hook 回灌 + 超大输出落盘。
     /// 落盘必须在 hook 之后——否则 hook 追加的检查输出不会进 artifact
     async fn finish_tool_result(
         &self,
@@ -652,17 +724,16 @@ impl AgentLoop {
         result
     }
 
-    /// 处理要用户点头的调用：等审批、落规则、执行
-    async fn handle_ask_permission(
+    /// 第二步的等待面（单个调用）：等审批、落规则、取凭据、执行
+    async fn ask_then_run(
         &self,
-        ready: &Ready<'_>,
-        decision: &Decision,
+        call: &CandidateCall<'_>,
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         session_id: &str,
     ) -> ToolCallOutcome {
         // 从 Ask 决策取出说明、原因与建议，随事件广播给客户端呈现
-        let (message, reason, suggestions) = match decision {
+        let (message, reason, suggestions) = match &call.decision {
             Decision::Ask {
                 message,
                 reason,
@@ -677,17 +748,19 @@ impl AgentLoop {
         {
             let mut runtime = self.runtime.lock().await;
             if runtime.pending_interaction.is_some() {
-                return ToolCallOutcome {
-                    id: ready.call.id.clone(),
-                    result: ToolResult::error("Another tool approval is already pending"),
-                    summary: format!("{} 审批冲突（已有挂起审批）", ready.call.name),
-                };
+                return ToolCallOutcome::refused(
+                    call.call.id.clone(),
+                    call.name().to_string(),
+                    call.footprint.clone(),
+                    ToolResult::error("Another tool approval is already pending"),
+                    format!("{} 审批冲突（已有挂起审批）", call.name()),
+                );
             }
             runtime.pending_interaction = Some(PendingInteraction::Approval {
                 request: ApprovalRequest {
                     approval_id: approval_id.clone(),
-                    tool_name: ready.call.name.clone(),
-                    args: ready.args.clone(),
+                    tool_name: call.name().to_string(),
+                    args: call.args.clone(),
                     message: message.clone(),
                     reason: reason.clone(),
                     suggestions: suggestions.clone(),
@@ -699,8 +772,8 @@ impl AgentLoop {
 
         let _ = self.deps.event_tx.send(AgentUpdate::PermissionRequired {
             approval_id,
-            tool_name: ready.call.name.clone(),
-            args: ready.args.clone(),
+            tool_name: call.name().to_string(),
+            args: call.args.clone(),
             message,
             reason,
             suggestions,
@@ -709,7 +782,7 @@ impl AgentLoop {
         // 等用户点头。取消、超时、通道关闭一律当作拒绝
         let approval: ApprovalDecision = tokio::select! {
             _ = self.cancel.cancelled() => ApprovalDecision::Deny,
-            received = tokio::time::timeout(Duration::from_secs(120), approval_rx) => match received {
+            received = tokio::time::timeout(APPROVAL_WINDOW, approval_rx) => match received {
                 Ok(Ok(decision)) => decision,
                 _ => ApprovalDecision::Deny,
             },
@@ -723,67 +796,73 @@ impl AgentLoop {
             }
         }
 
-        // 落规则：AllowAlways 与 DenyAlways 生效，AllowOnce 与 Deny 没有副作用
-        self.permission.lock().await.apply_approval(&approval);
-
-        let allowed = matches!(
-            approval,
-            ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways { .. }
-        );
-        if !allowed {
-            return ToolCallOutcome {
-                id: ready.call.id.clone(),
-                result: ToolResult::denied(format!(
-                    "Permission denied for tool: {}",
-                    ready.call.name
-                )),
-                summary: format!("工具 {} 被用户拒绝", ready.call.name),
-            };
-        }
-
-        let entry = tool_set.get(&ready.call.name);
-        let ctx = self
-            .build_tool_context(working_dir, session_id, ready.call.id.clone(), tool_set)
-            .await;
-        // 与直接执行的路径共用同一份执行与收尾：审批放行不等于可以绕过 hook、落盘与
-        // panic 隔离，那三件正是「执行一次工具」的固有部分
-        let hooks = self
-            .deps
-            .hooks
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let mut result = self
-            .run_tool_body(entry, &ready.call.name, ready.args.clone(), &ctx, tool_set)
-            .await;
-        result = self
-            .finish_tool_result(&ready.call.name, &ready.args, &ctx, &hooks, result)
-            .await;
-        // 同一份纪律：调用被纠正过就附正确用法
-        if let (Some(note), Some(entry)) = (ready.note.as_deref(), entry) {
-            result.content.push_str(&format!(
-                "\n\n[hint] 调用已被自动纠正（{note}），本次调用已按纠正后的形式执行。{}",
-                crate::agent::tools::args::usage_hint(entry.tool())
-            ));
-        }
-        let summary = match entry {
-            Some(entry) => entry.tool().summary(&ready.args, &result),
-            None => plain_summary(&result),
+        // 落规则并取凭据：AllowAlways 与 DenyAlways 生效，AllowOnce 与 Deny 没有
+        // 规则副作用；只有允许的两档拿到凭据
+        let clearance = self.permission.lock().await.apply_approval(&approval);
+        let Some(clearance) = clearance else {
+            return ToolCallOutcome::refused(
+                call.call.id.clone(),
+                call.name().to_string(),
+                call.footprint.clone(),
+                ToolResult::denied(format!("Permission denied for tool: {}", call.name())),
+                format!("工具 {} 被用户拒绝", call.name()),
+            );
         };
-        ToolCallOutcome {
-            id: ready.call.id.clone(),
-            result,
-            summary,
+
+        let cleared = ClearedCall {
+            clearance,
+            entry: call.entry,
+            id: call.call.id.clone(),
+            args: call.args.clone(),
+            note: call.note.clone(),
+            footprint: call.footprint.clone(),
+        };
+        self.run_cleared(&cleared, tool_set, working_dir, session_id)
+            .await
+    }
+
+    /// 第四步：每个调用一条结构化记录。进日志不进事件流——审计是运维与复盘
+    /// 用的，客户端界面不需要它，线上形状也就不动
+    fn record_audits(&self, results: &[ToolCallOutcome]) {
+        let agent = self.agent_name();
+        for outcome in results {
+            let audit = &outcome.audit;
+            tracing::info!(
+                tool = %audit.tool,
+                agent = %agent,
+                cleared = audit.cleared,
+                elapsed_ms = ?audit.elapsed_ms,
+                paths = ?audit.footprint.paths,
+                command = ?audit.footprint.command,
+                outcome = ?outcome.result.outcome,
+                "tool call"
+            );
         }
     }
 
-    /// 构造工具执行上下文（Auto 并发批 + Ask 审批后两条执行路径共用，消除重复构造）。
-    /// context 用量从 ContextManager 快照取（单一真数）。
+    /// 钩子集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
+    /// 收尾的 Post 判定用同一份 hook 集合（中途 reload 不影响进行中的工具），
+    /// 且 std RwLock guard 不能跨 await
+    fn hooks_snapshot(&self) -> crate::agent::hooks::HookEngine {
+        self.deps
+            .hooks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 这次执行属于哪个 agent（主 agent 恒 main）
+    fn agent_name(&self) -> String {
+        self.agent_id.clone().unwrap_or_else(|| "main".to_string())
+    }
+
+    /// 构造工具执行上下文。凭据是构造前提——拿不到权限门的放行，就造不出上下文
     async fn build_tool_context(
         &self,
         working_dir: &std::path::Path,
         session_id: &str,
         call_id: String,
+        clearance: Clearance,
         tool_set: &AgentToolSet,
     ) -> ToolContext {
         let snap = self.context_manager.lock().await.snapshot();
@@ -792,7 +871,7 @@ impl AgentLoop {
             ident: ToolIdent {
                 call_id,
                 session_id: session_id.to_string(),
-                agent_id: self.agent_id.clone().unwrap_or_else(|| "main".to_string()),
+                agent_id: self.agent_name(),
             },
             env: ToolEnv {
                 working_dir: working_dir.to_path_buf(),
@@ -844,12 +923,18 @@ impl AgentLoop {
                 },
             },
             progress: self.deps.event_tx.clone(),
+            clearance,
         }
     }
 }
 
+// ─── 审批窗口 ──────────────────────────────────────────────────
+
+/// 审批窗口：用户离开座位时挂起的调用不能永远占着运行（等不到就按拒绝收尾）
+const APPROVAL_WINDOW: Duration = Duration::from_secs(120);
+
 /// AskSink 的 runtime 实现（ask_user 的等待端）：与审批
-///（handle_ask_permission）同构——挂起槽 + 事件广播 + select 等待。
+///（ask_then_run）同构——挂起槽 + 事件广播 + select 等待。
 /// 引擎侧兜底（取消 / 窗口到点 / 通道关闭）按「放弃」返回（无安全含义，
 /// 与审批的 fail-safe Deny 不同）
 struct LoopAskSink {
@@ -1030,7 +1115,239 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use crate::agent::context::{ContextLimits, ContextPolicy};
+    use crate::agent::hooks::HookEngine;
+    use crate::agent::permission::engine::RuleSet;
+    use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
+    use crate::agent::runtime::{AgentConfig, AgentRuntime, ExecutionResources, RuntimeDeps};
+    use crate::agent::stats::AgentStats;
+    use crate::agent::tools::{
+        FsTool, HistoryQuery, HistorySearchHit, Outcome, ShellTool, Tool, ToolHandler,
+        ToolRegistry, ToolRole,
+    };
+    use wem_provider::ModelRegistry;
+
+    // ─── 不变量：执行必须先过权限门 ───────────────────────────
+
+    /// 改文件的探针：交出要写的路径
+    struct ProbeWrite {
+        runs: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for ProbeWrite {
+        fn name(&self) -> &str {
+            "probe_write"
+        }
+        fn description(&self) -> &str {
+            "写文件探针"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn summary(&self, _: &serde_json::Value, _: &ToolResult) -> String {
+            "探针".to_string()
+        }
+        async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> ToolResult {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            ToolResult::ok("wrote")
+        }
+    }
+
+    impl FsTool for ProbeWrite {
+        fn path_targets(
+            &self,
+            _: &serde_json::Value,
+            working_dir: &std::path::Path,
+        ) -> Vec<PathBuf> {
+            vec![working_dir.join("probe.txt")]
+        }
+    }
+
+    /// 起进程的探针：交出要跑的命令
+    struct ProbeShell {
+        runs: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for ProbeShell {
+        fn name(&self) -> &str {
+            "probe_shell"
+        }
+        fn description(&self) -> &str {
+            "起进程探针"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn summary(&self, _: &serde_json::Value, _: &ToolResult) -> String {
+            "探针".to_string()
+        }
+        async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> ToolResult {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            ToolResult::ok("ran")
+        }
+    }
+
+    impl ShellTool for ProbeShell {
+        fn command_target(&self, _: &serde_json::Value) -> Option<String> {
+            Some("rm -rf probe".to_string())
+        }
+    }
+
+    struct NoHistory;
+
+    impl crate::agent::tools::HistoryQuerySource for NoHistory {
+        fn search(&self, _query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn pending(id: &str, name: &str) -> PendingToolCall {
+        PendingToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            args_json: "{}".to_string(),
+            name_note: None,
+        }
+    }
+
+    /// 最小执行门夹具：deps 全用空实现，只有工具箱与权限引擎由用例给。
+    /// 不真起 provider / 执行服务——execute_tools 用不到它们
+    async fn gate_fixture(
+        registry: Arc<ToolRegistry>,
+        engine: PermissionEngine,
+    ) -> (AgentLoop, AgentToolSet) {
+        crate::tests::init_test_data_root();
+        let deps = RuntimeDeps {
+            models: Arc::new(std::sync::RwLock::new(ModelRegistry::empty())),
+            tools: registry.clone(),
+            context_limits: Arc::new(std::sync::RwLock::new(ContextLimits::default())),
+            execution: Arc::new(ExecutionResources::new_for_test(None)),
+            hooks: Arc::new(std::sync::RwLock::new(HookEngine::new(vec![]))),
+            stats: Arc::new(AgentStats::new()),
+            event_tx: AgentEventStream::new("test-session", "main"),
+            persist_fn: Arc::new(|_| Ok(())),
+            input_persist_fn: Arc::new(|_| Ok(())),
+            history: Arc::new(NoHistory),
+        };
+        let mut runtime = AgentRuntime::new(
+            AgentConfig::default(),
+            &ContextPolicy::default(),
+            Vec::new(),
+            tokio_util::sync::CancellationToken::new(),
+            deps.clone(),
+        );
+        runtime.permission = Arc::new(Mutex::new(engine));
+        let runtime = Arc::new(Mutex::new(runtime));
+        let (cancel, context_manager, permission) = {
+            let rt = runtime.lock().await;
+            (
+                rt.cancel.clone(),
+                rt.context_manager.clone(),
+                rt.permission.clone(),
+            )
+        };
+        let agent_loop = AgentLoop::new(
+            "test-session".to_string(),
+            None,
+            deps,
+            cancel,
+            context_manager,
+            permission,
+            runtime.clone(),
+        );
+        let tool_set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &[], 0);
+        (agent_loop, tool_set)
+    }
+
+    /// 会改文件或起进程的工具，执行必须先过权限门。
+    ///
+    /// 两级防线。类型面：执行上下文要求权限引擎签发的 Clearance，而它的构造
+    /// 函数只在权限域里可见——绕过本模块跑工具，编译不过。行为面：这条用例把
+    /// 两个探针（一个交路径、一个交命令）装进注册表，给它们配 deny 规则，整批
+    /// 走唯一入口 execute_tools，断言工具本体一次都没跑。两条缺一不可：类型面
+    /// 管不到「拿到凭据后再自己调本体」，行为面管不到「另开一条执行路径」
+    #[tokio::test]
+    async fn denied_calls_never_reach_the_tool_body() {
+        let writes = Arc::new(AtomicUsize::new(0));
+        let shells = Arc::new(AtomicUsize::new(0));
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register_fs(ProbeWrite {
+            runs: writes.clone(),
+        });
+        registry.register_shell(ProbeShell {
+            runs: shells.clone(),
+        });
+        // 探针的能力事实要真交得出来，否则「跑起来了没」的判定没意义
+        assert_eq!(
+            registry
+                .get("probe_write")
+                .expect("探针已注册")
+                .path_targets(&serde_json::json!({}), std::path::Path::new("."))
+                .len(),
+            1
+        );
+        assert!(matches!(
+            registry.get("probe_shell").expect("探针已注册").handler,
+            ToolHandler::Shell(_)
+        ));
+
+        let mut rules = RuleSet::default();
+        rules.add_session(RuleValue::tool("probe_write"), Behavior::Deny);
+        rules.add_session(RuleValue::tool("probe_shell"), Behavior::Deny);
+        let (agent_loop, tool_set) =
+            gate_fixture(registry, PermissionEngine::with_rules(rules, false)).await;
+
+        let calls = vec![
+            pending("call-write", "probe_write"),
+            pending("call-shell", "probe_shell"),
+            pending("call-time", "current_time"),
+        ];
+        let outcomes = agent_loop
+            .execute_tools(&calls, "test-session", &tool_set)
+            .await;
+
+        assert_eq!(
+            writes.load(Ordering::SeqCst),
+            0,
+            "改文件的工具没被放行就跑起来了"
+        );
+        assert_eq!(
+            shells.load(Ordering::SeqCst),
+            0,
+            "起进程的工具没被放行就跑起来了"
+        );
+        assert_eq!(outcomes.len(), calls.len(), "每个调用恰好一条产出");
+
+        let by_id = |id: &str| {
+            outcomes
+                .iter()
+                .find(|outcome| outcome.id == id)
+                .unwrap_or_else(|| panic!("调用 {id} 没有配对的结果"))
+        };
+        for id in ["call-write", "call-shell"] {
+            let outcome = by_id(id);
+            assert_eq!(outcome.result.outcome, Outcome::Denied, "{id} 该被拒绝");
+            assert!(!outcome.audit.cleared, "{id} 的审计要记「没放行」");
+            assert_eq!(outcome.audit.elapsed_ms, None, "没执行的调用没有耗时");
+        }
+        // 账上记着它想碰什么：这就是「谁改了哪个文件」的那一半
+        assert_eq!(by_id("call-write").audit.footprint.paths.len(), 1);
+        assert_eq!(
+            by_id("call-shell").audit.footprint.command.as_deref(),
+            Some("rm -rf probe")
+        );
+        // 放行的那条照常跑，审计记「放行 + 耗时」
+        let allowed = by_id("call-time");
+        assert!(allowed.audit.cleared);
+        assert!(allowed.audit.elapsed_ms.is_some());
+    }
+
+    // ─── 未知工具名纠错 ───────────────────────────────────────
 
     /// 短名 → 最近的完整名；差太远的名字不瞎猜
     #[test]
