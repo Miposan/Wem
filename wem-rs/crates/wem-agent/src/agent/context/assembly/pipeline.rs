@@ -411,9 +411,11 @@ mod tests {
             }
             Ok(())
         });
+        // 空目录即可：文件夹说明书读不到就当没有。目录活到本函数末尾，组装全在
+        // 这期间跑完
+        let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
         let config = AgentConfig {
-            // 空目录即可：文件夹说明书读不到就当没有
-            working_dir: std::env::temp_dir().join("wem-pipeline-compact-invariants"),
+            working_dir: working_dir.path().to_path_buf(),
             ..Default::default()
         };
         let assembled = tokio::time::timeout(

@@ -571,6 +571,12 @@ impl BackgroundExecutor {
 mod tests {
     use super::*;
 
+    /// 被测命令的工作目录：独占一份（并行用例不会在同一目录里互相覆盖），
+    /// 随返回值删除——必须绑到变量上活到用例结尾
+    fn work_dir() -> tempfile::TempDir {
+        tempfile::tempdir().expect("系统临时目录不可用")
+    }
+
     /// 出生通道视角：spawn 登记、完成落定（状态只在登记表一份）
     #[tokio::test]
     async fn spawn_registers_in_task_registry() {
@@ -582,11 +588,12 @@ mod tests {
         } else {
             "echo ok"
         };
+        let dir = work_dir();
         mgr.spawn_with_report(
             cmd.to_string(),
             None,
             "sub-worker".into(),
-            &std::env::temp_dir(),
+            dir.path(),
             tokio_util::sync::CancellationToken::new(),
             None,
         );
@@ -632,11 +639,12 @@ mod tests {
             "echo ok"
         };
 
+        let dir = work_dir();
         let task = mgr.spawn_for_foreground(
             cmd.to_string(),
             None,
             "main".into(),
-            &std::env::temp_dir(),
+            dir.path(),
             tokio_util::sync::CancellationToken::new(),
         );
         drop(task.completion);
@@ -670,11 +678,12 @@ mod tests {
             "echo ok"
         };
 
+        let dir = work_dir();
         let task = manager.spawn_for_foreground(
             cmd.to_string(),
             Some("快速命令".to_string()),
             "main".to_string(),
-            &std::env::temp_dir(),
+            dir.path(),
             tokio_util::sync::CancellationToken::new(),
         );
         let output_path = output_path_for("session-1", "main", &task.task_id);
@@ -719,11 +728,12 @@ mod tests {
         } else {
             "sleep 15"
         };
+        let dir = work_dir();
         let task = manager.spawn_for_foreground(
             cmd.to_string(),
             Some("慢命令".to_string()),
             "main".to_string(),
-            &std::env::temp_dir(),
+            dir.path(),
             tokio_util::sync::CancellationToken::new(),
         );
         assert!(!manager.promote_to_background(&task));
@@ -750,11 +760,12 @@ mod tests {
             "echo early; sleep 30"
         };
         let token = tokio_util::sync::CancellationToken::new();
+        let dir = work_dir();
         let task_id = mgr.spawn_with_report(
             cmd.to_string(),
             None,
             "main".into(),
-            &std::env::temp_dir(),
+            dir.path(),
             token.clone(),
             None,
         );
@@ -800,11 +811,12 @@ mod tests {
         } else {
             "sleep 10 & echo early"
         };
+        let dir = work_dir();
         let task_id = mgr.spawn_with_report(
             cmd.to_string(),
             None,
             "main".into(),
-            &std::env::temp_dir(),
+            dir.path(),
             tokio_util::sync::CancellationToken::new(),
             None,
         );

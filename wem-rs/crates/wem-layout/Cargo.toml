@@ -10,3 +10,7 @@ edition = "2024"
 # 就说明它成了某一方的形状。
 
 [dependencies]
+
+[dev-dependencies]
+# 只有测试用：临时目录（建与删都归它管）。正式构建仍然零依赖
+tempfile = "3"

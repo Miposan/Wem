@@ -292,12 +292,6 @@ impl OutputState {
         self.closed = true;
     }
 
-    #[cfg(test)]
-    async fn remove_file(&mut self) {
-        self.close().await;
-        let _ = tokio::fs::remove_file(&self.path).await;
-    }
-
     pub(super) fn tail_text(&self, max_chars: usize) -> String {
         self.sink.tail_text(max_chars)
     }
@@ -410,8 +404,8 @@ mod tests {
     /// 有新增才给尾部；尾部多长由调用方定
     #[tokio::test]
     async fn progress_reports_only_when_output_grows() {
-        let dir = std::env::temp_dir().join(format!("wem-progress-{}", uuid::Uuid::new_v4()));
-        let mut output = OutputState::new(dir.join("out.txt"));
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let mut output = OutputState::new(dir.path().join("out.txt"));
         let mut seen = 0usize;
         let tail_chars = 10;
 
@@ -438,17 +432,14 @@ mod tests {
             .expect("有新输出就该报");
         assert_eq!(tail.chars().count(), tail_chars);
         assert!(tail.chars().all(|ch| ch == 'x'), "{tail}");
-
-        output.remove_file().await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
     /// OutputState 账目：时间序与分流各自记账、终态说明不进分流、
     /// ensure 幂等（重复调用不重复写）
     #[tokio::test]
     async fn output_sink_keeps_streams_and_notice_separate() {
-        let dir = std::env::temp_dir().join(format!("wem-sink-{}", uuid::Uuid::new_v4()));
-        let path = dir.join("out.txt");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let path = dir.path().join("out.txt");
         let mut output = OutputState::new(path.clone());
 
         // 未落盘阶段也能先聚合（前台等待期）
@@ -469,8 +460,6 @@ mod tests {
         // 幂等：重复 ensure 不产生重复内容
         output.ensure_streaming().await;
         assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), file);
-        output.remove_file().await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
     /// 排空的上限：还没到 EOF 的读取任务在到点时被中止，调用方拿到「超时」

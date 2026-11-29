@@ -17,6 +17,14 @@ pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
     )
 }
 
+/// 独占工作目录里的上下文：目录随返回值交给调用方，必须绑到变量上活到用例
+/// 结尾——工具按它解析相对路径，目录没了断言就落空
+pub(crate) fn test_ctx_in_temp_dir() -> (tempfile::TempDir, ToolContext) {
+    let dir = tempfile::tempdir().expect("系统临时目录不可用");
+    let ctx = test_ctx(dir.path());
+    (dir, ctx)
+}
+
 /// 指定工具箱的上下文：要断言目录里出现某个来源（今天可选来源只剩 MCP）时用
 pub(crate) fn test_ctx_with(
     working_dir: &std::path::Path,

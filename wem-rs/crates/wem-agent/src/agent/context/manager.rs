@@ -948,9 +948,7 @@ mod tests {
     #[tokio::test]
     async fn context_preview_does_not_mutate_runtime_state() {
         let cm = cm_with(ContextPolicy::default());
-        let working_dir =
-            std::env::temp_dir().join(format!("wem_context_preview_{}", std::process::id()));
-        std::fs::create_dir_all(&working_dir).unwrap();
+        let working_dir = tempfile::tempdir().expect("系统临时目录不可用");
         let used_before = cm.snapshot().used;
 
         let preview = cm
@@ -958,7 +956,7 @@ mod tests {
                 user_context: Default::default(),
                 agent_config: AgentConfig {
                     model: "test".into(),
-                    working_dir: working_dir.clone(),
+                    working_dir: working_dir.path().to_path_buf(),
                     ..Default::default()
                 },
                 tools: Arc::new(ToolRegistry::new()),
@@ -977,7 +975,6 @@ mod tests {
         );
         assert!(cm.last_environment.is_none(), "预览不能提交环境基线");
         assert!(cm.folder_doc.is_none(), "预览不能提交文件夹说明书缓存");
-        std::fs::remove_dir_all(working_dir).ok();
     }
 
     /// 记账替身：记下账本上写过哪几个压缩边界（判「该不该写」）

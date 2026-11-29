@@ -298,10 +298,9 @@ mod tests {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let sid = format!("test-snap-{nonce}");
         let store = SnapshotStore::new(&sid);
-        let dir = std::env::temp_dir().join(format!("wem_snap_{nonce}"));
-        std::fs::create_dir(&dir).unwrap();
-        let a = dir.join("a.txt");
-        let b = dir.join("b.txt");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
         std::fs::write(&a, "original-a").unwrap();
         std::fs::write(&b, "original-b").unwrap();
 
@@ -309,7 +308,7 @@ mod tests {
         assert!(store.save_file(&point, &a));
         assert!(store.save_file(&point, &b));
         assert!(
-            store.save_file(&point, &dir.join("missing.txt")),
+            store.save_file(&point, &dir.path().join("missing.txt")),
             "缺失也是可恢复状态"
         );
 
@@ -332,8 +331,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "original-a");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "original-b");
 
-        // 清理
-        std::fs::remove_dir_all(&dir).ok();
+        // 快照目录落在真实数据根下（session_dir），TempDir 管不到，得自己收
         std::fs::remove_dir_all(wem_layout::session_dir(&sid)).ok();
     }
 }

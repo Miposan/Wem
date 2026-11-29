@@ -166,14 +166,9 @@ mod tests {
     use std::collections::HashMap;
     use std::fs;
 
-    /// 每个用例一个临时目录：并行跑的用例互不干扰
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "wem-mcp-command-{tag}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(&dir).expect("临时目录应建得出来");
-        dir
+    /// 每个用例一个独占临时目录：并行跑的用例互不干扰，随 TempDir 删除
+    fn temp_dir() -> tempfile::TempDir {
+        tempfile::tempdir().expect("系统临时目录不可用")
     }
 
     fn config(command: &str, args: &[&str]) -> McpServerConfig {
@@ -192,30 +187,29 @@ mod tests {
     /// 盘上只有 foo.cmd，配置里写的是 foo：补全要把这个后缀接上
     #[test]
     fn completion_finds_a_cmd_only_command() {
-        let dir = temp_dir("cmd");
-        let script = dir.join("foo.cmd");
+        let dir = temp_dir();
+        let script = dir.path().join("foo.cmd");
         fs::write(&script, "@echo off\r\n").expect("脚本应写得出来");
 
         assert_eq!(
             resolve_through_pathext(
                 "foo",
-                Some(dir.as_os_str()),
+                Some(dir.path().as_os_str()),
                 Some(OsStr::new(DEFAULT_PATHEXT))
             ),
             Ok(script.clone())
         );
-        fs::remove_dir_all(&dir).expect("临时目录应删得掉");
     }
 
     /// 一个都没有时把试过的候选交回去：界面上要能看出是 PATH 上没这个命令
     #[test]
     fn completion_reports_every_candidate_it_tried() {
-        let dir = temp_dir("miss");
+        let dir = temp_dir();
 
         assert_eq!(
             resolve_through_pathext(
                 "npx",
-                Some(dir.as_os_str()),
+                Some(dir.path().as_os_str()),
                 Some(OsStr::new(DEFAULT_PATHEXT))
             ),
             Err(vec![
@@ -226,7 +220,6 @@ mod tests {
                 "npx.cmd".to_string(),
             ])
         );
-        fs::remove_dir_all(&dir).expect("临时目录应删得掉");
     }
 
     /// 已经带着 .cmd 的名字不再叠后缀；PATHEXT 没设时按 cmd.exe 的缺省那四个来
@@ -251,8 +244,8 @@ mod tests {
     /// 写成带目录的路径就在那个目录里补全，不外扩到 PATH
     #[test]
     fn a_command_with_a_directory_is_completed_there() {
-        let dir = temp_dir("dir");
-        let tools = dir.join("tools");
+        let dir = temp_dir();
+        let tools = dir.path().join("tools");
         fs::create_dir_all(&tools).expect("目录应建得出来");
         let script = tools.join("server.cmd");
         fs::write(&script, "@echo off\r\n").expect("脚本应写得出来");
@@ -265,7 +258,6 @@ mod tests {
             ),
             Ok(script.clone())
         );
-        fs::remove_dir_all(&dir).expect("临时目录应删得掉");
     }
 
     // ─── 起进程 ────────────────────────────────────────────────────
@@ -275,10 +267,10 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn a_missing_command_reports_the_candidates() {
-        let dir = temp_dir("missing");
+        let dir = temp_dir();
         let outcome = spawn_in(
             &config("npx", &["-y", "@z_ai/mcp-server"]),
-            Some(dir.as_os_str()),
+            Some(dir.path().as_os_str()),
             Some(OsStr::new(DEFAULT_PATHEXT)),
         );
 
@@ -289,20 +281,19 @@ mod tests {
             message,
             "spawn 'npx' failed: program not found: 试过 npx、npx.com、npx.exe、npx.bat、npx.cmd"
         );
-        fs::remove_dir_all(&dir).expect("临时目录应删得掉");
     }
 
     /// 绝对路径不做补全：写全了还不存在就是配置错了，原因里不该冒出候选清单
     #[cfg(windows)]
     #[tokio::test]
     async fn an_absolute_path_is_not_completed() {
-        let dir = temp_dir("absolute");
+        let dir = temp_dir();
         let outcome = spawn_in(
             &config(
-                &dir.join("npx").to_string_lossy(),
+                &dir.path().join("npx").to_string_lossy(),
                 &["-y", "@z_ai/mcp-server"],
             ),
-            Some(dir.as_os_str()),
+            Some(dir.path().as_os_str()),
             Some(OsStr::new(DEFAULT_PATHEXT)),
         );
 
@@ -310,7 +301,6 @@ mod tests {
             panic!("不存在的绝对路径不该起得来");
         };
         assert!(!message.contains("试过"), "绝对路径不该走补全: {message}");
-        fs::remove_dir_all(&dir).expect("临时目录应删得掉");
     }
 
     /// 机器上只有 .cmd 的可执行也能起，参数原样到达——这就是 npx 在 Windows 上
@@ -318,9 +308,9 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn a_cmd_on_the_path_is_spawned_with_its_args_verbatim() {
-        let dir = temp_dir("shim");
-        let record = dir.join("args.txt");
-        let script = dir.join("wem-npx.cmd");
+        let dir = temp_dir();
+        let record = dir.path().join("args.txt");
+        let script = dir.path().join("wem-npx.cmd");
         // %~1 去掉 cmd 补上的引号；写文件而不是 echo 到 stdout：这个进程的
         // stdout 是 MCP 的通道，不该混进别的东西
         fs::write(
@@ -331,7 +321,7 @@ mod tests {
 
         let transport = spawn_in(
             &config("wem-npx", &["-y", "@z_ai/mcp-server"]),
-            Some(dir.as_os_str()),
+            Some(dir.path().as_os_str()),
             Some(OsStr::new(DEFAULT_PATHEXT)),
         )
         .expect("补全后应能起 .cmd");
@@ -344,6 +334,5 @@ mod tests {
             fs::read_to_string(&record).expect("脚本应写出参数").trim(),
             "-y @z_ai/mcp-server"
         );
-        fs::remove_dir_all(&dir).expect("临时目录应删得掉");
     }
 }

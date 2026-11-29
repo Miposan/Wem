@@ -122,12 +122,11 @@ mod tests {
     /// 新建文件直接放行
     #[tokio::test]
     async fn write_guard_requires_read_and_returns_diff() {
-        let dir = std::env::temp_dir().join(format!("wem_write_guard_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("a.txt");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let target = dir.path().join("a.txt");
         std::fs::write(&target, "old\n").unwrap();
 
-        let ctx = crate::agent::tools::test_support::test_ctx(&dir);
+        let ctx = crate::agent::tools::test_support::test_ctx(dir.path());
 
         // 未读过：拒绝，提示先读
         let r = FileWrite
@@ -162,7 +161,5 @@ mod tests {
             .await;
         assert!(!r.is_error());
         assert!(r.content.contains("new file"), "{}", r.content);
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

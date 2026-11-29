@@ -67,11 +67,10 @@ mod tests {
 
     #[test]
     fn prune_only_removes_expired() {
-        let dir = std::env::temp_dir().join(format!("wem_log_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
         // 新文件：留；超期文件：删
-        std::fs::write(dir.join("keep.log"), "").unwrap();
-        let old = dir.join("old.log");
+        std::fs::write(dir.path().join("keep.log"), "").unwrap();
+        let old = dir.path().join("old.log");
         std::fs::write(&old, "").unwrap();
         let stale = std::time::SystemTime::now() - Duration::from_secs(60 * 60 * 24 * 8);
         let _ = std::fs::File::options()
@@ -79,9 +78,8 @@ mod tests {
             .open(&old)
             .unwrap()
             .set_modified(stale);
-        prune_old_logs(&dir);
-        assert!(dir.join("keep.log").exists());
+        prune_old_logs(dir.path());
+        assert!(dir.path().join("keep.log").exists());
         assert!(!old.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

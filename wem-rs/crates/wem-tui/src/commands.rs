@@ -504,9 +504,8 @@ mod tests {
 
     #[test]
     fn parse_frontmatter_and_body() {
-        let dir = std::env::temp_dir().join("wem_cmd_test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("review.md");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let p = dir.path().join("review.md");
         std::fs::write(&p, "---\ndescription: 审查改动\n---\n请审查 $ARGUMENTS").unwrap();
         let c = parse_custom_command(&p).unwrap();
         assert_eq!(c.name, "/review");

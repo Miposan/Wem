@@ -274,7 +274,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_search_returns_sequence_and_context() {
-        let mut ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
+        let (_work_dir, mut ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
         ctx.resources.history = Arc::new(FixedHistory);
         let result = HistorySearch
             .execute(serde_json::json!({"query": "decision", "context": 1}), &ctx)

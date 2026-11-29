@@ -55,9 +55,9 @@ mod tests {
 
     #[tokio::test]
     async fn read_image_small_ok_and_large_passes_to_projection() {
-        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
+        let (dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
         // 小图：摘要文字 + 图片路径
-        let path = std::env::temp_dir().join("wem_test_read_img.png");
+        let path = dir.path().join("read_img.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
         let r = read_image(&ctx, &path).await;
         assert!(!r.is_error());
@@ -81,11 +81,10 @@ mod tests {
 
         // 4MB 级的大图：不再在读取层报错——超载荷的缩放由投影层兜底
         //（provider/types.rs 的 read_image_data）
-        let big = std::env::temp_dir().join("wem_test_read_big.png");
+        let big = dir.path().join("read_big.png");
         std::fs::write(&big, vec![0u8; 4 * 1024 * 1024]).unwrap();
         let r = read_image(&ctx, &big).await;
         assert!(!r.is_error(), "{}", r.content);
         assert_eq!(r.images.len(), 1);
-        std::fs::remove_file(&big).ok();
     }
 }

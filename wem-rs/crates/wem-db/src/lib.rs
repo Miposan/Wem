@@ -96,8 +96,8 @@ mod tests {
 
     #[test]
     fn file_database_is_in_wal_mode() {
-        let path = std::env::temp_dir().join(format!("wem-db-{}.sqlite", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let path = dir.path().join("wem.sqlite");
         let conn = open(path.to_str().expect("临时目录路径是合法 UTF-8"))
             .expect("临时目录可写，打开一个新库不会失败");
         let mode: String = conn
@@ -105,7 +105,6 @@ mod tests {
             .expect("PRAGMA journal_mode 总会返回一行");
         assert_eq!(mode, "wal");
         drop(conn);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

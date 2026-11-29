@@ -77,18 +77,18 @@ mod tests {
     /// 文件不存在（前台等待期 / 尚无产出）：如实说明，不说「不可读」
     #[tokio::test]
     async fn missing_file_has_no_output_chunk() {
-        let path = std::env::temp_dir().join(format!("nope-{}.txt", uuid::Uuid::new_v4()));
-        let src = FileOutput::new(path);
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let src = FileOutput::new(dir.path().join("nope.txt"));
         assert!(src.read(None).await.is_none());
     }
 
     /// offset 按字符续读：中文按字符数跳，不按字节切
     #[tokio::test]
     async fn offset_skips_chars_not_bytes() {
-        let path = std::env::temp_dir().join(format!("sink-{}.txt", uuid::Uuid::new_v4()));
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let path = dir.path().join("sink.txt");
         std::fs::write(&path, "你好世界").unwrap();
         let src = FileOutput::new(path.clone());
         assert_eq!(src.read(Some(2)).await.as_deref(), Some("世界"));
-        let _ = std::fs::remove_file(&path);
     }
 }

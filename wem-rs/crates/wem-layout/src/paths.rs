@@ -194,9 +194,10 @@ mod tests {
         assert!(prod_root.ends_with(".wem"), "got {}", prod_root.display());
 
         // WEM_DATA_ROOT 覆盖一切
-        let tmp = std::env::temp_dir().join(format!("wem_paths_test_{}", std::process::id()));
-        unsafe { std::env::set_var("WEM_DATA_ROOT", &tmp) };
-        assert_eq!(data_root(), tmp);
+        let tmp = tempfile::tempdir().expect("系统临时目录不可用");
+        let tmp_root = tmp.path().to_path_buf();
+        unsafe { std::env::set_var("WEM_DATA_ROOT", &tmp_root) };
+        assert_eq!(data_root(), tmp_root);
         unsafe { std::env::remove_var("WEM_DATA_ROOT") };
         unsafe { std::env::remove_var("WEM_ENV") };
     }
@@ -205,16 +206,15 @@ mod tests {
     #[test]
     fn ensure_layout_creates_the_skeleton() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("wem_layout_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = tempfile::tempdir().expect("系统临时目录不可用");
+        let tmp_root = tmp.path().to_path_buf();
         // SAFETY: ENV_LOCK 保证与同类测试串行
-        unsafe { std::env::set_var("WEM_DATA_ROOT", &tmp) };
+        unsafe { std::env::set_var("WEM_DATA_ROOT", &tmp_root) };
         let root = ensure_layout();
-        assert_eq!(root, tmp);
+        assert_eq!(root, tmp_root);
         for dir in ["sessions", "logs", "models/asr"] {
-            assert!(tmp.join(dir).is_dir(), "{dir} 应被创建");
+            assert!(tmp_root.join(dir).is_dir(), "{dir} 应被创建");
         }
         unsafe { std::env::remove_var("WEM_DATA_ROOT") };
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -39,13 +39,14 @@ mod split_refs_tests {
     /// 行结构不失
     #[test]
     fn splits_image_refs_only() {
-        let dir = std::env::temp_dir().join(format!("wem_split_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("shot.png"), b"x").unwrap();
-        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        std::fs::write(dir.path().join("shot.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
 
-        let (text, atts) =
-            split_image_refs("看这张 @shot.png 是报错\n第二行 @notes.txt 保留", &dir);
+        let (text, atts) = split_image_refs(
+            "看这张 @shot.png 是报错\n第二行 @notes.txt 保留",
+            dir.path(),
+        );
         assert_eq!(atts.len(), 1, "@图片被拆出");
         assert!(atts[0].ends_with("shot.png"));
         assert!(text.contains("看这张 是报错"), "路径 token 移除: {text:?}");
@@ -53,10 +54,8 @@ mod split_refs_tests {
         assert!(text.contains('\n'), "行结构保留");
 
         // 不存在的图片路径不拆（用户可能只是在写路径）
-        let (text, atts) = split_image_refs("@missing.png", &dir);
+        let (text, atts) = split_image_refs("@missing.png", dir.path());
         assert!(atts.is_empty());
         assert_eq!(text, "@missing.png");
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

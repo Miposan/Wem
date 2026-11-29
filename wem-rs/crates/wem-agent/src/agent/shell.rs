@@ -351,7 +351,8 @@ mod tests {
     #[test]
     fn powershell_backend_normalizes_exit_code() {
         let backend = backend_for(Some("powershell"), true);
-        let cmd = backend.build_command("echo hi", &std::env::temp_dir());
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let cmd = backend.build_command("echo hi", dir.path());
         let args: Vec<String> = cmd
             .as_std()
             .get_args()

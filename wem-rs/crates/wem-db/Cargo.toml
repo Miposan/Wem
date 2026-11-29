@@ -12,3 +12,7 @@ thiserror = "2"
 
 # 日志
 tracing = "0.1"
+
+[dev-dependencies]
+# 测试落盘用独占临时目录：随作用域删除，不在系统临时目录里留固定名字的垃圾
+tempfile = "3"

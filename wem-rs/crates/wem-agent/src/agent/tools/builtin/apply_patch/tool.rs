@@ -175,11 +175,10 @@ mod tests {
     /// 「从未读过」仍是硬拒——那是「先读后写」纪律本身
     #[tokio::test]
     async fn patch_after_external_modification_applies() {
-        let dir = std::env::temp_dir().join(format!("wem_patch_refresh_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("a.txt");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let target = dir.path().join("a.txt");
         std::fs::write(&target, "alpha\nbeta\n").unwrap();
-        let ctx = crate::agent::tools::test_support::test_ctx(&dir);
+        let ctx = crate::agent::tools::test_support::test_ctx(dir.path());
 
         // 模拟 read_file 记过指纹
         let bytes = std::fs::read(&target).unwrap();
@@ -210,7 +209,7 @@ mod tests {
         );
 
         // 从未读过的文件仍拒
-        let other = dir.join("fresh.txt");
+        let other = dir.path().join("fresh.txt");
         std::fs::write(&other, "x\n").unwrap();
         let patch = "*** Begin Patch\n*** Update File: fresh.txt\n-x\n+y\n*** End Patch";
         let r = ApplyPatch
@@ -218,19 +217,16 @@ mod tests {
             .await;
         assert!(r.is_error(), "未读过仍应拒绝");
         assert!(r.content.contains("has not been read"), "{}", r.content);
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 删除与编辑同一纪律：未读过的文件拒绝删除（原样保留）；
     /// 读过（touch）后放行，删除成功后追踪条目随之消失
     #[tokio::test]
     async fn delete_requires_read_and_clears_tracker() {
-        let dir = std::env::temp_dir().join(format!("wem_del_guard_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("old.txt");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let target = dir.path().join("old.txt");
         std::fs::write(&target, "bye\n").unwrap();
-        let ctx = crate::agent::tools::test_support::test_ctx(&dir);
+        let ctx = crate::agent::tools::test_support::test_ctx(dir.path());
         let patch = "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch";
 
         // 未读过：拒绝删除，文件原样保留
@@ -262,7 +258,5 @@ mod tests {
                 .is_err(),
             "删除后条目应被清掉"
         );
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

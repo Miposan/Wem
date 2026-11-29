@@ -201,7 +201,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
             sub_agent_max_tokens: Some(60_000),
         },
     );
-    let dir = work_dir("context_limits");
+    let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
 
@@ -229,7 +229,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
 async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let hub = build_hub_with_models(provider, &["mock-1", "mock-2"], None, Default::default());
-    let dir = work_dir("set_agent_model");
+    let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     session
@@ -289,7 +289,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
         Step::Text("done".into()),
     ]));
     let hub = build_hub(provider.clone());
-    let dir = work_dir("sub_complete_report");
+    let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     let session = hub.get_session(&id).expect("session");
@@ -363,7 +363,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
 /// 这里走完整链路验证：真读一个文件，工具结果不是错误。
 #[tokio::test]
 async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
-    let dir = work_dir("sub_stale_allowlist_read_file");
+    let (_dir, dir) = work_dir();
     std::fs::write(dir.join("probe.txt"), "PROBE-CONTENT\n").expect("probe file");
     let provider = Arc::new(MockProvider::new(vec![
         Step::ToolCall {
@@ -430,7 +430,7 @@ async fn failed_sub_agent_notifies_main() {
         }),
     ]));
     let hub = build_hub(provider.clone());
-    let dir = work_dir("sub_failed_notice");
+    let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let mut events = session_events(&hub, &id);
     let session = hub.get_session(&id).expect("session");
@@ -465,10 +465,12 @@ async fn failed_sub_agent_notifies_main() {
     );
 }
 
-fn work_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("wem_e2e_{tag}_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// 每个用例一份独占工作目录：不拼固定名字，跑完随 TempDir 删除。
+/// 返回 (目录本体, 路径)：目录本体必须绑到变量上活到用例结尾
+fn work_dir() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("系统临时目录不可用");
+    let path = dir.path().to_path_buf();
+    (dir, path)
 }
 
 fn new_session(hub: &Arc<SessionRegistry>, dir: &std::path::Path) -> String {
@@ -528,7 +530,7 @@ fn session_events(
 /// 第一轮组装后才从 200k 默认值校正；恢复的消息也必须立即计入估算。
 #[tokio::test]
 async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
-    let dir = work_dir("context_restore");
+    let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
     let hub = build_hub_with_ctx(provider, Some(123_456));
     let id = new_session(&hub, &dir);
@@ -572,7 +574,7 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
 /// 工具调用全链路：模型吐 read_file 调用 → 真实执行 → 结果回灌 → 模型收尾
 #[tokio::test(flavor = "multi_thread")]
 async fn tool_call_roundtrip_end_to_end() {
-    let dir = work_dir("tools");
+    let (_dir, dir) = work_dir();
     std::fs::write(dir.join("a.txt"), "hello-e2e").unwrap();
 
     let provider = Arc::new(MockProvider::new(vec![
@@ -595,15 +597,13 @@ async fn tool_call_roundtrip_end_to_end() {
     assert!(text.contains("我已经读完了"), "模型续答应到达: {text:?}");
     // provider 被调用 2 次（工具步 + 收尾步）
     assert_eq!(provider.call_count(), 2, "工具调用后应续跑一步");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 参数鲁棒修复：模型给的参数串带多余尾巴（JSON 后跟说明文字）→ 取有效
 /// 前缀照常执行，结果尾部附正确用法提示——一次本可执行的调用不判死
 #[tokio::test(flavor = "multi_thread")]
 async fn repaired_tool_args_execute_and_carry_usage_hint() {
-    let dir = work_dir("repair_args");
+    let (_dir, dir) = work_dir();
     std::fs::write(dir.join("a.txt"), "hello-repair").unwrap();
 
     let provider = Arc::new(MockProvider::new(vec![
@@ -645,8 +645,6 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
         result.contains("[hint]") && result.contains("正确用法"),
         "执行后应附正确用法提示: {result}"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 名字兼容层：模型调 read（别名）给单数 path → 入口映射成 read_file、
@@ -654,7 +652,7 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
 /// 回归实拍「read 不在当前 agent 可用集合」——此前只有最近邻建议，不执行
 #[tokio::test(flavor = "multi_thread")]
 async fn aliased_tool_name_and_args_execute_with_hint() {
-    let dir = work_dir("alias_tool");
+    let (_dir, dir) = work_dir();
     std::fs::write(dir.join("a.txt"), "hello-alias").unwrap();
 
     let provider = Arc::new(MockProvider::new(vec![
@@ -696,8 +694,6 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
         result.contains("[hint]") && result.contains("read_file"),
         "执行后应回灌规范名说明: {result}"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 中断后的队列契约：「等本轮结束」的消息由新一轮接力投递。
@@ -706,7 +702,7 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
 /// 中断在到达它之前就退出了
 #[tokio::test(flavor = "multi_thread")]
 async fn queued_next_turn_input_is_delivered_after_abort() {
-    let dir = work_dir("abort_queue");
+    let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![
         // 第一轮跑得久一点，留出「运行中排队 + 中断」的窗口
         Step::Sleep(Duration::from_millis(400), "第一轮".into()),
@@ -750,15 +746,13 @@ async fn queued_next_turn_input_is_delivered_after_abort() {
         session.queued_inputs().await.is_empty(),
         "排队消息已投递，队列应清空"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 超窗兜底：建立即报超长 → 填账 + 压缩 → 重发一次成功。
 /// 先预热三轮把上下文撑过 compact 的最小消息数（keep_tail=4）
 #[tokio::test(flavor = "multi_thread")]
 async fn context_overflow_recovers_via_compaction() {
-    let dir = work_dir("overflow");
+    let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![
         Step::Text("第一轮".into()),
         Step::Text("第二轮".into()),
@@ -792,15 +786,13 @@ async fn context_overflow_recovers_via_compaction() {
     );
     // 3 轮预热 + 首败 + 压缩重发
     assert_eq!(provider.call_count(), 5, "应压缩后重发一次");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 断流保全：吐出部分文本后流断 → 部分内容落盘为 assistant 消息，
 /// 轮次以可恢复错误收尾（不自动重放）
 #[tokio::test(flavor = "multi_thread")]
 async fn broken_stream_preserves_partial_output() {
-    let dir = work_dir("broken");
+    let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![Step::BrokenStream(
         "部分内容".into(),
     )]));
@@ -825,14 +817,12 @@ async fn broken_stream_preserves_partial_output() {
         !messages.is_empty(),
         "已产出的部分文本应落盘（search 查得到）"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 预算熔断：单次 Run token 预算超限 → 本轮暂停且提示可操作
 #[tokio::test(flavor = "multi_thread")]
 async fn budget_stops_the_run() {
-    let dir = work_dir("budget");
+    let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![
         Step::Text("第一段".into()),
         Step::Text("第二段".into()),
@@ -854,8 +844,6 @@ async fn budget_stops_the_run() {
     let (_, _, error) = drain_until_settled(&mut events, 15).await;
     let err = error.expect("超预算应暂停");
     assert!(err.contains("预算"), "错误应说明预算: {err:?}");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 会话快照必须携带上下文占用：TUI 的 ctx% 在重订阅（断线恢复 / 事件滞后
@@ -863,7 +851,7 @@ async fn budget_stops_the_run() {
 /// （中断一轮后紧跟一次重订阅即会现形）
 #[tokio::test(flavor = "multi_thread")]
 async fn snapshot_carries_context_usage() {
-    let dir = work_dir("usage_snapshot");
+    let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
@@ -884,8 +872,6 @@ async fn snapshot_carries_context_usage() {
         snap.usage
     );
     assert!(snap.usage.context_max > 0, "快照应携带上下文预算");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 同一 request_id 投递两次只处理一次：只起一轮、上下文里只有一份。
@@ -897,7 +883,7 @@ async fn snapshot_carries_context_usage() {
 async fn duplicate_request_id_is_delivered_once() {
     use wem_protocol::wire::agent::message::MessageKind;
 
-    let dir = work_dir("duplicate_request");
+    let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
     let hub = build_hub(provider.clone());
     let id = new_session(&hub, &dir);
@@ -967,8 +953,6 @@ async fn duplicate_request_id_is_delivered_once() {
         ),
         "已处理完的 request_id 重试应报重复: {retry:?}"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// 子 agent 在等后台任务时可以结束本轮并回 Idle。
@@ -998,7 +982,7 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
         Step::Text("后台任务已启动，等它跑完".into()),
     ]));
     let hub = build_hub(provider.clone());
-    let dir = work_dir("sub_waits_on_background");
+    let (_dir, dir) = work_dir();
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).expect("session");
     let sub_id = session
@@ -1039,5 +1023,4 @@ async fn sub_agent_may_end_run_while_waiting_on_background_task() {
 
     // 收尾：销毁会话才能真正取消子 agent 的后台命令（abort 只取消主 agent 当前轮，碰不到它）
     assert!(hub.destroy_session(&id).await, "会话应可销毁");
-    std::fs::remove_dir_all(&dir).ok();
 }

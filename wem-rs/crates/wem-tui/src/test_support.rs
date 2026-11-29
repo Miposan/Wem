@@ -111,6 +111,8 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
     let mut app = App::new(
         daemon,
         "test".into(),
+        // 工作目录只是「当前文件夹」的标识（自定义命令的锚点、会话归属、状态栏
+        // 显示），测试不往它里面落文件，所以借系统临时目录即可，不必为它管生命周期
         std::env::temp_dir(),
         start_in_session_picker,
     )

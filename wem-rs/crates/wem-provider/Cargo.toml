@@ -38,3 +38,7 @@ chrono = "0.4"
 # 图片物化：base64 编码 + 超限缩放重编码（只带编解码器，不带 GUI 等默认特性）
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+[dev-dependencies]
+# 测试辅助：图片物化测试要真实文件，用独占临时目录并随测试结束清理
+tempfile = "3"

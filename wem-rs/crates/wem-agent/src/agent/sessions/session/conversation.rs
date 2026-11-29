@@ -468,9 +468,8 @@ mod tests {
             "已经改完",
         ))?;
 
-        let dir = std::env::temp_dir().join(format!("wem_rewind_bind_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.txt");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let file = dir.path().join("a.txt");
         std::fs::write(&file, "original").unwrap();
 
         let store = crate::agent::snapshots::SnapshotStore::new(&id);
@@ -510,7 +509,6 @@ mod tests {
             .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "changed");
 
-        std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
         Ok(())
     }

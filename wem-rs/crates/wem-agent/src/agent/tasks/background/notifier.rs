@@ -141,8 +141,10 @@ mod tests {
             .take_receiver()
             .await
             .expect("测试注册表应有接收端");
-        let dir = std::env::temp_dir().join(format!("wem-silence-{}", uuid::Uuid::new_v4()));
-        let output = Arc::new(AsyncMutex::new(OutputState::new(dir.join("out.txt"))));
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let output = Arc::new(AsyncMutex::new(OutputState::new(
+            dir.path().join("out.txt"),
+        )));
         let silence = std::time::Duration::from_millis(60);
         let _ticker = BackgroundTicker::start_with(
             silence,

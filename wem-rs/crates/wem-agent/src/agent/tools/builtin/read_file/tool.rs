@@ -192,10 +192,9 @@ mod tests {
     /// 不标；一个调用里混着普通文件时也不算——那段正文不是某份落盘内容的副本
     #[tokio::test]
     async fn reading_a_session_artifact_is_marked_and_a_plain_file_is_not() {
-        let dir = std::env::temp_dir().join(format!("wem_read_artifact_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("plain.txt"), "hello\n").unwrap();
-        let ctx = test_support::test_ctx(&dir);
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        std::fs::write(dir.path().join("plain.txt"), "hello\n").unwrap();
+        let ctx = test_support::test_ctx(dir.path());
         // 与生产同一条路落一份 artifact：路径落在本会话的 session_dir/tools 下
         let mut spilled = ToolResult::ok("x".repeat(100));
         spilled.spill(&ctx.ident.session_id).await;
@@ -230,19 +229,17 @@ mod tests {
         );
 
         let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.session_id)).await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 缺省分页：一趟读满 DEFAULT_MAX_LINES 行，并写明续读方式（超限不静默截断）
     #[tokio::test]
     async fn default_paging_reads_one_batch_and_tells_how_to_continue() {
-        let dir = std::env::temp_dir().join(format!("wem_read_page_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let total = DEFAULT_MAX_LINES + 10;
         let body: String = (1..=total).map(|line| format!("line {line}\n")).collect();
-        std::fs::write(dir.join("big.txt"), body).unwrap();
+        std::fs::write(dir.path().join("big.txt"), body).unwrap();
 
-        let ctx = test_support::test_ctx(&dir);
+        let ctx = test_support::test_ctx(dir.path());
         let result = FileRead
             .execute(serde_json::json!({"files": [{"path": "big.txt"}]}), &ctx)
             .await;
@@ -261,19 +258,17 @@ mod tests {
             result.content
         );
         assert_eq!(result.content.lines().count(), DEFAULT_MAX_LINES + 1);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 二进制落盘产物（save_binary 的图片）与文本产物同住一个目录：图片仍走图片
     /// 通道，不能被按字符范围当正文读成一坨乱码
     #[tokio::test]
     async fn binary_artifact_still_goes_through_the_image_channel() {
-        let mut ctx = test_support::test_ctx(&std::env::temp_dir());
+        let (_work_dir, mut ctx) = test_support::test_ctx_in_temp_dir();
         ctx.ident.session_id = format!("artifact-image-{}", uuid::Uuid::new_v4().simple());
-        let dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("shot.png");
+        let tools_dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
+        std::fs::create_dir_all(&tools_dir).unwrap();
+        let path = tools_dir.join("shot.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
 
         let result = FileRead

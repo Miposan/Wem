@@ -283,9 +283,8 @@ mod tests {
     /// verify 仍然放行——「自己编辑过的文件自己应该知道」跨重启成立
     #[test]
     fn persistence_survives_restart() {
-        let dir = std::env::temp_dir().join(format!("wem_tracker_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = dir.join("file_tracker.json");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let store = dir.path().join("file_tracker.json");
 
         let first = FileReadTracker::persistent_at(store.clone());
         let cwd = Path::new("/work");
@@ -303,7 +302,5 @@ mod tests {
             second.verify("main", &path, cwd, 12, 200),
             Err(VerifyError::Modified { .. })
         ));
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

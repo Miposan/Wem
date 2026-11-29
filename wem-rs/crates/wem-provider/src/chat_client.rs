@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn image_projection_vision_on_off() {
-        let path = crate::test_support::write_test_png("wem_test_chat.png");
+        let (_dir, path) = crate::test_support::write_test_png("wem_test_chat.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
@@ -630,7 +630,7 @@ mod tests {
     #[test]
     fn tool_result_image_split_to_user_message() {
         // 工具结果里的图片：文字进 role:tool（字符串），图拆相邻 user 消息发
-        let path = crate::test_support::write_test_png("wem_test_chat_tool.png");
+        let (_dir, path) = crate::test_support::write_test_png("wem_test_chat_tool.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
@@ -660,7 +660,7 @@ mod tests {
         // 同一轮双工具结果（配对铁律：合并在一条 user 消息），第一个带图：
         // 图片消息必须排在全部 tool 消息之后——OpenAI 严格校验 assistant(tool_calls)
         // 后紧跟 tool 消息，中间插 user 会 400
-        let path = crate::test_support::write_test_png("wem_test_chat_multi.png");
+        let (_dir, path) = crate::test_support::write_test_png("wem_test_chat_multi.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![

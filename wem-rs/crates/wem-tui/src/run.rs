@@ -199,8 +199,17 @@ pub async fn run(
     let mut last_plain_at: Option<std::time::Instant> = None;
     let mut burst_hold_since: Option<std::time::Instant> = None;
     // 输入延迟追踪（opt-in）：read → 主循环处理 → 帧提交三段各自多长。
-    // 用来区分「终端/输入法慢」还是「我们处理慢」，日志写临时目录
+    // 用来区分「终端/输入法慢」还是「我们处理慢」
     let trace_input = std::env::var("WEM_TUI_TRACE_INPUT").is_ok_and(|v| v == "1");
+    // 运行期产物，落系统临时目录且不清：留给人事后分析。文件名带启动时刻与
+    // 进程号，一次运行一份——两次运行的按键延迟不会串进同一份日志
+    let trace_path = trace_input.then(|| {
+        std::env::temp_dir().join(format!(
+            "wem-input-trace-{}-{}.log",
+            chrono::Local::now().format("%Y%m%d-%H%M%S"),
+            std::process::id()
+        ))
+    });
     let mut pending_key_at: Option<std::time::Instant> = None;
     let mut key_handled_at: Option<std::time::Instant> = None;
     let mut prev_key_read_at: Option<std::time::Instant> = None;
@@ -432,7 +441,9 @@ pub async fn run(
             // 外加「距上一键到达的间隔」（gap）——输入法一次上屏多个字时，
             // gap 大 = 字是终端/输入法侧一个个送来的（代码无解）；gap 小
             // 而 total 大 = 我们自己慢
-            if trace_input && let Some(read_at) = pending_key_at.take() {
+            if let Some(trace_path) = &trace_path
+                && let Some(read_at) = pending_key_at.take()
+            {
                 let now = std::time::Instant::now();
                 let handle_at = key_handled_at.take().unwrap_or(now);
                 let gap = prev_key_read_at
@@ -449,7 +460,7 @@ pub async fn run(
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
-                    .open(std::env::temp_dir().join("wem-input-trace.log"))
+                    .open(trace_path)
                 {
                     let _ = std::io::Write::write_all(&mut f, line.as_bytes());
                 }

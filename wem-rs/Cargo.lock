@@ -4381,6 +4381,7 @@ dependencies = [
  "serde_path_to_error",
  "sherpa-onnx",
  "similar",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
@@ -4425,6 +4426,7 @@ name = "wem-db"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "tempfile",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -4452,6 +4454,9 @@ dependencies = [
 [[package]]
 name = "wem-layout"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "wem-primitives"
@@ -4485,6 +4490,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -4508,6 +4514,7 @@ dependencies = [
  "serde_json",
  "similar",
  "syntect",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "unicode-width",

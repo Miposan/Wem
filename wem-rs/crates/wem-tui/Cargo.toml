@@ -54,3 +54,5 @@ similar = "2"
 wem-agent = { path = "../wem-agent" }
 # 测试的模型路由与端点参数（内核运行时用它装配）
 wem-provider = { path = "../wem-provider" }
+# 测试落盘用独占临时目录：随作用域删除，不在系统临时目录里留固定名字的垃圾
+tempfile = "3"

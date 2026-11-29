@@ -105,8 +105,8 @@ mod tests {
     /// 目录链：有 .git 时截到仓库根（浅→深排序）；无 .git 只取自身
     #[test]
     fn chain_dirs_respects_repo_root() {
-        let base = std::env::temp_dir().join("wem_pdoc_chain");
-        let root = base.join("proj");
+        let base = tempfile::tempdir().expect("系统临时目录不可用");
+        let root = base.path().join("proj");
         let sub = root.join("crates").join("core");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -115,18 +115,16 @@ mod tests {
         assert_eq!(chain, vec![root.clone(), root.join("crates"), sub.clone()]);
 
         // 无 .git：只取自身
-        let plain = std::env::temp_dir().join("wem_pdoc_plain");
+        let plain = base.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(chain_dirs(&plain), vec![plain.clone()]);
-
-        std::fs::remove_dir_all(&base).ok();
-        std::fs::remove_dir_all(&plain).ok();
     }
 
     /// 合并：深目录靠后、来源标注、总量截断
     #[tokio::test]
     async fn load_merges_with_source_headers() {
-        let root = std::env::temp_dir().join("wem_pdoc_merge");
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let root = dir.path();
         let sub = root.join("src");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(&sub).unwrap();
@@ -138,7 +136,5 @@ mod tests {
         let sub_pos = merged.find("sub rules").expect("含子目录规则");
         assert!(root_pos < sub_pos, "深者靠后: {merged}");
         assert!(merged.contains("AGENTS.md"), "带来源标注");
-
-        std::fs::remove_dir_all(&root).ok();
     }
 }

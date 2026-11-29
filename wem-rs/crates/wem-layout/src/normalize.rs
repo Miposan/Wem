@@ -29,12 +29,10 @@ mod tests {
     /// 规范化剥掉 verbatim 前缀（Windows canonicalize 会带上它）
     #[test]
     fn normalize_strips_verbatim_prefix() {
-        let base = std::env::temp_dir().join(format!("wem_norm_{}", std::process::id()));
-        std::fs::create_dir_all(&base).unwrap();
-        let n = normalize_folder(&base);
+        let base = tempfile::tempdir().expect("系统临时目录不可用");
+        let n = normalize_folder(base.path());
         let s = n.to_string_lossy();
         assert!(!s.starts_with(UNC_PREFIX), "verbatim 前缀应被剥掉: {s}");
-        assert!(n.ends_with(base.file_name().unwrap()));
-        std::fs::remove_dir_all(&base).ok();
+        assert!(n.ends_with(base.path().file_name().unwrap()));
     }
 }

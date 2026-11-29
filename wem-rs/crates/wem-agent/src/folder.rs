@@ -63,8 +63,8 @@ mod tests {
     /// 临时目录里造 dir/sub/leaf，在 sub 放 .git，验证 leaf 向上命中 sub
     #[test]
     fn finds_root_upward() {
-        let base = std::env::temp_dir().join(format!("wem_proj_{}", std::process::id()));
-        let sub = base.join("sub");
+        let base = tempfile::tempdir().expect("系统临时目录不可用");
+        let sub = base.path().join("sub");
         let leaf = sub.join("leaf").join("deep");
         std::fs::create_dir_all(&leaf).unwrap();
         std::fs::create_dir_all(sub.join(".git")).unwrap();
@@ -73,18 +73,16 @@ mod tests {
         // marker 上面的目录不被越过：base 不含 .git，从 base 出发返回 base 自身
         std::fs::remove_dir_all(sub.join(".git")).unwrap();
         assert_eq!(repo_root(&leaf), leaf);
-        std::fs::remove_dir_all(&base).ok();
     }
 
     /// worktree 的 .git 是文件，同样算 marker
     #[test]
     fn git_file_marker_counts() {
-        let base = std::env::temp_dir().join(format!("wem_proj_file_{}", std::process::id()));
-        let sub = base.join("wt");
+        let base = tempfile::tempdir().expect("系统临时目录不可用");
+        let sub = base.path().join("wt");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join(".git"), "gitdir: ../.git/worktrees/wt\n").unwrap();
         assert_eq!(repo_root(&sub), sub);
-        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

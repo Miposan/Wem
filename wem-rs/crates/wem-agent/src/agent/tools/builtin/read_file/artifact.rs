@@ -84,16 +84,18 @@ mod tests {
     use super::*;
     use crate::agent::tools::test_support;
 
-    /// 在会话落盘目录里造一份 artifact，返回（上下文，路径）
-    fn artifact_file(body: &str) -> (ToolContext, std::path::PathBuf) {
-        let mut ctx = test_support::test_ctx(&std::env::temp_dir());
+    /// 在会话落盘目录里造一份 artifact，返回（工作目录，上下文，路径）。
+    /// 工作目录由调用方绑到变量上活到用例结尾
+    fn artifact_file(body: &str) -> (tempfile::TempDir, ToolContext, std::path::PathBuf) {
+        let work_dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let mut ctx = test_support::test_ctx(work_dir.path());
         // 独占一个会话号：同一进程里别的用例也用 test_ctx（它们会清理自己的会话目录）
         ctx.ident.session_id = format!("artifact-range-{}", uuid::Uuid::new_v4().simple());
-        let dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("spilled.txt");
+        let tools_dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
+        std::fs::create_dir_all(&tools_dir).unwrap();
+        let path = tools_dir.join("spilled.txt");
         std::fs::write(&path, body).unwrap();
-        (ctx, path)
+        (work_dir, ctx, path)
     }
 
     /// 按字符范围续读：读回的就是那一段，尾注给出总长与下一次的 offset，
@@ -102,7 +104,7 @@ mod tests {
     async fn ranged_read_returns_the_slice_and_the_next_offset() {
         // 前 5 个字符单字节、后 5 个字符三字节：字节范围与字符范围在边界上必然不同
         let body = format!("{}{}", "a".repeat(5), "中".repeat(5));
-        let (ctx, path) = artifact_file(&body);
+        let (_work_dir, ctx, path) = artifact_file(&body);
 
         let section = read_artifact(&ctx, &path, Some(4), Some(3)).await.unwrap();
 
@@ -122,7 +124,7 @@ mod tests {
     /// 免得续读建议原地打转
     #[tokio::test]
     async fn out_of_range_offset_and_zero_limit_still_guide_the_model() {
-        let (ctx, path) = artifact_file("0123456789");
+        let (_work_dir, ctx, path) = artifact_file("0123456789");
 
         let past_end = read_artifact(&ctx, &path, Some(11), None).await.unwrap();
         assert_eq!(past_end.text, "(empty range: artifact has 10 chars)\n");

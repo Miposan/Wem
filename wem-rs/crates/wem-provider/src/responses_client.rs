@@ -787,7 +787,7 @@ mod tests {
     }
     #[test]
     fn image_message_vision_on_off() {
-        let path = crate::test_support::write_test_png("wem_test_responses.png");
+        let (_dir, path) = crate::test_support::write_test_png("wem_test_responses.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
@@ -815,7 +815,7 @@ mod tests {
     #[test]
     fn tool_result_image_split_to_user_message() {
         // 工具结果图片：output 只装文字，图拆相邻 user 消息（function_call_output 塞不进图）
-        let path = crate::test_support::write_test_png("wem_test_responses_tool.png");
+        let (_dir, path) = crate::test_support::write_test_png("wem_test_responses_tool.png");
         let msgs = vec![ProviderMessage::tool_result_blocks(
             "call_1",
             vec![
@@ -836,7 +836,7 @@ mod tests {
     fn multi_tool_round_images_flush_after_all_outputs() {
         // 同一轮双工具结果，第一个带图：图片 user 消息必须在全部
         // function_call_output 之后（output 要紧跟对应的 function_call）
-        let path = crate::test_support::write_test_png("wem_test_resp_multi.png");
+        let (_dir, path) = crate::test_support::write_test_png("wem_test_resp_multi.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![
