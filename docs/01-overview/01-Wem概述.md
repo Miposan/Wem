@@ -86,9 +86,9 @@ Wem 里和「路径」有关的概念只有两个，它们互不相干。
 
 一个文件夹可以只是文件夹，也可以同时是工作空间。打开一个文件夹，不要求它初始化过；在一个文件夹里初始化工作空间，也不要求界面正开着它。
 
-### 五、代码分成九块，依赖只朝一个方向
+### 五、代码分成十块，依赖只朝一个方向
 
-内核、协议和终端界面的代码分成九个 crate。依赖只有一个方向：下层不知道上层。
+内核、协议和终端界面的代码分成十个 crate。依赖只有一个方向：下层不知道上层。
 
 ```mermaid
 flowchart TB
@@ -96,10 +96,11 @@ flowchart TB
     wem --> daemon["wem-daemon<br/>内核"]
     daemon --> agent["wem-agent<br/>会话、循环、工具"]
     daemon --> provider["wem-provider<br/>模型接入"]
-    daemon --> knowledge["wem-knowledge<br/>文档包、索引、工作空间"]
+    daemon --> knowledge["wem-knowledge<br/>文档领域语义、索引、工作空间"]
     agent --> provider
     agent --> db["wem-db<br/>SQLite 连接"]
     knowledge --> db
+    knowledge --> doc["wem-doc<br/>文档内核"]
     agent --> protocol["wem-protocol<br/>报文形状、配置文件形状"]
     knowledge --> protocol
     daemon --> protocol
@@ -112,17 +113,18 @@ flowchart TB
     wem --> layout
 ```
 
-| crate             | 里面是什么                                                               | 为什么单独成一块                                  | 里面不该出现                 |
-| ----------------- | ------------------------------------------------------------------------ | ------------------------------------------------- | ---------------------------- |
-| `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态               | 这台机器上的约定，agent、daemon、tui 三家同一份   | 任何依赖                     |
-| `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）                 | 它是两边的接口，在最底下                          | 任何一端的实现与规则         |
-| `wem-db`        | SQLite 的连接和公共设置                                                  | 会话库和知识库的索引库都要它，不在两边各写一份    | 表和表里的业务               |
-| `wem-provider`  | 三家 wire 的投影与解析、用量归一、模型路由、重试退避                     | 它是唯一和外面发请求的地方，换协议不动内核        | agent 内核、产品配置、数据库 |
-| `wem-agent`     | 会话、循环、上下文、工具、权限、钩子、后台任务，以及会话库的表           | 内核里最大的一块，自成体系                        | 知识库、daemon、界面         |
-| `wem-knowledge` | 文档包的格式、索引、工作空间、块操作                                     | 知识库是另一条能力，不依赖 agent                  | agent、daemon、界面          |
-| `wem-daemon`    | 把上面各部分装配起来，对外开 WebSocket 和 HTTP。配置和热重载也在这里     | 它认识所有人，别人不认识它                        | 对话怎么跑、文档怎么存的细节 |
-| `wem-tui`       | 终端界面                                                                 | 界面只依赖接口。测试时借 agent 在内存里起一个内核 | 内核的实现                   |
-| `wem`           | 可执行文件                                                               | 只做启动、初始化和命令分发                        | 除启动和分发以外的任何事     |
+| crate           | 里面是什么                                      | 为什么单独成一块                        | 里面不该出现            |
+| --------------- | ------------------------------------------ | ------------------------------- | ----------------- |
+| `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态              | 这台机器上的约定，agent、daemon、tui 三家同一份 | 任何依赖              |
+| `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）      | 它是两边的接口，在最底下                    | 任何一端的实现与规则        |
+| `wem-db`        | SQLite 的连接和公共设置                            | 会话库和知识库的索引库都要它，不在两边各写一份         | 表和表里的业务           |
+| `wem-provider`  | 三家 wire 的投影与解析、用量归一、模型路由、重试退避              | 它是唯一和外面发请求的地方，换协议不动内核           | agent 内核、产品配置、数据库 |
+| `wem-agent`     | 会话、循环、上下文、工具、权限、钩子、后台任务，以及会话库的表            | 内核里最大的一块，自成体系                   | 知识库、daemon、界面     |
+| `wem-doc`       | 文档内核：wemd 的解析与写回、块级操作与并发提交（块版本、占位、按提交撤销）   | 一篇文档的格式与块操作只有一份实现，知识库和将来的编辑入口共用 | 知识库、agent、界面      |
+| `wem-knowledge` | 知识库的领域语义与索引：块树、编辑规则、从包算出的索引行、工作空间          | 知识库是另一条能力，不依赖 agent             | agent、daemon、界面   |
+| `wem-daemon`    | 把上面各部分装配起来，对外开 WebSocket 和 HTTP。配置和热重载也在这里 | 它认识所有人，别人不认识它                   | 对话怎么跑、文档怎么存的细节    |
+| `wem-tui`       | 终端界面                                       | 界面只依赖接口。测试时借 agent 在内存里起一个内核    | 内核的实现             |
+| `wem`           | 可执行文件                                      | 只做启动、初始化和命令分发                   | 除启动和分发以外的任何事      |
 
 在下层的文件里搜上层类型名，搜到就是越界。
 
@@ -136,16 +138,16 @@ flowchart TB
 
 从下往上一共八层，每层只认识它下面的层。
 
-| 层       | 家                                                                                                                | 里面怎么分                                                                                                                    |
-| -------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| 界面     | `wem-tui`、`wem-web`、`wem-vscode`                                                                          | 终端：`run.rs` 是循环，`app/` 是状态，`ui/` 是画面。桌面端：`api/` 连内核，`stores/` 是状态，`components/` 是画面 |
-| 接入     | `wem-daemon/src/api/`（`server.rs` 也在里面）                                                                   | 收请求、解参数、翻译结果和错误                                                                                                 |
-| 应用     | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、settings）     | 一个用例一个入口                                                                                                               |
-| 执行     | `wem-agent/src/agent/runtime/`                                                                                  | 一轮怎么跑                                                                                                                    |
-| 领域     | `wem-agent/src/agent/` 下 permission、hooks、context、tasks、tools；`wem-knowledge/src/editing/`        | 规则和状态，一个能力一个目录                                                                                                  |
-| 基础设施 | `wem-provider`；`wem-agent/src/agent/` 下 shell；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/`   | 存、取、发请求、起进程                                                                                                        |
-| 共用     | `wem-agent/src/agent/` 顶层的几个文件                                                                           | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                                      |
-| 接口     | `wem-protocol`、`wem-db`                                                                                      | 协议两面：`wire/` 是报文形状（域里按概念分文件，不属于任何一域的放顶层），`settings/` 是整份 wem.json 的形状                  |
+| 层    | 家                                                                                                                  | 里面怎么分                                                                               |
+| ---- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| 界面   | `wem-tui`、`wem-web`、`wem-vscode`                                                                                   | 终端：`run.rs` 是循环，`app/` 是状态，`ui/` 是画面。桌面端：`api/` 连内核，`stores/` 是状态，`components/` 是画面 |
+| 接入   | `wem-daemon/src/api/`（`server.rs` 也在里面）                                                                            | 收请求、解参数、翻译结果和错误                                                                     |
+| 应用   | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、settings）                | 一个用例一个入口                                                                            |
+| 执行   | `wem-agent/src/agent/runtime/`                                                                                     | 一轮怎么跑                                                                               |
+| 领域   | `wem-agent/src/agent/` 下 permission、hooks、context、tasks、tools；`wem-knowledge/src/editing/`                         | 规则和状态，一个能力一个目录                                                                      |
+| 基础设施 | `wem-provider`；`wem-doc`；`wem-agent/src/agent/` 下 shell；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/` | 存、取、发请求、起进程                                                                         |
+| 共用   | `wem-agent/src/agent/` 顶层的几个文件                                                                                     | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                        |
+| 接口   | `wem-protocol`、`wem-db`                                                                                            | 协议两面：`wire/` 是报文形状（域里按概念分文件，不属于任何一域的放顶层），`settings/` 是整份 wem.json 的形状               |
 
 一个请求从接入进来，穿过应用、领域，到基础设施再回去。接入只解参数、调应用层、翻译结果；一个用例只有一个入口，在应用层；领域要用外面的东西走接口，实现留在基础设施。
 
@@ -158,7 +160,7 @@ flowchart TB
 ```
 Wem/
 ├── wem-rs/          内核、接口、终端界面：一个 Rust 工作区
-│   ├── crates/       九个 crate
+│   ├── crates/       十个 crate
 │   └── scripts/      从接口生成两个前端的类型，并检查有没有落后
 ├── wem-web/         桌面端
 ├── wem-vscode/      VSCode 插件
@@ -257,12 +259,30 @@ wem-rs/crates/wem-agent/src/
 └── folder.rs         文件夹与 git：仓库根、名字、状态
 ```
 
+#### 文档内核：wem-doc
+
+一篇 wemd 文档的对象模型、读写与块级操作。只认识文档与字节：不认识知识库、agent、界面、索引库，也不做搜索。知识库依赖它，反过来不行。文件里认不出的东西（块类型、字段、别的工具写进来的 zip 条目和清单键）一律原样带着走。
+
+```
+wem-rs/crates/wem-doc/src/
+├── document.rs       文档对象：块表、ID 到位置的映射、按 ID 或位置取块、标题大纲
+├── block.rs          块与块的类型、属性，含认不出的类型和字段
+├── archive.rs        zip 外壳：条目的读写，同一组条目打出来字节完全相同
+├── manifest.rs       清单：格式版本与正文条目名，多余的键原样留着
+├── body.rs           正文：块树的文本形式，读成块树、写成规范形式
+├── parse.rs          字节到文档：清单、正文、资源，认不出的条目原样留在文档里
+├── write.rs          文档到字节，写文件时原子替换
+├── edit.rs           一次提交一组操作：块级版本号、整批生效或整批退回、按提交撤销
+└── reserve.rs        子树占位：动手前先声明要改的子树
+```
+
 #### 知识库：wem-knowledge
 
 ```
 wem-rs/crates/wem-knowledge/src/
-├── wemd/             格式。body 是块树，manifest 是清单，assets 是资源，
-│                     archive 是压缩外壳，package 把它们拼成读和写，id 是身份
+├── tree/             领域模型。文档、块、块的属性、块的类型（文件里的那份同形结构在 wem-doc）
+├── wemd/             包。格式的读写在 wem-doc，这里做文件与块树之间的换算、资源的内容
+│                     哈希（assets）、身份（id），package 是一篇文档的文件表示
 ├── index/            索引。rows 从一个包算出索引行，schema 是表，store 是读写
 ├── editing/          领域。ops 是块的四个操作，rules 是每种块类型的规则
 └── workspace/        应用。open 是初始化和打开，scan 是扫描，documents 是一篇的读与改，
