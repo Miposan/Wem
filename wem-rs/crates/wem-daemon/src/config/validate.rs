@@ -1,20 +1,12 @@
-//! wem.json 里取值的合法性 —— 落盘之前把非法输入退回表单
+//! wem.json 里取值的合法性，与「这个值是不是打码值」——都在落盘之前判定
 //!
-//! 为什么在这里而不在契约层：规则属于写文件的那一端。非法输入必须在这个进程里
+//! 为什么在这里而不在接口层：规则属于写文件的那一端。非法输入必须在这个进程里
 //! 被拦下（写进文件后连接时才炸，用户只看得到「连不上」），而形状本身（哪些字段
 //! 可以写）才是两端共享的，在 wem_protocol::settings。
 
-use wem_protocol::settings::McpServerConfig;
+use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig};
 
-/// MCP server 列表的合法性。写配置前调用：非法输入在落盘之前退回表单，
-/// 而不是写进文件后连接时才炸（那时用户只看得到「连不上」）。
-///
-/// 每条规则各有它挡的东西：名字空 → 工具名拼不出归属；名字含 __ 或 : → 工具名
-/// 是 mcp__{server}__{tool}、来源标识是 mcp:{server}，分隔符出现在 server 名里
-/// 就反推不了是哪个 server（agent.mcp.status 的失败原因会挂到别人的键上）；
-/// 既没 url 也没 command → 两种形态都建不了连接；头名不合 token 规则 → HTTP
-/// 客户端会拒收整条请求；env 名不合同一条规则 → 表单的 KEY=VALUE 行切不出键名，
-/// 子进程也未必收得下
+/// 每条规则挡什么写在它的报错文案里，用户看得见的那一份才是唯一的一份。
 pub(crate) fn validate_mcp_servers(servers: &[McpServerConfig]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for server in servers {
@@ -105,6 +97,15 @@ fn is_token_name(name: &str) -> bool {
                         | b'~'
                 )
         })
+}
+
+// ─── 打码值 ─────────────────────────────────────────────────────
+
+/// 是否为打码值（未修改的回传形态）。前缀是两端约定——前端把 *** 开头的值原样
+/// 传回表示没改动，常量住在 wem_protocol::settings::secrets；判定只有 daemon
+/// 用得上，跟打码与还原（api/methods/secrets）一起留在写文件的这一端
+pub(crate) fn is_masked_key(key: &str) -> bool {
+    key.starts_with(MASKED_KEY_PREFIX)
 }
 
 #[cfg(test)]

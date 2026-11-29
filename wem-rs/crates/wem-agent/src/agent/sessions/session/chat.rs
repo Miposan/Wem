@@ -7,11 +7,11 @@
 
 use std::sync::Arc;
 
-use wem_primitives::MessageSender;
+use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::MessageSender;
 use wem_protocol::settings::main_agent_key;
 use wem_protocol::wire::agent::event::AgentEvent;
 use wem_protocol::wire::agent::kind::MAIN_AGENT_ID;
-use wem_protocol::wire::agent::message::Message;
 use wem_protocol::wire::agent::run::QueuedInput;
 
 use crate::agent::ledger::InputCommand;
@@ -125,19 +125,19 @@ impl Session {
         &self,
         user_msg: String,
         attachments: &[String],
-    ) -> Option<Message> {
+    ) -> Option<LedgerMessage> {
         if attachments.is_empty() {
-            return (!user_msg.trim().is_empty()).then_some(Message::user(user_msg));
+            return (!user_msg.trim().is_empty()).then_some(LedgerMessage::user(user_msg));
         }
         let paths = self.materialize_uploads(attachments).await;
-        let mut content: Vec<wem_primitives::ContentBlock> = Vec::new();
+        let mut content: Vec<wem_provider::ContentBlock> = Vec::new();
         if !user_msg.trim().is_empty() {
-            content.push(wem_primitives::ContentBlock::Text { text: user_msg });
+            content.push(wem_provider::ContentBlock::Text { text: user_msg });
         }
         for p in paths {
-            content.push(wem_primitives::ContentBlock::Image { path: p });
+            content.push(wem_provider::ContentBlock::Image { path: p });
         }
-        (!content.is_empty()).then_some(Message::user_blocks(
+        (!content.is_empty()).then_some(LedgerMessage::user_blocks(
             MessageSender::new(MessageSender::USER),
             content,
         ))
@@ -162,7 +162,7 @@ impl Session {
             else {
                 continue;
             };
-            if wem_primitives::ContentBlock::image_media_type(&src.to_string_lossy()).is_none() {
+            if wem_provider::ContentBlock::image_media_type(&src.to_string_lossy()).is_none() {
                 continue;
             }
             let dst = dir.join(format!("{}.{}", uuid::Uuid::new_v4().simple(), ext));

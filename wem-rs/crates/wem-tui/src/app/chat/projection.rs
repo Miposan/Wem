@@ -10,8 +10,8 @@
 //! 任务完成通知实时不显示、重启后冒出来。显示决策收敛到这里之后，
 //! 这类漂移在结构上不可能再发生。
 
-use wem_primitives::{ContentBlock, MessageSender};
 use wem_protocol::wire::agent::message::{Message, MessageKind};
+use wem_protocol::{ContentBlock, MessageSender};
 
 use super::ChatEntry;
 

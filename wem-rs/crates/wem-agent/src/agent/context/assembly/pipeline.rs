@@ -10,7 +10,7 @@
 //! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
 //! Provider 客户端只消费这份冻结产物。
 
-use wem_protocol::wire::agent::message::Message;
+use crate::agent::ledger::LedgerMessage;
 
 use super::composer::{self, CompositionInput};
 use super::environment::collect_environment;
@@ -34,7 +34,7 @@ pub(crate) async fn preview(
     } = req;
 
     let mut environment_section = String::new();
-    let mut inject: Vec<Message> = Vec::new();
+    let mut inject: Vec<LedgerMessage> = Vec::new();
     let preview_policy = cm.policy_for(&agent_config);
     if preview_policy.include_environment {
         let env =
@@ -44,7 +44,7 @@ pub(crate) async fn preview(
                 environment_section = format!("\n\n{}", env.initial_section());
             }
             EnvironmentDelta::Changed(update) => {
-                inject.push(Message::environment(update));
+                inject.push(LedgerMessage::environment(update));
             }
             EnvironmentDelta::Unchanged => {}
         }
@@ -123,7 +123,7 @@ pub(crate) async fn assemble(
     // 变化 → 注入区（MessageKind::Environment，不写日志——
     // 环境是当前状态不是历史事实，旧值没有理由占账本）
     let mut environment_section = String::new();
-    let mut inject: Vec<Message> = Vec::new();
+    let mut inject: Vec<LedgerMessage> = Vec::new();
     if cm.policy().include_environment {
         let env =
             collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster()).await;
@@ -132,7 +132,7 @@ pub(crate) async fn assemble(
                 environment_section = format!("\n\n{}", env.initial_section());
             }
             EnvironmentDelta::Changed(update) => {
-                inject.push(Message::environment(update));
+                inject.push(LedgerMessage::environment(update));
             }
             EnvironmentDelta::Unchanged => {}
         }
@@ -267,7 +267,7 @@ pub(crate) async fn assemble(
 
 fn compose_current(
     cm: &ContextManager,
-    inject: &[Message],
+    inject: &[LedgerMessage],
     system: &str,
     runtime: &str,
     tool_set: &crate::agent::tools::AgentToolSet,
@@ -291,11 +291,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use crate::agent::ledger::MessageSender;
     use async_trait::async_trait;
-    use wem_primitives::{ContentBlock, MessageSender};
     use wem_protocol::settings::ContextPolicy;
     use wem_protocol::wire::agent::config::AgentConfig;
     use wem_protocol::wire::agent::context::UserContext;
+    use wem_provider::ContentBlock;
     use wem_provider::ProviderMessage;
 
     use super::*;
@@ -353,8 +354,8 @@ mod tests {
 
     /// 只有推理草稿的消息：机械压缩丢掉推理（prose 只取正文），
     /// 所以它属于「折得下去」的内容
-    fn reasoning(units: usize) -> Message {
-        Message::assistant_blocks(
+    fn reasoning(units: usize) -> LedgerMessage {
+        LedgerMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::Thinking {
                 text: cjk(units),
@@ -364,8 +365,8 @@ mod tests {
     }
 
     /// 一条带工具调用的 assistant 消息（机械压缩连同它的结果一起折掉）
-    fn tool_call(id: &str) -> Message {
-        Message::assistant_blocks(
+    fn tool_call(id: &str) -> LedgerMessage {
+        LedgerMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::ToolUse {
                 id: id.into(),
@@ -376,8 +377,8 @@ mod tests {
     }
 
     /// 工具输出：机械压缩的主要弃物
-    fn tool_result(id: &str, units: usize) -> Message {
-        Message::tool_results(
+    fn tool_result(id: &str, units: usize) -> LedgerMessage {
+        LedgerMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
@@ -445,9 +446,9 @@ mod tests {
     async fn mechanical_fold_below_half_the_window_stops_without_a_summary() {
         let mut cm = ContextManager::with_max(policy(), BUDGET);
         // 80k 推理草稿（折得掉）+ 16k 正文尾部（落在热区里，保留）
-        let mut messages: Vec<Message> = (0..4).map(|_| reasoning(20_000)).collect();
-        messages.push(Message::user(cjk(8_000)));
-        messages.push(Message::assistant(cjk(8_000)));
+        let mut messages: Vec<LedgerMessage> = (0..4).map(|_| reasoning(20_000)).collect();
+        messages.push(LedgerMessage::user(cjk(8_000)));
+        messages.push(LedgerMessage::assistant(cjk(8_000)));
         cm.set_messages(messages);
         // 前提：占用越过压缩线、又没到窗口上限
         assert!(cm.snapshot().used > COMPACT_LINE);
@@ -476,12 +477,12 @@ mod tests {
         let mut cm = ContextManager::with_max(policy(), BUDGET);
         // 上一版压缩摘要（正文 57k）+ 新跑的一轮工具（输出 20k，折得掉）
         // + 最近一段正文（10k，落在热区里，保留）
-        let digest = Message::compact(MessageSender::new(MessageSender::USER), cjk(57_000));
+        let digest = LedgerMessage::compact(MessageSender::new(MessageSender::USER), cjk(57_000));
         let messages = vec![
             digest,
             tool_call("t1"),
             tool_result("t1", 20_000),
-            Message::user(cjk(10_000)),
+            LedgerMessage::user(cjk(10_000)),
         ];
         cm.set_messages(messages);
         assert!(cm.snapshot().used > COMPACT_LINE, "前提：越过压缩线");
@@ -510,11 +511,11 @@ mod tests {
         let mut cm = ContextManager::with_max(policy(), BUDGET);
         // 120k 正文（机械压缩只丢工具输出与推理，正文丢不掉，只能交模型摘要）
         // + 16k 正文尾部（热区）
-        let mut messages: Vec<Message> = (0..5)
-            .map(|i| Message::user(format!("{}{i}", cjk(24_000))))
+        let mut messages: Vec<LedgerMessage> = (0..5)
+            .map(|i| LedgerMessage::user(format!("{}{i}", cjk(24_000))))
             .collect();
-        messages.push(Message::user(cjk(8_000)));
-        messages.push(Message::assistant(cjk(8_000)));
+        messages.push(LedgerMessage::user(cjk(8_000)));
+        messages.push(LedgerMessage::assistant(cjk(8_000)));
         cm.set_messages(messages);
         assert!(cm.snapshot().used > cm.context_budget(), "前提：窗口装不下");
         let provider = Arc::new(MockProvider {

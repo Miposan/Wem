@@ -6,6 +6,8 @@
 //! - anthropic_client — Anthropic Messages（WireApi::AnthropicMessages）：Claude
 //!
 //! 其余文件各管一件事：
+//! - content — 内部的内容块与工具结果引用（内核记历史、三种 wire 投影都用它）
+//! - role — 发给模型时这条内容算谁的
 //! - types — 共享类型（流式事件、Provider trait、错误、构造参数）
 //! - message — 发给模型的一条消息（会话消息投影后的形状）
 //! - usage — 服务商回报的用量（Usage）：各协议的原始分量归一到这里
@@ -22,6 +24,7 @@
 
 pub mod anthropic_client;
 pub mod chat_client;
+pub mod content;
 pub mod discovery;
 pub mod factory;
 pub mod http;
@@ -29,13 +32,16 @@ pub mod message;
 pub mod registry;
 pub mod responses_client;
 pub mod retry;
+pub mod role;
 #[cfg(test)]
 mod tests;
 pub mod types;
 mod usage;
 
+pub use content::{ContentBlock, ToolArtifactRef};
 pub use factory::build_provider;
 pub use message::ProviderMessage;
 pub use registry::ModelRegistry;
+pub use role::Role;
 pub use types::*;
 pub use usage::{Usage, from_anthropic_parts, has_any};

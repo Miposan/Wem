@@ -235,7 +235,7 @@ impl SessionRegistry {
         id: String,
         config: AgentConfig,
         folder: Option<String>,
-        viewed: Vec<wem_protocol::wire::agent::message::Message>,
+        viewed: Vec<crate::agent::ledger::LedgerMessage>,
     ) {
         let session_cancel = tokio_util::sync::CancellationToken::new();
         let main_agent_id = main_agent_key(&id);

@@ -8,10 +8,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::agent::ledger::LedgerMessage;
 use crate::agent::tasks::{BackgroundExecutor, TaskRegistry};
 use tokio_util::sync::CancellationToken;
 use wem_protocol::wire::agent::event::AgentEvent;
-use wem_protocol::wire::agent::message::Message;
 
 use super::{file_tracker::FileReadTracker, spec::SourceView};
 
@@ -65,7 +65,9 @@ pub trait SourceViewSource: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct HistoryRecord {
     pub seq: i64,
-    pub message: Message,
+    /// 落库时刻（UTC Unix 毫秒）：检索结果按时间标注
+    pub created_at_ms: i64,
+    pub message: LedgerMessage,
 }
 
 /// 一条命中及其相邻上下文。上下文按追加顺序取邻域，不参与查询匹配。

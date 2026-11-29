@@ -1,9 +1,10 @@
 //! 发给模型的一条消息：角色 + 内容块，来源已剥。
 //!
-//! 它是 Message（会话账本里的那条，在 wem-protocol）投影出来的形状——两份结构
-//! 体，投影是它们之间的翻译。它不上任何 RPC：只进模型请求。
+//! 它是 LedgerMessage（内核账本里的那条）投影出来的形状——两份结构体，投影是
+//! 它们之间的翻译（见 agent 的 context/projection）。它不上任何 RPC：只进模型请求。
 
-use wem_primitives::{ContentBlock, Role};
+use crate::content::ContentBlock;
+use crate::role::Role;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProviderMessage {

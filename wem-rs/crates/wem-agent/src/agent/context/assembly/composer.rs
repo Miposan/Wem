@@ -4,14 +4,16 @@
 //! 说明书加载和压缩兜底留在 pipeline；本模块只负责重复结果折叠、出口验证和
 //! 组装产物构造，便于用同样输入做确定性测试。
 
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use crate::agent::ledger::MessageKind;
+
+use crate::agent::ledger::LedgerMessage;
 
 use crate::agent::context::metering::validate;
 use crate::agent::context::{ContextEntry, ModelContext};
 use crate::agent::tools::AgentToolSet;
 
 pub(crate) struct CompositionInput {
-    pub(crate) messages: Vec<Message>,
+    pub(crate) messages: Vec<LedgerMessage>,
     pub(crate) system: String,
     pub(crate) runtime: String,
     pub(crate) tool_set: AgentToolSet,
@@ -54,7 +56,7 @@ pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_primitives::Role;
+    use wem_provider::Role;
 
     /// 带一个可选来源（mcp:demo）的工具面：可选来源走的是另一条解析分支
     /// （先按预算取舍再并入），顺序不稳最容易在那里出现
@@ -83,9 +85,13 @@ mod tests {
     #[test]
     fn static_headers_come_first_and_dynamic_updates_stay_in_the_tail() {
         let registry = crate::agent::tools::ToolRegistry::new();
-        let update = Message::environment("<environment-update>drift</environment-update>");
+        let update = LedgerMessage::environment("<environment-update>drift</environment-update>");
         let context = compose(CompositionInput {
-            messages: vec![Message::user("q"), Message::assistant("a"), update],
+            messages: vec![
+                LedgerMessage::user("q"),
+                LedgerMessage::assistant("a"),
+                update,
+            ],
             system: "STATIC".into(),
             runtime: "<environment>base</environment>".into(),
             tool_set: tool_set_with_optional_source(&registry),
@@ -132,7 +138,7 @@ mod tests {
         assert!(
             matches!(
                 messages[2].content.as_slice(),
-                [wem_primitives::ContentBlock::Text { text }]
+                [wem_provider::ContentBlock::Text { text }]
                     if text == "<environment-update>drift</environment-update>"
             ),
             "动态更新原样投影为尾部一条 user 消息"
@@ -182,7 +188,7 @@ mod tests {
     fn history_is_append_only_so_the_prefix_never_moves() {
         let registry = crate::agent::tools::ToolRegistry::new();
         let set = tool_set_with_optional_source(&registry);
-        let turn = |messages: Vec<Message>| {
+        let turn = |messages: Vec<LedgerMessage>| {
             compose(CompositionInput {
                 messages,
                 system: "STATIC".into(),
@@ -193,12 +199,15 @@ mod tests {
             .unwrap()
         };
 
-        let first = turn(vec![Message::user("q1"), Message::assistant("a1")]);
+        let first = turn(vec![
+            LedgerMessage::user("q1"),
+            LedgerMessage::assistant("a1"),
+        ]);
         let second = turn(vec![
-            Message::user("q1"),
-            Message::assistant("a1"),
-            Message::user("q2"),
-            Message::assistant("a2"),
+            LedgerMessage::user("q1"),
+            LedgerMessage::assistant("a1"),
+            LedgerMessage::user("q2"),
+            LedgerMessage::assistant("a2"),
         ]);
 
         assert_eq!(
@@ -233,9 +242,9 @@ mod tests {
             0,
         );
         let text = "1234567890".to_string();
-        let assistant = Message::assistant(text.clone());
+        let assistant = LedgerMessage::assistant(text.clone());
         let context = compose(CompositionInput {
-            messages: vec![Message::user(text.clone()), assistant],
+            messages: vec![LedgerMessage::user(text.clone()), assistant],
             system: text.clone(),
             runtime: String::new(),
             tool_set,
@@ -258,23 +267,25 @@ mod tests {
             &[],
             0,
         );
-        let call = Message::assistant_blocks(
-            wem_primitives::MessageSender::new(wem_primitives::MessageSender::ASSISTANT),
-            vec![wem_primitives::ContentBlock::ToolUse {
+        let call = LedgerMessage::assistant_blocks(
+            crate::agent::ledger::MessageSender::new(
+                crate::agent::ledger::MessageSender::ASSISTANT,
+            ),
+            vec![wem_provider::ContentBlock::ToolUse {
                 id: "call-1".into(),
                 name: "shell_exec".into(),
                 input: serde_json::json!({}),
             }],
         );
-        let result = Message::tool_results(
-            wem_primitives::MessageSender::tool("shell_exec"),
-            vec![wem_primitives::ContentBlock::ToolResult {
+        let result = LedgerMessage::tool_results(
+            crate::agent::ledger::MessageSender::tool("shell_exec"),
+            vec![wem_provider::ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),
-                content: vec![wem_primitives::ContentBlock::Text {
+                content: vec![wem_provider::ContentBlock::Text {
                     text: "x".repeat(20_000),
                 }],
                 is_error: false,
-                artifact: Some(wem_primitives::ToolArtifactRef {
+                artifact: Some(wem_provider::ToolArtifactRef {
                     path: "C:/tools/result.txt".into(),
                     original_bytes: 50_000,
                 }),
@@ -293,12 +304,12 @@ mod tests {
         let block = projected
             .iter()
             .flat_map(|message| &message.content)
-            .find(|block| matches!(block, wem_primitives::ContentBlock::ToolResult { .. }))
+            .find(|block| matches!(block, wem_provider::ContentBlock::ToolResult { .. }))
             .expect("expected tool result");
-        let wem_primitives::ContentBlock::ToolResult { content, .. } = block else {
+        let wem_provider::ContentBlock::ToolResult { content, .. } = block else {
             panic!("expected tool result");
         };
-        let wem_primitives::ContentBlock::Text { text } = &content[0] else {
+        let wem_provider::ContentBlock::Text { text } = &content[0] else {
             panic!("expected artifact reference");
         };
         assert!(text.contains("C:/tools/result.txt"));

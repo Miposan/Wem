@@ -1,8 +1,7 @@
 //! Session 数据访问层
 //!
 //! 消息历史（agent_messages）、历史操作（agent_history_ops）、会话索引
-//! （sessions）与待处理输入（agent_inputs）的数据访问层。旧的 agent_sessions
-//! 全量重写模式已随 Session 模型退役。
+//! （sessions）与待处理输入（agent_inputs）的数据访问层。
 //!
 //! 按事务不变量分文件，不按表分——哪些写入必须一次提交，就住在同一个文件：
 //!

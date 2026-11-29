@@ -3,17 +3,18 @@
 
 use std::sync::Arc;
 
-use wem_protocol::wire::agent::message::Message;
 use wem_protocol::wire::agent::run::RunEnded;
 
-/// 写入历史时使用的命令。Message 和 HistoryAction 分别路由到各自存储。
+use super::LedgerMessage;
+
+/// 写入历史时使用的命令。LedgerMessage 和 HistoryAction 分别路由到各自存储。
 #[derive(Debug, Clone)]
 pub(crate) enum HistoryWrite {
-    Message(Message),
+    Message(LedgerMessage),
     Compact {
-        /// 必须是 Compact 消息（Message::compact 构造）：重放靠种类认出压缩
-        /// 边界，写入侧不改它的种类
-        summary: Message,
+        /// 必须是 Compact 消息（LedgerMessage::compact 构造）：重放靠种类认出
+        /// 压缩边界，写入侧不改它的种类
+        summary: LedgerMessage,
         /// 被取代的前导消息条数（从当前消息列表头部算起）；0 = 只写了压缩消息。
         /// 账本据此换算成边界 seq，尾部内容不复制
         replaced_messages: usize,
@@ -23,7 +24,7 @@ pub(crate) enum HistoryWrite {
         target_seq: i64,
         snapshot_point: Option<String>,
         reason: String,
-        notice: Message,
+        notice: LedgerMessage,
     },
     RunEnded {
         run: RunEnded,
@@ -38,7 +39,7 @@ pub(crate) enum InputCommand {
     Enqueue {
         id: String,
         delivery: wem_protocol::wire::agent::run::DeliveryMode,
-        message: Message,
+        message: LedgerMessage,
     },
     Claim {
         ids: Vec<String>,

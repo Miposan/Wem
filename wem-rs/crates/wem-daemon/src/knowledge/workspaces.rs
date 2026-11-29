@@ -202,7 +202,7 @@ impl Knowledge {
             .cloned()
     }
 
-    /// 把打开着的工作空间写回清单。原子写走 config_file 那一份实现，写坏了也不毁原来那一份。
+    /// 把打开着的工作空间写回清单。原子写走 config/file 那一份实现，写坏了也不毁原来那一份。
     fn persist(&self) {
         let workspaces: Vec<PathBuf> = self
             .workspaces
@@ -213,7 +213,7 @@ impl Knowledge {
             .collect();
         let written = serde_json::to_value(Registry { workspaces })
             .map_err(|error| error.to_string())
-            .and_then(|value| crate::config_file::write_json_atomic(&self.registry_path, &value));
+            .and_then(|value| crate::config::file::write_json_atomic(&self.registry_path, &value));
         if let Err(error) = written {
             tracing::warn!(%error, "写不了工作空间的清单，下一次增删工作空间时再写");
         }

@@ -4,12 +4,12 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::agent::ledger::LedgerMessage;
 use crate::agent::tools::{
     HistoryQuery, HistoryRecord, HistorySearchHit, Tool, ToolContext, ToolResult, parse_tool_args,
     schema_for,
 };
-use wem_primitives::ContentBlock;
-use wem_protocol::wire::agent::message::Message;
+use wem_provider::ContentBlock;
 
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 30;
@@ -144,7 +144,7 @@ fn push_record(output: &mut String, label: &str, offset: i64, record: &HistoryRe
     output.push_str(&format!(
         "[{label} {offset:+}] seq={} time={} sender={} kind={}\n",
         record.seq,
-        message.created_at_ms(),
+        record.created_at_ms,
         message.sender().as_str(),
         message.kind()
     ));
@@ -155,7 +155,7 @@ fn push_record(output: &mut String, label: &str, offset: i64, record: &HistoryRe
     output.push_str("\n\n");
 }
 
-fn write_message_content(out: &mut String, message: &Message) {
+fn write_message_content(out: &mut String, message: &LedgerMessage) {
     for block in message.content() {
         match block {
             ContentBlock::Text { text } => {
@@ -258,15 +258,18 @@ mod tests {
             Ok(vec![HistorySearchHit {
                 hit: HistoryRecord {
                     seq: 7,
-                    message: Message::user("old decision"),
+                    created_at_ms: 1_700_000_000_000,
+                    message: LedgerMessage::user("old decision"),
                 },
                 before: vec![HistoryRecord {
                     seq: 6,
-                    message: Message::user("earlier"),
+                    created_at_ms: 1_699_999_999_000,
+                    message: LedgerMessage::user("earlier"),
                 }],
                 after: vec![HistoryRecord {
                     seq: 8,
-                    message: Message::user("later"),
+                    created_at_ms: 1_700_000_001_000,
+                    message: LedgerMessage::user("later"),
                 }],
             }])
         }

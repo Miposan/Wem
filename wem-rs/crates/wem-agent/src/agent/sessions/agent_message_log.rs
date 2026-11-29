@@ -1,11 +1,11 @@
-//! AgentMessageLog — 一个 Agent 的 append-only Message 历史门面。
+//! AgentMessageLog — 一个 Agent 的 append-only LedgerMessage 历史门面。
 
-use wem_primitives::ContentBlock;
-use wem_protocol::wire::agent::message::Message;
-use wem_protocol::wire::agent::snapshot::AgentHistoryPage;
+use wem_provider::ContentBlock;
 
-use crate::agent::ledger::{HistoryWrite, InputCommand};
+use crate::agent::ledger::{HistoryWrite, InputCommand, LedgerMessage};
 use crate::repo::Db;
+
+use super::history::HistoryPage;
 
 #[derive(Clone)]
 pub struct AgentMessageLog {
@@ -17,7 +17,9 @@ pub struct AgentMessageLog {
 #[derive(Debug, Clone)]
 pub(crate) struct MessageRecord {
     pub seq: i64,
-    pub message: Message,
+    /// 落库时刻（UTC Unix 毫秒）：检索结果按时间标注
+    pub created_at_ms: i64,
+    pub message: LedgerMessage,
 }
 
 #[derive(Debug, Clone)]
@@ -44,7 +46,7 @@ impl AgentMessageLog {
         }
     }
 
-    pub fn append(&self, message: &Message) -> Result<i64, String> {
+    pub fn append(&self, message: &LedgerMessage) -> Result<i64, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(-1);
         };
@@ -102,7 +104,7 @@ impl AgentMessageLog {
         .map_err(|e| e.to_string())
     }
 
-    pub fn effective_messages(&self) -> Result<Vec<Message>, String> {
+    pub fn effective_messages(&self) -> Result<Vec<LedgerMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -111,7 +113,7 @@ impl AgentMessageLog {
             .map_err(|e| e.to_string())
     }
 
-    pub fn effective_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<Message>, String> {
+    pub fn effective_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<LedgerMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -149,7 +151,10 @@ impl AgentMessageLog {
     }
 
     /// 原子领取未消费输入：成功返回需要并入内存窗口的消息。
-    pub fn claim_pending_queued_inputs(&self, session_id: &str) -> Result<Vec<Message>, String> {
+    pub fn claim_pending_queued_inputs(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<LedgerMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -162,13 +167,9 @@ impl AgentMessageLog {
         )
     }
 
-    pub fn history_page(
-        &self,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<AgentHistoryPage, String> {
+    pub fn history_page(&self, cursor: Option<&str>, limit: usize) -> Result<HistoryPage, String> {
         let Some(db) = self.db.as_ref() else {
-            return Ok(AgentHistoryPage {
+            return Ok(HistoryPage {
                 entries: Vec::new(),
                 next_cursor: None,
             });
@@ -178,7 +179,7 @@ impl AgentMessageLog {
             .map_err(|error| error.to_string())
     }
 
-    pub fn search_timeline(&self, query: &str, limit: usize) -> Result<Vec<Message>, String> {
+    pub fn search_timeline(&self, query: &str, limit: usize) -> Result<Vec<LedgerMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
@@ -244,6 +245,7 @@ fn search_rows(
 fn record(row: &crate::repo::session_repo::MessageRow) -> MessageRecord {
     MessageRecord {
         seq: row.seq,
+        created_at_ms: row.created_at_ms,
         message: row.message.clone(),
     }
 }
@@ -252,11 +254,11 @@ fn record(row: &crate::repo::session_repo::MessageRow) -> MessageRecord {
 ///
 /// 两个检索入口（时间线内搜索 / 归档搜索）共用这一份——此前各写一遍，
 /// 一个只看正文、一个看全部内容，同一个 query 给出不同结果
-fn message_matches(message: &Message, needle_lower: &str) -> bool {
+fn message_matches(message: &LedgerMessage, needle_lower: &str) -> bool {
     searchable_text(message).contains(needle_lower)
 }
 
-fn searchable_text(message: &Message) -> String {
+fn searchable_text(message: &LedgerMessage) -> String {
     let mut out = String::new();
     for block in message.content() {
         match block {
@@ -295,17 +297,18 @@ fn searchable_text(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_primitives::{ContentBlock, MessageSender};
-    use wem_protocol::wire::agent::message::MessageKind;
+    use crate::agent::ledger::MessageKind;
+    use crate::agent::ledger::MessageSender;
+    use wem_provider::ContentBlock;
 
     #[test]
     fn archive_recovers_messages_removed_from_model_context() {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
-        log.append(&Message::user("keep src/old_path.rs in mind"))
+        log.append(&LedgerMessage::user("keep src/old_path.rs in mind"))
             .unwrap();
         log.write(&HistoryWrite::Compact {
-            summary: Message::compact(
+            summary: LedgerMessage::compact(
                 MessageSender::new(MessageSender::SYSTEM),
                 "Earlier work was summarized.",
             ),
@@ -338,9 +341,9 @@ mod tests {
     fn clear_changes_timeline_but_preserves_archive() {
         let db = crate::repo::init_memory_db();
         let log = AgentMessageLog::new("agent-main".into(), Some(db));
-        log.append(&Message::user("cleared-needle")).unwrap();
+        log.append(&LedgerMessage::user("cleared-needle")).unwrap();
         log.write(&HistoryWrite::Clear).unwrap();
-        log.append(&Message::user("current message")).unwrap();
+        log.append(&LedgerMessage::user("current message")).unwrap();
         assert!(
             log.search_timeline("cleared-needle", 10)
                 .unwrap()
@@ -357,7 +360,7 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let main = AgentMessageLog::new("agent-main".into(), Some(db.clone()));
         let sub = AgentMessageLog::new("agent-sub".into(), Some(db));
-        main.append(&Message::assistant_blocks(
+        main.append(&LedgerMessage::assistant_blocks(
             MessageSender::ASSISTANT,
             vec![
                 ContentBlock::Thinking {
@@ -372,13 +375,13 @@ mod tests {
             ],
         ))
         .unwrap();
-        main.append(&Message::tool_result(
+        main.append(&LedgerMessage::tool_result(
             "call-1",
             "result-needle from the compiler",
             false,
         ))
         .unwrap();
-        sub.append(&Message::user("sub-only-needle")).unwrap();
+        sub.append(&LedgerMessage::user("sub-only-needle")).unwrap();
 
         assert_eq!(archive_hits(&main, "trace-needle").len(), 1);
         assert_eq!(archive_hits(&main, "args-needle").len(), 1);

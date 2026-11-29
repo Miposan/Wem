@@ -18,7 +18,7 @@ use crate::api::wire::reply::{decode, decode_base64, to_value};
 
 /// audio.status：当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
 pub(crate) fn status() -> Result<Value, AppError> {
-    to_value(wem_agent::audio::status(&crate::config_file::load().audio))
+    to_value(wem_agent::audio::status(&crate::config::file::load().audio))
 }
 
 /// audio.transcribe：整段音频（base64）转成分段文本
@@ -26,7 +26,7 @@ pub(crate) async fn transcribe(params: &Value) -> Result<Value, AppError> {
     let p: TranscribeParams = decode(params)?;
     let audio = decode_base64(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
-    let config = crate::config_file::load();
+    let config = crate::config::file::load();
     let segments = wem_agent::audio::transcribe(&config.audio, &audio)
         .await
         .map_err(audio_error)?;
@@ -52,7 +52,7 @@ fn audio_error(e: AudioError) -> AppError {
 
 /// audio.config.read：语音配置表单数据源（api_key 打码成 ***尾4，原文不外泄）
 pub(crate) fn config_read() -> Result<Value, AppError> {
-    let mut full = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
+    let mut full = crate::config::file::read_config_value().map_err(AppError::BadRequest)?;
     if let Some(audio) = full.get_mut("audio") {
         mask_secrets(audio);
     }
@@ -71,7 +71,7 @@ pub(crate) async fn config_write(params: &Value, state: &DaemonState) -> Result<
     let p: WriteParams = decode(params)?;
     // 与 agent.config.write 共用同一提交顺序（构建并应用 → 落盘 → 失败回滚）；
     // apply 已同步 state.audio，这里不再自己写一遍
-    let (cfg, _) = crate::config_file::edit_section(state, "audio", |old, new| {
+    let (cfg, _) = crate::config::file::edit_section(state, "audio", |old, new| {
         if let Some(providers) = p.audio.get("providers").cloned() {
             let mut providers = providers;
             if let Some(arr) = providers.as_array_mut() {

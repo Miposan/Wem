@@ -4,8 +4,10 @@
 //! 工具调用和它的结果必须一起保留或一起折叠，否则 Provider 会收到孤儿
 //! tool_use/tool_result。这里把有效消息派生成原子工作单元，压缩只落在单元间。
 
-use wem_primitives::ContentBlock;
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use crate::agent::ledger::MessageKind;
+use wem_provider::ContentBlock;
+
+use crate::agent::ledger::LedgerMessage;
 
 use crate::agent::context::metering::usage::estimate_tokens;
 
@@ -16,7 +18,7 @@ struct ContextUnit {
 }
 
 /// 把消息列表切成不会被折叠拆开的连续单元。
-fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
+fn segment_messages(messages: &[LedgerMessage]) -> Vec<ContextUnit> {
     let mut units = Vec::new();
     let mut index = 0;
 
@@ -60,9 +62,9 @@ fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
 /// 压得比算的少，压完仍贴着压缩线（更糟时 retained >= 单元总数，直接报「工作
 /// 单元太少，无需压缩」）
 pub(crate) fn select_compact_split(
-    messages: &[Message],
+    messages: &[LedgerMessage],
     keep_tail_messages: usize,
-) -> Option<(&[Message], &[Message])> {
+) -> Option<(&[LedgerMessage], &[LedgerMessage])> {
     let units = segment_messages(messages);
     if units.is_empty() {
         return None;
@@ -96,7 +98,7 @@ pub(crate) fn select_compact_split(
 /// 两条约束：范围不从工具结果中间开始（边界落在结果上时向前让位，整轮调用一起
 /// 压）；尾部至少留最新一条（全量压缩是手动 /compact 的事，自动压缩不许把刚
 /// 发生的事折掉）。整段历史都在热区里、或只剩一条可压时返回 None。
-pub(super) fn hot_boundary(messages: &[Message], hot_tokens: u32) -> Option<usize> {
+pub(super) fn hot_boundary(messages: &[LedgerMessage], hot_tokens: u32) -> Option<usize> {
     let mut used = 0u32;
     let mut crossing = None;
     for index in (0..messages.len()).rev() {
@@ -148,8 +150,8 @@ const HOT_WINDOW_FLOOR_TOKENS: u32 = 8_000;
 /// 回线，也正是 decide 里那条入闸条件。
 ///
 /// 只夹下限，不设上限：绝对上限与窗口无关，1M 窗口上热区会只剩 3.2%，落点上限
-/// 被抬到 81.8%，等于根本没留余量（原来那个 32k 就是这么来的）。下限只为小窗口
-/// 兜底：32k 窗口的 15% 只有 4.8k，细到一个并行工具批就占满
+/// 被抬到 81.8%，等于根本没留余量。下限只为小窗口兜底：32k 窗口的 15% 只有
+/// 4.8k，细到一个并行工具批就占满
 pub(super) fn hot_window_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
     context_budget
         .saturating_sub(compact_line_tokens(context_budget, compact_threshold))
@@ -164,7 +166,7 @@ mod tests {
     /// 保留 0 个单元且无回填目标 = 全量压缩：空尾合法，不许下标越界
     #[test]
     fn compact_split_with_zero_retained_is_full_range() {
-        let messages = vec![Message::user("a"), Message::user("b")];
+        let messages = vec![LedgerMessage::user("a"), LedgerMessage::user("b")];
         let (old, tail) = select_compact_split(&messages, 0).expect("全量切分");
         assert_eq!(old.len(), 2);
         assert!(tail.is_empty(), "空尾合法（keep_tail=0 的手动压缩）");
@@ -197,9 +199,11 @@ mod tests {
         assert_eq!(hot_window_tokens(16_000, 0.85), HOT_WINDOW_FLOOR_TOKENS);
     }
 
-    fn assistant_tool_call(id: &str) -> Message {
-        Message::assistant_blocks(
-            wem_primitives::MessageSender::new(wem_primitives::MessageSender::ASSISTANT),
+    fn assistant_tool_call(id: &str) -> LedgerMessage {
+        LedgerMessage::assistant_blocks(
+            crate::agent::ledger::MessageSender::new(
+                crate::agent::ledger::MessageSender::ASSISTANT,
+            ),
             vec![ContentBlock::ToolUse {
                 id: id.into(),
                 name: "read_file".into(),
@@ -208,9 +212,9 @@ mod tests {
         )
     }
 
-    fn tool_result(id: &str) -> Message {
-        Message::tool_results(
-            wem_primitives::MessageSender::new(wem_primitives::MessageSender::TOOL),
+    fn tool_result(id: &str) -> LedgerMessage {
+        LedgerMessage::tool_results(
+            crate::agent::ledger::MessageSender::new(crate::agent::ledger::MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
                 content: vec![ContentBlock::Text { text: "ok".into() }],
@@ -223,10 +227,10 @@ mod tests {
     #[test]
     fn tool_call_and_results_form_one_atomic_unit() {
         let messages = vec![
-            Message::user("read"),
+            LedgerMessage::user("read"),
             assistant_tool_call("a"),
             tool_result("a"),
-            Message::user("next"),
+            LedgerMessage::user("next"),
         ];
         let units = segment_messages(&messages);
 
@@ -239,10 +243,10 @@ mod tests {
     #[test]
     fn compact_split_breaks_only_on_unit_boundaries() {
         let messages = vec![
-            Message::user("read"),
+            LedgerMessage::user("read"),
             assistant_tool_call("a"),
             tool_result("a"),
-            Message::user("next"),
+            LedgerMessage::user("next"),
             assistant_tool_call("b"),
             tool_result("b"),
         ];
@@ -259,10 +263,10 @@ mod tests {
     #[test]
     fn compact_split_keep_tail_counts_messages() {
         let messages = vec![
-            Message::user("read"),
+            LedgerMessage::user("read"),
             assistant_tool_call("a"),
             tool_result("a"),
-            Message::user("next"),
+            LedgerMessage::user("next"),
             assistant_tool_call("b"),
             tool_result("b"),
         ];
@@ -275,7 +279,7 @@ mod tests {
 
     #[test]
     fn keeping_everything_does_not_compress() {
-        let messages = vec![Message::user("one"), Message::user("two")];
+        let messages = vec![LedgerMessage::user("one"), LedgerMessage::user("two")];
         assert!(select_compact_split(&messages, 4).is_none());
     }
 
@@ -284,11 +288,11 @@ mod tests {
     /// 摘要永远发不出去
     #[test]
     fn hot_boundary_takes_a_giant_first_message_into_the_range() {
-        let digest = Message::compact(
-            wem_primitives::MessageSender::new(wem_primitives::MessageSender::USER),
+        let digest = LedgerMessage::compact(
+            crate::agent::ledger::MessageSender::new(crate::agent::ledger::MessageSender::USER),
             "字".repeat(60_000),
         );
-        let messages = vec![digest, Message::user("字".repeat(10_000))];
+        let messages = vec![digest, LedgerMessage::user("字".repeat(10_000))];
 
         assert_eq!(hot_boundary(&messages, 15_000), Some(1));
     }
@@ -296,7 +300,7 @@ mod tests {
     /// 整段历史都在热区里：没有范围
     #[test]
     fn hot_boundary_is_none_when_everything_fits() {
-        let messages = vec![Message::user("只有一句")];
+        let messages = vec![LedgerMessage::user("只有一句")];
         assert_eq!(hot_boundary(&messages, 100_000), None);
     }
 
@@ -304,11 +308,11 @@ mod tests {
     /// 的事折掉（只剩一条可压时等于全量，干脆不给范围）
     #[test]
     fn hot_boundary_never_folds_the_newest_message() {
-        let messages = vec![Message::user("字".repeat(100_000))];
+        let messages = vec![LedgerMessage::user("字".repeat(100_000))];
         assert_eq!(hot_boundary(&messages, 15_000), None, "只有一条：没得压");
 
-        let result = Message::tool_result("call-1", "字".repeat(100_000), false);
-        let messages = vec![Message::user("字".repeat(100_000)), result];
+        let result = LedgerMessage::tool_result("call-1", "字".repeat(100_000), false);
+        let messages = vec![LedgerMessage::user("字".repeat(100_000)), result];
         assert_eq!(
             hot_boundary(&messages, 15_000),
             None,
@@ -319,12 +323,12 @@ mod tests {
     /// 边界落在工具结果上时向前让位：调用与结果整轮一起压，不留孤儿结果
     #[test]
     fn hot_boundary_does_not_split_tool_pairs() {
-        let result = Message::tool_result("call-1", "字".repeat(20_000), false);
+        let result = LedgerMessage::tool_result("call-1", "字".repeat(20_000), false);
         let messages = vec![
-            Message::user("字".repeat(20_000)),
+            LedgerMessage::user("字".repeat(20_000)),
             assistant_tool_call("a"),
             result,
-            Message::user("字".repeat(5_000)),
+            LedgerMessage::user("字".repeat(5_000)),
         ];
 
         // 越过点是那条工具结果：它进范围，尾部从它之后那条正文起

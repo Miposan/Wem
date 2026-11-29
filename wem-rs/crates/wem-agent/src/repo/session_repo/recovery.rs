@@ -11,9 +11,7 @@
 
 use rusqlite::{Connection, params};
 
-use wem_protocol::wire::agent::message::Message;
-
-use crate::agent::ledger::InputCommand;
+use crate::agent::ledger::{InputCommand, LedgerMessage};
 
 use super::append::append_in_transaction;
 
@@ -50,7 +48,7 @@ pub fn materialize(
 
 // ─── 排队输入（转正前的暂存）───────────────────────────────────
 
-/// 待处理输入进入/离开队列。队列是辅助存储，不写入 Message 历史。
+/// 待处理输入进入/离开队列。队列是辅助存储，不写入消息历史。
 pub(crate) fn write_input(
     conn: &Connection,
     agent_id: &str,
@@ -91,7 +89,7 @@ pub fn claim_pending_queued_inputs(
     agent_id: &str,
     session_id: &str,
     now: &str,
-) -> Result<Vec<Message>, String> {
+) -> Result<Vec<LedgerMessage>, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let pending = {
         let mut stmt = tx
@@ -108,8 +106,8 @@ pub fn claim_pending_queued_inputs(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         rows.into_iter()
-            .map(|(id, payload)| -> Result<(String, Message), String> {
-                let message = serde_json::from_str::<Message>(&payload)
+            .map(|(id, payload)| -> Result<(String, LedgerMessage), String> {
+                let message = serde_json::from_str::<LedgerMessage>(&payload)
                     .map_err(|e| format!("解析排队输入 {id} 失败: {e}"))?;
                 Ok((id, message))
             })
@@ -143,7 +141,7 @@ mod tests {
 
     /// 未消费的排队输入（按入队序）——测试对账用；生产读取走
     /// claim_pending_queued_inputs 的事务内查询。
-    fn pending_queued_inputs(conn: &Connection, agent_id: &str) -> Vec<(String, Message)> {
+    fn pending_queued_inputs(conn: &Connection, agent_id: &str) -> Vec<(String, LedgerMessage)> {
         let mut stmt = conn
             .prepare("SELECT id, message FROM agent_inputs WHERE agent_id = ?1 ORDER BY rowid")
             .expect("agent_inputs 可读");
@@ -154,7 +152,7 @@ mod tests {
             .expect("agent_inputs 可查");
         rows.flatten()
             .filter_map(|(id, message)| {
-                serde_json::from_str::<Message>(&message)
+                serde_json::from_str::<LedgerMessage>(&message)
                     .ok()
                     .map(|message| (id, message))
             })
@@ -170,7 +168,7 @@ mod tests {
         let queued = |id: &str, text: &str| InputCommand::Enqueue {
             id: id.into(),
             delivery: wem_protocol::wire::agent::run::DeliveryMode::FollowUp,
-            message: Message::user(text),
+            message: LedgerMessage::user(text),
         };
         write_input(&conn, "s1", &queued("q1", "hello"), "t").unwrap();
         write_input(&conn, "s1", &queued("q2", "world"), "t").unwrap();
@@ -212,7 +210,7 @@ mod tests {
                 &InputCommand::Enqueue {
                     id: id.into(),
                     delivery: wem_protocol::wire::agent::run::DeliveryMode::FollowUp,
-                    message: Message::user(text),
+                    message: LedgerMessage::user(text),
                 },
                 "t",
             )

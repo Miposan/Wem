@@ -1,7 +1,7 @@
 //! 单个 MCP server 的启动配置
 //!
 //! 只有形状。合法性校验（名字、形态、url、头名、env 名）在 wem-daemon 的
-//! config_validate：规则属于落盘的那一端，非法输入在写文件之前退回表单。
+//! config/validate：规则属于落盘的那一端，非法输入在写文件之前退回表单。
 
 use std::collections::HashMap;
 

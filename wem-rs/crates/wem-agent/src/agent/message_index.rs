@@ -1,10 +1,12 @@
-//! MessageIndex — 从 Message 列表派生的分类索引。
+//! MessageIndex — 从 LedgerMessage 列表派生的分类索引。
 //!
 //! 索引不保存消息正文，也不承担持久事实；消息列表变化后重新计算即可。
 
 use std::collections::BTreeMap;
 
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use crate::agent::ledger::MessageKind;
+
+use crate::agent::ledger::LedgerMessage;
 
 #[derive(Debug, Clone, Default)]
 pub struct MessageIndex {
@@ -14,7 +16,7 @@ pub struct MessageIndex {
 }
 
 impl MessageIndex {
-    pub fn from_messages(messages: &[Message]) -> Self {
+    pub fn from_messages(messages: &[LedgerMessage]) -> Self {
         let mut index = Self::default();
         for message in messages {
             index.message_count += 1;
@@ -31,14 +33,16 @@ impl MessageIndex {
 #[cfg(test)]
 mod tests {
     use super::MessageIndex;
-    use wem_primitives::MessageSender;
-    use wem_protocol::wire::agent::message::{Message, MessageKind};
+    use crate::agent::ledger::MessageKind;
+    use crate::agent::ledger::MessageSender;
+
+    use crate::agent::ledger::LedgerMessage;
 
     #[test]
     fn classifies_custom_senders_and_kinds() {
         let messages = [
-            Message::notice(MessageSender::source("shell"), ""),
-            Message::sub_agent(MessageSender::source("shell"), ""),
+            LedgerMessage::notice(MessageSender::source("shell"), ""),
+            LedgerMessage::sub_agent(MessageSender::source("shell"), ""),
         ];
         let index = MessageIndex::from_messages(&messages);
 

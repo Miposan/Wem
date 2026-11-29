@@ -4389,7 +4389,6 @@ dependencies = [
  "uuid",
  "wem-db",
  "wem-layout",
- "wem-primitives",
  "wem-protocol",
  "wem-provider",
 ]
@@ -4459,22 +4458,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "wem-primitives"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "ts-rs",
-]
-
-[[package]]
 name = "wem-protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
- "wem-primitives",
 ]
 
 [[package]]
@@ -4494,7 +4483,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
- "wem-primitives",
  "wem-protocol",
 ]
 
@@ -4521,7 +4509,6 @@ dependencies = [
  "uuid",
  "wem-agent",
  "wem-layout",
- "wem-primitives",
  "wem-protocol",
  "wem-provider",
 ]

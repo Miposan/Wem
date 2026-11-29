@@ -300,14 +300,14 @@ mod tests {
             .set_source_enabled("main", "mcp:demo", true)
             .await
             .unwrap();
-        let snapshot = session.context_snapshot("main").await.unwrap();
-        let tool_names = snapshot
+        let view = session.context_view("main").await.unwrap();
+        let tool_names = view
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::wire::agent::context::ContextEntry::ToolSet(tool_set) => Some(
+                crate::agent::context::ContextEntry::ToolSet(tool_set) => Some(
                     tool_set
-                        .tools
+                        .defs()
                         .iter()
                         .map(|tool| tool.name.as_str())
                         .collect::<Vec<_>>(),

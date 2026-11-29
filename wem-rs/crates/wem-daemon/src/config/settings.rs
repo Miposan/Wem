@@ -37,5 +37,5 @@ fn read_json_file(dir: &Path) -> Value {
 
 fn write_json_file(dir: &Path, value: &Value) -> std::io::Result<()> {
     let path = dir.join(FILENAME);
-    crate::config_file::write_json_atomic(&path, value).map_err(std::io::Error::other)
+    super::file::write_json_atomic(&path, value).map_err(std::io::Error::other)
 }

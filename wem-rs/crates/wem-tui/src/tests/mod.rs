@@ -3,6 +3,7 @@
 mod frame_probe;
 mod memory_daemon;
 mod support;
+mod wire_view;
 
 pub(crate) use memory_daemon::MemoryDaemon;
 pub(crate) use support::*;

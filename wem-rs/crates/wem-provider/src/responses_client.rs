@@ -33,7 +33,8 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use wem_primitives::{ContentBlock, Role};
+use crate::content::ContentBlock;
+use crate::role::Role;
 use wem_protocol::settings::normalize_model;
 
 use crate::message::ProviderMessage;

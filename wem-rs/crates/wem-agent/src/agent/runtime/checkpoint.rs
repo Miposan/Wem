@@ -21,11 +21,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::agent::ledger::LedgerMessage;
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::context::UserContext;
 use wem_protocol::wire::agent::kind::AgentKind;
-use wem_protocol::wire::agent::message::Message;
 
 use super::agent::{AgentRuntime, RuntimeDeps};
 use crate::agent::context::{ContextManager, effective_context_budget};
@@ -40,7 +40,7 @@ pub struct SubAgentCheckpoint {
     /// parent = None）无值可搬，fork 落新身份时统一覆写（见 fork_current）
     pub parent: String,
     pub config: AgentConfig,
-    pub context: Vec<Message>,
+    pub context: Vec<LedgerMessage>,
     pub policy: ContextPolicy,
     pub user_context: UserContext,
 }

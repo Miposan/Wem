@@ -1,11 +1,11 @@
 //! Result — 工具的结果与落点（ToolResult + Outcome + 摘要/落盘 helper）
 
 use serde::{Deserialize, Serialize};
-use wem_primitives::ToolArtifactRef;
+use wem_provider::ToolArtifactRef;
 
 use crate::agent::estimate::tokens_to_chars;
 
-/// 工具结果的两种落点（02 阶段五）。
+/// 工具结果的两种落点。
 ///
 /// 区分它们的原因：连续失败保护只数 Fault——「模型在重复犯同一个操作错误」；
 /// 命令跑了退出码非零、文件没找到这类坏消息是正常工作的一部分，模型据此
@@ -37,12 +37,9 @@ impl Outcome {
     }
 }
 
-/// 工具执行结果（工具视角：文字输出 + 附带图片路径）
-///
-/// content 是给模型看的文字；images 是产出的图片文件路径（read_file 读图片、
-/// 截图类工具）。executor 组装成协议层 ContentBlock::ToolResult 时，文字成
-/// Text 子块、图片成 Image 子块。图片不走字符额度截断——大小防线在产出侧
-/// （read_file 限 50MB）。
+/// executor 组装成协议层 ContentBlock::ToolResult 时，文字成 Text 子块、图片成
+/// Image 子块（read_file 读图片、截图类工具产出图片）。图片不走字符额度截断
+/// ——大小防线在产出侧（read_file 限 50MB）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
     pub content: String,
@@ -153,7 +150,7 @@ pub fn plain_summary(result: &ToolResult) -> String {
     format!("{}{}", head, &result.content[..cap])
 }
 
-// ─── 超大输出落盘（02 阶段五：会话数据目录）────────────────
+// ─── 超大输出落盘（会话数据目录）────────────────────────────
 
 /// 本会话工具产出的落盘目录：data_root/sessions/<session_id>/tools/。
 /// 落盘与「这条路径是不是落盘内容」共用这一处布局
@@ -284,7 +281,7 @@ fn truncate_preview(content: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{SPILL_LIMIT_FLOOR_CHARS, SPILL_PREVIEW_CHARS, ToolResult};
-    use wem_primitives::ToolArtifactRef;
+    use wem_provider::ToolArtifactRef;
 
     #[tokio::test]
     async fn spill_returns_a_structured_artifact_reference() {

@@ -36,7 +36,7 @@ const GUTTER_W: usize = 2;
 /// 而落定那一刻代码块又缩回去（跳一下）。
 ///
 /// 可见范围是 ui 层：这条口径的回归测试在 ui::markdown（正文宽度的另一半），
-/// 而本文件搬进 ui::chat 之后 pub(super) 只到 chat 面，够不着它
+/// 而 pub(super) 只到 chat 面，够不着它
 pub(in crate::ui) fn body_width(chat_width: usize) -> usize {
     chat_width.saturating_sub(GUTTER_W).max(1)
 }

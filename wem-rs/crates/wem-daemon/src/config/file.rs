@@ -2,7 +2,7 @@
 //!
 //! 配置文件是 daemon 的资产，客户端不读它（TUI 的连接端口走 wem-layout 的默认
 //! 端口，主题走自己的 tui-state.json）。形状在 wem_protocol::settings，取值规则
-//! 在 config_validate，打码判定在 config_secrets——都是写文件的这一端的事。
+//! 与打码判定在 validate——都是写文件的这一端的事。
 
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -87,7 +87,7 @@ pub(crate) fn commit_config(cfg: Arc<Config>) {
 
 /// 两阶段提交的落定阶段：reload_config 先构建（构建全成才换运行时），成功后才
 /// 换进程内配置快照。
-/// 配置热重载（config_watcher）与 RPC 写配置（agent.config.write）共用这一份，
+/// 配置热重载（config/watch）与 RPC 写配置（agent.config.write）共用这一份，
 /// 两条路径的提交语义不会各写一遍而漂移。
 ///
 /// MCP 对齐不在这条链上：它要把连接与发现的账付完（挂死的端点各占一个上界，
@@ -153,7 +153,7 @@ pub(crate) fn set_mcp_servers(
 ) -> Result<(), String> {
     let parsed: Vec<McpServerConfig> = serde_json::from_value(servers.clone())
         .map_err(|e| format!("mcp_servers 格式不正确（未写入）: {e}"))?;
-    crate::config_validate::validate_mcp_servers(&parsed)?;
+    super::validate::validate_mcp_servers(&parsed)?;
     section["mcp_servers"] = servers.clone();
     Ok(())
 }

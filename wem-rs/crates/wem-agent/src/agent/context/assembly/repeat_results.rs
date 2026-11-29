@@ -19,8 +19,8 @@
 
 use std::collections::HashMap;
 
-use wem_primitives::ContentBlock;
-use wem_protocol::wire::agent::message::Message;
+use crate::agent::ledger::LedgerMessage;
+use wem_provider::ContentBlock;
 
 /// 允许折叠的只读检视类工具。
 ///
@@ -37,7 +37,7 @@ const INSPECT_TOOLS: &[&str] = &["read_file"];
 ///
 /// 一趟扫描做三件事：给每条工具结果编窗口内序号（stub 指向它）、把
 /// (工具名, 参数) 归组、组内比对结果内容指纹。
-pub(crate) fn collapse_repeat_results(messages: &mut [Message]) {
+pub(crate) fn collapse_repeat_results(messages: &mut [LedgerMessage]) {
     // ① 调用账：tool_use_id → (工具名, 规范参数键)。
     //    结果块本身不带工具名与参数，它们在紧邻上文的 ToolUse 块里。
     //    只收白名单工具的——其它工具连键都不用造
@@ -139,13 +139,13 @@ fn stub() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_primitives::MessageSender;
+    use crate::agent::ledger::MessageSender;
 
     use crate::agent::context::assembly::composer::{CompositionInput, compose};
 
     /// 一次模型调用的集合：calls = (tool_use_id, 工具名, 参数)
-    fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> Message {
-        Message::assistant_blocks(
+    fn call_message(calls: &[(&str, &str, serde_json::Value)]) -> LedgerMessage {
+        LedgerMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             calls
                 .iter()
@@ -159,8 +159,8 @@ mod tests {
     }
 
     /// 一条工具结果消息（每个 id 一条 Text 结果）
-    fn result_message(results: &[(&str, &str)]) -> Message {
-        Message::tool_results(
+    fn result_message(results: &[(&str, &str)]) -> LedgerMessage {
+        LedgerMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             results
                 .iter()
@@ -177,7 +177,7 @@ mod tests {
     }
 
     /// 窗口内每条工具结果的文字内容（子块拼起来）
-    fn result_texts(messages: &[Message]) -> Vec<String> {
+    fn result_texts(messages: &[LedgerMessage]) -> Vec<String> {
         messages
             .iter()
             .flat_map(|message| message.content())
@@ -197,7 +197,7 @@ mod tests {
     }
 
     /// 一次 read_file 的完整往返（调用 + 结果）
-    fn read_round(id: &str, args: serde_json::Value, body: &str) -> Vec<Message> {
+    fn read_round(id: &str, args: serde_json::Value, body: &str) -> Vec<LedgerMessage> {
         vec![
             call_message(&[(id, "read_file", args)]),
             result_message(&[(id, body)]),

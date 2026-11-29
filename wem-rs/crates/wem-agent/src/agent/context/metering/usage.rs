@@ -5,9 +5,11 @@
 
 use std::collections::VecDeque;
 
-use wem_primitives::ContentBlock;
+use crate::agent::ledger::MessageKind;
 use wem_protocol::wire::agent::context::{CompactStatus, ContextUsageSample};
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use wem_provider::ContentBlock;
+
+use crate::agent::ledger::LedgerMessage;
 
 use crate::agent::context::ContextEntry;
 use crate::agent::estimate::{estimate_text_tokens, estimate_tools};
@@ -226,7 +228,7 @@ impl ContextUsage {
     /// 只按消息视图重算消息项（视图折叠 / 整表替换后立刻调用）。
     /// 固定项（system、工具声明、环境、hook）保持上次组装的值——折叠改的是
     /// 消息，不是它们；清零会让占用凭空掉一截，等下次组装再涨回来
-    pub(crate) fn reestimate_view(&mut self, view: &[Message]) {
+    pub(crate) fn reestimate_view(&mut self, view: &[LedgerMessage]) {
         let (messages, by_kind) = tally_messages(view.iter());
         self.estimate.messages = messages;
         self.by_kind = by_kind;
@@ -235,7 +237,7 @@ impl ContextUsage {
 
 /// 消息的分账：总量 + 按来源降序（吃掉预算最多的来源排前面）
 fn tally_messages<'a>(
-    messages: impl Iterator<Item = &'a Message>,
+    messages: impl Iterator<Item = &'a LedgerMessage>,
 ) -> (u32, Vec<(MessageKind, u32)>) {
     let mut total = 0u32;
     let mut by_kind: Vec<(MessageKind, u32)> = Vec::new();
@@ -252,7 +254,7 @@ fn tally_messages<'a>(
 }
 
 /// 粗估消息列表的 token 数（沿用原算法）
-pub(crate) fn estimate_tokens(messages: &[Message]) -> u32 {
+pub(crate) fn estimate_tokens(messages: &[LedgerMessage]) -> u32 {
     let mut total = 0u32;
     for msg in messages {
         for block in msg.content() {
@@ -289,14 +291,14 @@ pub(crate) fn estimate_tokens(messages: &[Message]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContextEntry, ContextUsage, Message, RECENT_USAGE_SNAPSHOT_LIMIT};
+    use super::{ContextEntry, ContextUsage, LedgerMessage, RECENT_USAGE_SNAPSHOT_LIMIT};
     use crate::agent::estimate::estimate_tools;
     use wem_protocol::wire::agent::context::CompactStatus;
     use wem_provider::ToolDef;
 
     /// 估算到 1 字 1 token 的一段正文（CJK 按字计）
-    fn prose(units: usize) -> Message {
-        Message::user("字".repeat(units))
+    fn prose(units: usize) -> LedgerMessage {
+        LedgerMessage::user("字".repeat(units))
     }
 
     /// 显示与压缩触发必须同源：provider 记的 token 比本地估算多时 used 采信

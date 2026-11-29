@@ -46,7 +46,7 @@ pub(crate) async fn folder_info(params: &Value) -> Result<Value, AppError> {
     })
     .await
     .map_err(|e| AppError::Internal(format!("文件夹信息采集失败: {e}")))?;
-    // 用协议类型构造应答：字段名与客户端契约由编译器对齐，不手拼 JSON
+    // 用协议类型构造应答：字段名与客户端的接口形状由编译器对齐，不手拼 JSON
     to_value(FolderInfo {
         name,
         git_branch: branch,

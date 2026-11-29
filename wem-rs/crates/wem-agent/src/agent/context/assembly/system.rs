@@ -4,7 +4,6 @@
 //! 作为独立 ContextEntry 保存。静态文案模板在
 //! prompt（模板与编排分离：文案归 prompt，组合归上下文）。
 
-/// 组装 system prompt。
 /// - override 非空：override 顶掉身份段与规则段（用户接管角色定义），
 ///   工具指南与安全段照旧追加——安全是行为底线，不是角色定义
 /// - 默认结构：identity → tools → rules → safety → folder_doc

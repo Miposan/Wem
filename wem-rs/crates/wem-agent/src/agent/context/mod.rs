@@ -10,7 +10,7 @@
 //! 顶层只放状态与产物形状：manager 是状态所有者（策略、用量状态、压缩状态、
 //! 有效消息视图），message_view 是它持有的有效消息，entry 是组装产物
 //! ModelContext 的条目形状，projection 是消息发给 Provider 的形状（装配与
-//! 压缩两个阶段共用）。
+//! 压缩两个阶段共用），view 是出线前的只读视图。
 
 mod assembly;
 mod compaction;
@@ -19,10 +19,15 @@ mod manager;
 mod message_view;
 mod metering;
 mod projection;
+mod view;
 
 pub(crate) use assembly::{sub_agent_copy_identity_section, sub_agent_identity_section};
 pub(crate) use compaction::background::{BackgroundCompactJob, schedule_compact};
-pub(crate) use entry::{ContextEntry, ContextType};
+pub use entry::ContextEntry;
+pub(crate) use entry::ContextType;
 pub(crate) use manager::EnvironmentDelta;
-pub(crate) use manager::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
+pub(crate) use manager::{
+    AssembleRequest, ContextManager, ContextPreview, ModelContext, PreviewRequest,
+};
 pub(crate) use metering::limits::effective_context_budget;
+pub use view::{ContextStats, ContextView};

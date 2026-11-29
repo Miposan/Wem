@@ -1,9 +1,8 @@
 //! UnitsState — 执行单元条与观察视图状态
 //!
 //! 会话名下的执行单元（主 agent / 子 agent / 后台任务）常驻输入框上方一条；
-//! Alt+←/→ 在环内切换观察视图（主区显示对应单元的流）。取代旧的 /agents
-//! 浮层（模态、专门去看）。集合由 daemon 的 roster 推送维护，子 agent 的
-//! 实时细节走事件流缓冲。
+//! Alt+←/→ 在环内切换观察视图（主区显示对应单元的流）。集合由 daemon 的
+//! roster 推送维护，子 agent 的实时细节走事件流缓冲。
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

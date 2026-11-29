@@ -60,6 +60,7 @@ fn to_tool_hit(hit: MessageSearchHit) -> ToolHistorySearchHit {
 fn to_tool_record(record: MessageRecord) -> ToolHistoryRecord {
     ToolHistoryRecord {
         seq: record.seq,
+        created_at_ms: record.created_at_ms,
         message: record.message,
     }
 }
@@ -168,7 +169,7 @@ impl SessionDeps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::wire::agent::message::Message;
+    use crate::agent::ledger::LedgerMessage;
 
     #[test]
     fn history_query_resolves_the_log_by_agent_id() {
@@ -177,10 +178,10 @@ mod tests {
             wem_protocol::settings::main_agent_key("session-1"),
             Some(db.clone()),
         )
-        .append(&Message::user("main-only-needle"))
+        .append(&LedgerMessage::user("main-only-needle"))
         .unwrap();
         AgentMessageLog::new("agent-sub".into(), Some(db.clone()))
-            .append(&Message::user("sub-only-needle"))
+            .append(&LedgerMessage::user("sub-only-needle"))
             .unwrap();
         let source = SessionHistoryQuery { db: Some(db) };
 

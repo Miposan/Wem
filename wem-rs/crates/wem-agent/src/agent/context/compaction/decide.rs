@@ -5,8 +5,8 @@
 //! 组装管线只按返回值执行——判断散在管线里，同一段代码就会对同一个量给出
 //! 两个答案（一边读估算、一边读校准后的占用），压完的结论也就各说各话。
 
+use crate::agent::ledger::LedgerMessage;
 use wem_protocol::settings::ContextPolicy;
-use wem_protocol::wire::agent::message::Message;
 
 use super::masking::{self, FoldPlan};
 use super::unit::{self, compact_line_tokens, hot_window_tokens, summary_target_tokens};
@@ -36,7 +36,7 @@ pub(crate) struct View<'a> {
     pub(crate) budget: u32,
     pub(crate) policy: &'a ContextPolicy,
     /// 内存视图：压缩范围与机械折叠的成品都从这里算
-    pub(crate) messages: &'a [Message],
+    pub(crate) messages: &'a [LedgerMessage],
     pub(crate) progress: Progress,
     pub(crate) summary_gate: SummaryGate,
     /// 有没有 provider：没有就只能挂后台，不能同步等

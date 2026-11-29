@@ -4,11 +4,11 @@
 //! 消息模型（Role/ContentBlock）是共用词汇，在 wem-primitives；发给模型的那条
 //! 消息在 message，用量回报在 usage。
 
+use crate::content::ContentBlock;
 use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
-use wem_primitives::ContentBlock;
 use wem_protocol::settings::WireApi;
 
 use crate::message::ProviderMessage;
@@ -155,6 +155,10 @@ pub enum ProviderError {
     Serialization(String),
     #[error("Stream parse error: {0}")]
     StreamParse(String),
+    /// 流在途中静默：连接还在，但超过上限一个字节都没收到。服务端不返回也不
+    /// 关连接时（半死 TCP、静默丢包的网关），读会永远阻塞，不判死就一直等下去。
+    #[error("Provider stream idle for {waited_secs}s: no bytes received")]
+    StreamIdle { waited_secs: u64 },
 }
 
 /// 保留网络错误的完整 source chain。reqwest 顶层错误经常只有
@@ -264,6 +268,8 @@ impl crate::retry::Retryable for ProviderError {
             ProviderError::ContextTooLong { .. } => false,
             ProviderError::Serialization(_) => false,
             ProviderError::StreamParse(_) => false,
+            // 静默断开属于连接层故障：换一条连接重发通常就好了
+            ProviderError::StreamIdle { .. } => true,
         }
     }
 

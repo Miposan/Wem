@@ -171,15 +171,17 @@ impl DaemonApi for MemoryDaemon {
         &self,
         session_id: &str,
     ) -> Result<SessionSnapshot, SessionLoadError> {
-        self.runtime
-            .session_snapshot(session_id)
-            .await
-            .map_err(|error| match error {
-                wem_agent::agent::sessions::SnapshotError::NotFound(_) => {
-                    SessionLoadError::NotFound
-                }
-                other => SessionLoadError::Failed(other.to_string()),
-            })
+        let view =
+            self.runtime
+                .session_snapshot(session_id)
+                .await
+                .map_err(|error| match error {
+                    wem_agent::agent::sessions::SnapshotError::NotFound(_) => {
+                        SessionLoadError::NotFound
+                    }
+                    other => SessionLoadError::Failed(other.to_string()),
+                })?;
+        Ok(super::wire_view::session_view(&view))
     }
 
     async fn agent_history(
@@ -189,10 +191,12 @@ impl DaemonApi for MemoryDaemon {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<AgentHistoryPage, String> {
-        self.runtime
+        let page = self
+            .runtime
             .agent_history(session_id, agent_id, cursor, limit)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(super::wire_view::history_page_view(&page))
     }
 
     async fn context_snapshot(
@@ -200,11 +204,13 @@ impl DaemonApi for MemoryDaemon {
         session_id: &str,
         agent_id: &str,
     ) -> Result<wem_protocol::wire::agent::context::ContextSnapshot, String> {
-        self.runtime
+        let view = self
+            .runtime
             .get_session(session_id)
             .ok_or_else(|| format!("session {session_id} 不存在"))?
-            .context_snapshot(agent_id)
-            .await
+            .context_view(agent_id)
+            .await?;
+        Ok(super::wire_view::context_view(&view, session_id, agent_id))
     }
 
     async fn update_context(

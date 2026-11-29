@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use wem_primitives::MessageSender;
+use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::MessageSender;
 use wem_protocol::settings::main_agent_key;
 use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState};
 use wem_protocol::wire::agent::files::FileEntry;
-use wem_protocol::wire::agent::message::Message;
 use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
 
 use crate::agent::ledger::HistoryWrite;
@@ -221,7 +221,7 @@ impl Session {
         // 否则会基于错误认知继续干活）与 UI
         let notice = format!("已撤销到快照点 {point}（恢复 {restored} 个文件；本次撤销可再撤销）");
         // 持久事实：模型在后续轮次也要知道自己改动的文件被回退了
-        let msg = Message::notice(MessageSender::new(MessageSender::SYSTEM), notice.clone());
+        let msg = LedgerMessage::notice(MessageSender::new(MessageSender::SYSTEM), notice.clone());
         self.agent_message_log().append(&msg)?;
         // 内存窗口同步：主 agent 立即看到这条系统消息
         {
@@ -312,7 +312,7 @@ impl Session {
 
         // 模型也需要知道用户放弃了后续走向；这条消息随 Rewound 之后进入
         // 新的有效视图，不包含被回退掉的未来内容。
-        let notice = Message::notice(
+        let notice = LedgerMessage::notice(
             MessageSender::new(MessageSender::SYSTEM),
             if restored_files == 0 {
                 "对话已回退到指定位置，后续内容不再作为上下文。".to_string()
@@ -463,12 +463,8 @@ mod tests {
         let session = mgr.get_session(&id).unwrap();
         let history = session.agent_message_log();
 
-        history.append(&wem_protocol::wire::agent::message::Message::user(
-            "帮我改文件",
-        ))?;
-        history.append(&wem_protocol::wire::agent::message::Message::assistant(
-            "已经改完",
-        ))?;
+        history.append(&crate::agent::ledger::LedgerMessage::user("帮我改文件"))?;
+        history.append(&crate::agent::ledger::LedgerMessage::assistant("已经改完"))?;
 
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let file = dir.path().join("a.txt");

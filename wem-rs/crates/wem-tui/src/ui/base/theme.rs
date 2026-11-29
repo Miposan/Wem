@@ -10,12 +10,6 @@
 //!
 //! 切换方式：tui-state.json 里的主题名（启动时读取），或 /theme <名称> 命令
 //! （运行时切换并写回）。TUI 不读 wem.json——那是 daemon 的配置文件
-//!
-//! 设计：
-//! - Theme struct 持有全部语义色 + 方案名
-//! - 全局 OnceLock<RwLock<Theme>> 激活当前方案（首次访问惰性初始化为默认）
-//! - 渲染层通过 theme::text() 等函数取色（读锁，无竞争时纳秒级）
-//! - set 写新方案（切换主题时调用，不在渲染热路径上）
 
 use std::sync::{OnceLock, RwLock, RwLockReadGuard};
 

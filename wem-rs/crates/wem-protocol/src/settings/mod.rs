@@ -2,10 +2,11 @@
 //!
 //! 前端（TUI 的配置表单、桌面端的设置页）按这些形状渲染表单，读写都走
 //! agent.config.read / agent.config.write 的配置文件原文。形状跨进程，两边都要
-//! 照它拼 JSON，所以它住在契约层。
+//! 照它拼 JSON，所以它住在接口层。
 //!
-//! 不在这里的是规则：取值合法性（config_validate）、打码与还原（config_secrets）、
-//! 缺省值的计算与落盘（config_file）都在写文件的那一端，即 wem-daemon。
+//! 不在这里的是规则：取值合法性（config/validate）、打码与还原（config/validate
+//! 的 is_masked_key 与 api/methods/secrets）、缺省值的计算与落盘（config/file）
+//! 都在写文件的那一端，即 wem-daemon。
 
 mod agent;
 mod audio;

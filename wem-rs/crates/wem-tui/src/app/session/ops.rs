@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use wem_primitives::ContentBlock;
+use wem_protocol::ContentBlock;
 use wem_protocol::wire::agent::message::{Message, MessageKind};
 use wem_protocol::wire::agent::session::SessionSnapshot;
 use wem_protocol::wire::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};

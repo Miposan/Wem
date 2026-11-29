@@ -7,12 +7,17 @@
 //! 一条消息（Message）= 发送者 + 语义类别 + 内容块 + 时间戳。清空、回退和
 //! 运行结束是历史索引操作，不属于 Message。
 //!
+//! 这里是消息的接口形状：出线的那一份。内核自己用的是另一份（wem-agent 的
+//! LedgerMessage：发送者 + 种类 + 内容块，没有时间戳——时刻属于持久层），
+//! 由 daemon 在出线处投影成这一份。字段名、种类名两边一致，界面看到的样子
+//! 不因内核怎么存而变。内容块与发送者也各有一份：内核那份在 wem-provider 与
+//! wem-agent，这里的是线上那一份。
+//!
 //! 发给模型的那份（角色 + 内容块，来源已剥）不在这里：它是投影，在 wem-provider
 //! 的 message。两份结构体之间的翻译就是投影本身。
 //!
-//! 内容块本身不是协议独有的：五种变体、工具配对铁律、思考链回传、多模态
-//! 投影、序列化形状都在 wem-primitives 的 content 模块——契约、内核、provider
-//! 三方共用那一份。
+//! 内容块的五种变体与序列化形状在同 crate 的 content 模块；工具配对铁律、
+//! 思考链回传与多模态投影是内核与 provider 的事，在 wem-provider 的 content。
 //!
 //! ## 构造纪律
 //!
@@ -23,7 +28,9 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use wem_primitives::{ContentBlock, MessageSender};
+
+use crate::wire::agent::content::ContentBlock;
+use crate::wire::agent::sender::MessageSender;
 
 fn now_unix_ms() -> i64 {
     std::time::SystemTime::now()
@@ -283,7 +290,8 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::{Message, MessageKind};
-    use wem_primitives::{ContentBlock, MessageSender};
+    use crate::wire::agent::content::ContentBlock;
+    use crate::wire::agent::sender::MessageSender;
 
     #[test]
     fn message_keeps_custom_sender_kind_and_timestamp() {

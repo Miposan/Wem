@@ -15,6 +15,14 @@ use crate::{GenerationEvent, GenerationEventStream, ProviderError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// 等第一个字节的上限。推理模型可能长时间思考，期间只有 SSE 的保活注释，
+/// 所以给得宽；超过它说明请求根本没被接住。
+const STREAM_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// 两个 chunk 之间的空闲上限。正常流式输出几乎连续，两分钟没有任何字节只能
+/// 是连接已经半死——服务端既不返回也不关连接时，读会永远阻塞在那里。
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub fn shared_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
@@ -80,10 +88,40 @@ pub fn sse_stream<F>(response: reqwest::Response, mut parse: F) -> GenerationEve
 where
     F: FnMut(&str) -> Vec<Result<GenerationEvent, ProviderError>> + Send + 'static,
 {
-    let stream = response.bytes_stream().eventsource().flat_map(move |item| {
+    // 在字节层计时而不是事件层：SSE 的保活注释被解析器当非事件跳过，
+    // 按事件计时会把正常的长时间思考误判成断流
+    let timed = futures::stream::unfold(
+        (Box::pin(response.bytes_stream()), true, false),
+        |(mut stream, first, done)| async move {
+            if done {
+                return None;
+            }
+            let limit = if first {
+                STREAM_FIRST_BYTE_TIMEOUT
+            } else {
+                STREAM_IDLE_TIMEOUT
+            };
+            let item = match tokio::time::timeout(limit, stream.next()).await {
+                Ok(Some(Ok(bytes))) => Ok(bytes),
+                Ok(Some(Err(error))) => Err(crate::network_error(error)),
+                Ok(None) => return None,
+                Err(_) => Err(ProviderError::StreamIdle {
+                    waited_secs: limit.as_secs(),
+                }),
+            };
+            let first = false;
+            let done = item.is_err();
+            Some((item, (stream, first, done)))
+        },
+    );
+
+    let stream = timed.eventsource().flat_map(move |item| {
         let events = match item {
             Ok(event) => parse(&event.data),
-            Err(error) => vec![Err(crate::network_error(error))],
+            // 传输层的错误已经是 ProviderError；解析层的（非法 UTF8、坏帧）
+            // 归到 StreamParse，不重试——同一条坏流重发也还是坏的
+            Err(eventsource_stream::EventStreamError::Transport(error)) => vec![Err(error)],
+            Err(other) => vec![Err(ProviderError::StreamParse(other.to_string()))],
         };
         futures::stream::iter(events)
     });

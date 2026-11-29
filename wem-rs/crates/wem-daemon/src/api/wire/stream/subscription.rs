@@ -1,83 +1,26 @@
-//! 连接上的流：发送队列、订阅、事件转发、epoch+seq 续传、变更广播。
-//!
-//! 每条连接只有一个发送队列（有界 mpsc）和一个独占 socket 的 writer 任务；订阅
-//! 建立后的转发任务都只往这个队列投递。队列满时等待而不是丢帧：实时流不可回放，
-//! 丢一条客户端状态就永久残缺（流式文本截断、工具卡停在半截）而它无从察觉。
-//! 唯一允许丢的地方是落后时能显式让客户端重新同步的两条路（agent 事件落后 →
-//! agent.error；会话元数据落后 → 重推全量）。
+//! 订阅与续传：一条连接持有的订阅、断线补齐的水位、每会话一条的转发任务。
+//! 转发任务只往这条连接的发送队列投递；落后只在能显式让客户端重新同步的两条路上丢帧。
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket};
-use dashmap::DashMap;
-use futures::sink::SinkExt;
-use futures::stream::SplitSink;
-use serde_json::{Value, json};
-use tokio::sync::{Mutex, broadcast, mpsc};
+use serde_json::Value;
+use tokio::sync::{Mutex, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use wem_agent::agent::SessionRegistry;
 use wem_protocol::wire::ack::UnsubscribeAck;
 use wem_protocol::wire::agent::event::AgentStreamEvent;
-use wem_protocol::wire::agent::session::AgentErrorNotification;
 use wem_protocol::wire::jsonrpc::{Id, Response};
-use wem_protocol::wire::knowledge::DocumentChangeNotification;
 use wem_protocol::wire::rpc::notifications;
 
-use super::connection::{Connection, WsState};
-use super::reply;
+use super::projection::{notify_agent_error, push_metadata};
+use super::sink::{SendOutcome, WsSink, notify};
 use crate::api::DEFAULT_HISTORY_LIMIT;
 use crate::api::error::{map_snapshot_error, to_response};
-use crate::knowledge::{Knowledge, KnowledgeEvent};
-
-/// 每条连接的发送队列深度
-const CONNECTION_OUTBOX: usize = 256;
-
-/// 一条连接的发送端：所有推送方只持有它
-pub(crate) type WsSink = mpsc::Sender<Message>;
-
-// ─── 发送队列 ───────────────────────────────────────────────────
-
-/// 开出发送队列，并起一个独占 socket 写半边的 writer 任务。
-/// 写端全关或写失败 → 任务结束 → 取消关闭令牌（转发任务与读循环随之收场）。
-pub(crate) fn start_writer(
-    mut socket: SplitSink<WebSocket, Message>,
-    closed: CancellationToken,
-) -> WsSink {
-    let (sink, mut outbox) = mpsc::channel(CONNECTION_OUTBOX);
-    tokio::spawn(async move {
-        while let Some(message) = outbox.recv().await {
-            if socket.send(message).await.is_err() {
-                break;
-            }
-        }
-        closed.cancel();
-    });
-    sink
-}
-
-/// 一次推送的结果：送达 / 连接已断（终止转发任务）
-enum SendOutcome {
-    Sent,
-    Closed,
-}
-
-/// 推一条通知。一次序列化：参数直接内联进通知（先 to_value 建 Value 树、再
-/// to_string 遍历它，是每条通知每连接两遍分配）
-async fn notify<T: serde::Serialize>(sink: &WsSink, method: &str, params: &T) -> SendOutcome {
-    let text = serde_json::to_string(&wem_protocol::wire::jsonrpc::NotificationRef::new(
-        method, params,
-    ))
-    .unwrap_or_default();
-    // 队列满时等待而不是丢帧：压力留给本连接自己的转发任务，广播随即落到
-    // RecvError::Lagged——那条路径已带显式的「重取状态」通知
-    match sink.send(Message::Text(text.into())).await {
-        Ok(()) => SendOutcome::Sent,
-        // 写端关闭 = 连接没了：转发任务可以退出
-        Err(_) => SendOutcome::Closed,
-    }
-}
+use crate::api::wire::connection::{Connection, WsState};
+use crate::api::wire::projection::{agent_view, session_view};
+use crate::api::wire::reply;
 
 // ─── 订阅 ───────────────────────────────────────────────────────
 
@@ -201,7 +144,7 @@ pub(crate) async fn session_subscribe(
             format!("session {session_id} 的主 Agent 不存在"),
         );
     };
-    let mut snapshot = match state
+    let view = match state
         .daemon
         .session_manager
         .session_snapshot(session_id)
@@ -215,10 +158,11 @@ pub(crate) async fn session_subscribe(
         session_id,
         wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
         params.get("since"),
-        &snapshot.main_agent.stream_epoch,
-        snapshot.main_agent.last_seq,
+        &view.main_agent.stream_epoch,
+        view.main_agent.last_seq,
     )
     .await;
+    let mut snapshot = session_view(&view);
     snapshot.main_agent.resumed_from = resumed;
     // 两路订阅各持一个令牌：session.subscribe 同时开「元数据」与
     // 「主 Agent 事件」两条转发。若共用一个令牌，后续
@@ -325,7 +269,7 @@ pub(crate) async fn agent_subscribe(
             format!("agent {agent_id} 不存在"),
         );
     };
-    let mut snapshot = match state
+    let view = match state
         .daemon
         .session_manager
         .agent_snapshot(
@@ -347,10 +291,11 @@ pub(crate) async fn agent_subscribe(
         session_id,
         agent_id,
         params.get("since"),
-        &snapshot.stream_epoch,
-        snapshot.last_seq,
+        &view.stream_epoch,
+        view.last_seq,
     )
     .await;
+    let mut snapshot = agent_view(&view);
     snapshot.resumed_from = resumed;
     let token = conn.closed.child_token();
     let key = format!("agent:{session_id}:{agent_id}");
@@ -465,12 +410,8 @@ async fn forward_agent_events(
                     let message = format!(
                         "实时事件流落后（已丢弃 {skipped} 条），界面可能与内核不一致；请重新打开会话以重新同步"
                     );
-                    let complaint = AgentErrorNotification {
-                        session_id: session_id.clone(),
-                        error: message,
-                    };
                     if matches!(
-                        notify(&sink, notifications::AGENT_ERROR, &complaint).await,
+                        notify_agent_error(&sink, &session_id, message).await,
                         SendOutcome::Closed
                     ) {
                         break;
@@ -514,20 +455,6 @@ async fn forward_session_metadata(
     }
 }
 
-/// 推一条当前会话元数据（全量投影：名册 + 队列 + 工具面代际）。
-/// 返回 false = 连接已断，转发任务该退出
-async fn push_metadata(sessions: &SessionRegistry, session_id: &str, sink: &WsSink) -> bool {
-    let Some(session) = sessions.get_session(session_id) else {
-        // 会话已不在内存：没有可推的内容，订阅继续等着（它可能被重新装载）
-        return true;
-    };
-    let notification = session.metadata().await;
-    !matches!(
-        notify(sink, notifications::SESSION_METADATA, &notification).await,
-        SendOutcome::Closed
-    )
-}
-
 /// session.send 的启动端：成功即返回（事件经每连接的转发任务推送）；
 /// 启动失败（busy / 重复请求等）以 agent.error 通知回发起连接。
 pub(crate) async fn push_chat(
@@ -558,86 +485,15 @@ pub(crate) async fn push_chat(
                 format!("对话记录写入失败：{error}")
             }
         };
-        let _ = notify(
-            &sink,
-            notifications::AGENT_ERROR,
-            &AgentErrorNotification {
-                session_id: session_id.to_string(),
-                error: msg,
-            },
-        )
-        .await;
-    }
-}
-
-// ─── 广播 ───────────────────────────────────────────────────────
-
-/// 订阅知识库的变更，广播给所有活跃的连接（daemon 启动时启动一次）。
-/// 变更只有一个来源，就是知识库（crate::knowledge）：接口处理完一次改动会发一条，
-/// 监听扫出磁盘上的变化也会发一条。这里只做转发，不自己判断什么变了。
-pub(crate) fn spawn_knowledge_broadcaster(
-    knowledge: Arc<Knowledge>,
-    connections: Arc<DashMap<usize, WsSink>>,
-) {
-    tokio::spawn(async move {
-        let mut rx = knowledge.subscribe();
-        loop {
-            match rx.recv().await {
-                Ok(event) => match event {
-                    KnowledgeEvent::Changed { workspace, doc_id } => {
-                        broadcast(
-                            &connections,
-                            notifications::DOCUMENT_CHANGED,
-                            &DocumentChangeNotification { workspace, doc_id },
-                        )
-                        .await;
-                    }
-                    KnowledgeEvent::Deleted { workspace, doc_id } => {
-                        broadcast(
-                            &connections,
-                            notifications::DOCUMENT_DELETED,
-                            &DocumentChangeNotification { workspace, doc_id },
-                        )
-                        .await;
-                    }
-                    KnowledgeEvent::WorkspacesChanged => {
-                        // 空载荷：没有字段可漂移，界面收到就重列一遍工作空间
-                        broadcast(&connections, notifications::WORKSPACES_CHANGED, &json!({}))
-                            .await;
-                    }
-                },
-                // 落后是丢帧，不是关闭。丢掉的那几条只是说「这篇变了」，界面重新拉一次就对；
-                // 但循环必须活着，退出会让知识库的推送在 daemon 的余生里静默消失
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(skipped, "知识库广播落后，丢弃部分帧后继续");
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
-}
-
-/// 广播 notification 给所有连接（先收集全部 sink 的副本，不拿着注册表的读锁去等写入）。
-async fn broadcast<T: serde::Serialize>(
-    connections: &DashMap<usize, WsSink>,
-    method: &str,
-    params: &T,
-) {
-    let sinks: Vec<WsSink> = connections
-        .iter()
-        .map(|entry| entry.value().clone())
-        .collect();
-    for sink in &sinks {
-        let _ = notify(sink, method, params).await;
+        let _ = notify_agent_error(&sink, session_id, msg).await;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SnapshotWatermark, forward_agent_events, push_metadata};
+    use super::{SnapshotWatermark, forward_agent_events};
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
-    use wem_agent::agent::SessionRegistry;
     use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent};
 
     fn stream_event(epoch: &str, seq: u64) -> AgentStreamEvent {
@@ -752,37 +608,5 @@ mod tests {
         assert!(outbox.try_recv().is_err(), "和补发重叠的那一条不该再发");
         closed.cancel();
         let _ = task.await;
-    }
-
-    /// 名册落后时的补偿是「重推全量」：客户端收到的是完整投影，不是增量
-    #[tokio::test]
-    async fn metadata_push_is_full_projection() {
-        let sessions = SessionRegistry::new();
-        let session_id = sessions
-            .create_session(wem_protocol::wire::agent::config::AgentConfig::default())
-            .expect("建会话");
-        let (sink, mut outbox) = mpsc::channel(4);
-        assert!(
-            push_metadata(&sessions, &session_id, &sink).await,
-            "推送应成功"
-        );
-
-        let frame = outbox.recv().await.expect("应有一帧");
-        let text = match frame {
-            axum::extract::ws::Message::Text(text) => text.to_string(),
-            _ => panic!("应为文本帧"),
-        };
-        let value: serde_json::Value = serde_json::from_str(&text).expect("JSON 帧");
-        assert_eq!(
-            value["method"],
-            wem_protocol::wire::rpc::notifications::SESSION_METADATA
-        );
-        let notification: wem_protocol::wire::agent::session::SessionMetadataNotification =
-            serde_json::from_value(value["params"].clone()).expect("元数据可解码");
-        assert_eq!(notification.session_id, session_id);
-        assert!(
-            !notification.roster.main_agent.id.is_empty(),
-            "全量含主 agent 行"
-        );
     }
 }

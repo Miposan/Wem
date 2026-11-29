@@ -429,7 +429,10 @@ impl Tool for SendToSubAgent {
             .send_to_sub_agent(&ctx.ident.session_id, &a.target_id, &a.message)
             .await
         {
-            Ok(()) => ToolResult::ok(format!("Message queued for sub agent {}.", a.target_id)),
+            Ok(()) => ToolResult::ok(format!(
+                "LedgerMessage queued for sub agent {}.",
+                a.target_id
+            )),
             Err(e) => ToolResult::error(e),
         }
     }
@@ -489,7 +492,7 @@ impl Tool for SendToMain {
             .send_to_main(&ctx.ident.session_id, &ctx.ident.agent_id, &a.message)
             .await
         {
-            Ok(()) => ToolResult::ok("Message queued for main agent.".to_string()),
+            Ok(()) => ToolResult::ok("LedgerMessage queued for main agent.".to_string()),
             Err(e) => ToolResult::error(e),
         }
     }

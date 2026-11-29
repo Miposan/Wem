@@ -8,8 +8,10 @@
 //! tool_use↔tool_result 配对，并删除修复后变空的消息。模型请求和
 //! fork 上下文转交分别复用这两个清洗阶段。
 
-use wem_primitives::{ContentBlock, ToolArtifactRef};
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use crate::agent::ledger::MessageKind;
+use wem_provider::{ContentBlock, ToolArtifactRef};
+
+use crate::agent::ledger::LedgerMessage;
 
 use crate::agent::tools::result::tool_message_budget;
 
@@ -26,7 +28,7 @@ use crate::agent::tools::result::tool_message_budget;
 /// 一条消息里多个结果按条公平分配（见 fair_result_limits）。
 /// 只截 Text 子块；Image 子块不截（大小防线在产出侧：read_file 50MB 闸门 +
 /// 投影层缩放，见 read_file/image.rs 的 MAX_IMAGE_BYTES）。
-fn constrain_tool_results(messages: &mut [Message], context_budget: u32) {
+fn constrain_tool_results(messages: &mut [LedgerMessage], context_budget: u32) {
     for message in messages
         .iter_mut()
         .filter(|message| message.kind() == MessageKind::ToolResult)
@@ -146,7 +148,7 @@ fn truncation_note(original: usize, kept: usize, artifact: Option<&ToolArtifactR
 }
 
 /// 模型请求出口的统一清洗顺序：预算约束 → 工具配对 → 空消息清理。
-pub(crate) fn sanitize_model_messages(messages: &mut Vec<Message>, context_budget: u32) {
+pub(crate) fn sanitize_model_messages(messages: &mut Vec<LedgerMessage>, context_budget: u32) {
     constrain_tool_results(messages, context_budget);
     normalize_tool_inputs(messages);
     ensure_tool_pairing(messages);
@@ -154,7 +156,7 @@ pub(crate) fn sanitize_model_messages(messages: &mut Vec<Message>, context_budge
 }
 
 /// fork/deferred agent 的上下文转交只需结构安全；额度由目标 Agent 自己应用。
-pub(crate) fn sanitize_transferred_messages(messages: &mut Vec<Message>) {
+pub(crate) fn sanitize_transferred_messages(messages: &mut Vec<LedgerMessage>) {
     normalize_tool_inputs(messages);
     ensure_tool_pairing(messages);
     messages.retain(|message| !message.content().is_empty());
@@ -162,7 +164,7 @@ pub(crate) fn sanitize_transferred_messages(messages: &mut Vec<Message>) {
 
 /// 工具调用历史必须能被下一轮原样重放。旧记录或异常输出里的非对象参数
 /// 统一包进对象，并保留原值供模型判断，而不是把非法 JSON 形状发给 provider。
-fn normalize_tool_inputs(messages: &mut [Message]) {
+fn normalize_tool_inputs(messages: &mut [LedgerMessage]) {
     for block in messages
         .iter_mut()
         .flat_map(|message| message.content_mut().iter_mut())
@@ -187,7 +189,7 @@ fn normalize_tool_inputs(messages: &mut [Message]) {
 ///   （不伪造结果，只删「没有结果的调用」）
 /// - 方向二：user 里的 tool_result 若在上一条消息里没有对应调用 → 换成一行
 ///   文本备注（直接删会让模型少看见一次工具结果，保留又会 400；备注是折中）
-fn ensure_tool_pairing(messages: &mut [Message]) {
+fn ensure_tool_pairing(messages: &mut [LedgerMessage]) {
     use std::collections::HashSet;
 
     // 方向一：孤儿 tool_use
@@ -262,7 +264,7 @@ mod tests {
         // 中间夹了一条消息：A 的结果不再「紧接」它的调用
         let mut messages = vec![
             tool_use_msg(&["A"]),
-            Message::user("环境更新"),
+            LedgerMessage::user("环境更新"),
             tool_result_msg(&["A"]),
         ];
         ensure_tool_pairing(&mut messages);
@@ -299,9 +301,11 @@ mod tests {
         assert_eq!((uses, results), (2, 2), "完好的一对不能被拆");
     }
 
-    fn tool_use_msg(ids: &[&str]) -> Message {
-        Message::assistant_blocks(
-            wem_primitives::MessageSender::new(wem_primitives::MessageSender::ASSISTANT),
+    fn tool_use_msg(ids: &[&str]) -> LedgerMessage {
+        LedgerMessage::assistant_blocks(
+            crate::agent::ledger::MessageSender::new(
+                crate::agent::ledger::MessageSender::ASSISTANT,
+            ),
             ids.iter()
                 .map(|id| ContentBlock::ToolUse {
                     id: id.to_string(),
@@ -312,7 +316,7 @@ mod tests {
         )
     }
 
-    fn tool_result_msg(ids: &[&str]) -> Message {
+    fn tool_result_msg(ids: &[&str]) -> LedgerMessage {
         tool_result_message(
             ids.iter()
                 .map(|id| tool_result_block(id, "ok".into()))
@@ -321,15 +325,15 @@ mod tests {
     }
 
     /// 一条 ToolResult 消息：同一步的全部结果装在同一条里（并行批次）
-    fn tool_result_message(blocks: Vec<ContentBlock>) -> Message {
-        Message::tool_results(
-            wem_primitives::MessageSender::new(wem_primitives::MessageSender::TOOL),
+    fn tool_result_message(blocks: Vec<ContentBlock>) -> LedgerMessage {
+        LedgerMessage::tool_results(
+            crate::agent::ledger::MessageSender::new(crate::agent::ledger::MessageSender::TOOL),
             blocks,
         )
     }
 
     /// 第 index 个结果的正文（截断说明与正文在同一块里）
-    fn result_text(message: &Message, index: usize) -> &str {
+    fn result_text(message: &LedgerMessage, index: usize) -> &str {
         let ContentBlock::ToolResult { content, .. } = &message.content()[index] else {
             panic!("应仍是 ToolResult");
         };
@@ -339,7 +343,7 @@ mod tests {
         text
     }
 
-    fn tool_use_ids(msg: &Message) -> Vec<&str> {
+    fn tool_use_ids(msg: &LedgerMessage) -> Vec<&str> {
         msg.content()
             .iter()
             .filter_map(|b| match b {
@@ -360,7 +364,7 @@ mod tests {
     #[test]
     fn tool_use_without_tool_result_message_removed() {
         // 下一条是纯文本 user（无 tool_result）→ 全部 tool_use 是孤儿
-        let mut msgs = vec![tool_use_msg(&["t1"]), Message::user("hi")];
+        let mut msgs = vec![tool_use_msg(&["t1"]), LedgerMessage::user("hi")];
         ensure_tool_pairing(&mut msgs);
         assert!(tool_use_ids(&msgs[0]).is_empty());
     }
@@ -599,7 +603,7 @@ mod tests {
             artifact: None,
         }]);
         // 用户消息带同体量的正文（历史遗留形态）→ 来源不是 ToolResult，不截
-        let user_msg_with_result = Message::user("a".repeat(30_000));
+        let user_msg_with_result = LedgerMessage::user("a".repeat(30_000));
         let mut msgs = vec![long_result, user_msg_with_result];
         constrain_tool_results(&mut msgs, 32_000); // 出口额度 = 下限 20000 字
         let text = result_text(&msgs[0], 0);
@@ -628,7 +632,7 @@ mod tests {
 
     #[test]
     fn transferred_context_drops_unpaired_assistant_messages() {
-        let mut messages = vec![Message::user("keep"), tool_use_msg(&["orphan"])];
+        let mut messages = vec![LedgerMessage::user("keep"), tool_use_msg(&["orphan"])];
 
         sanitize_transferred_messages(&mut messages);
 

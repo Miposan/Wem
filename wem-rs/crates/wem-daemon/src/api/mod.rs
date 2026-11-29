@@ -12,9 +12,11 @@
 
 mod error;
 pub(crate) mod methods;
+mod server;
 mod wire;
 
 pub(crate) use error::AppError;
+pub(crate) use server::run_server;
 pub(crate) use wire::connection::{WsState, ws_handler};
 pub(crate) use wire::stream::{WsSink, spawn_knowledge_broadcaster};
 
@@ -143,8 +145,8 @@ mod tests {
     use wem_protocol::wire::jsonrpc::{Id, METHOD_NOT_FOUND, Request};
 
     use super::*;
+    use crate::config::settings::SettingsState;
     use crate::knowledge::Knowledge;
-    use crate::settings::SettingsState;
     use crate::state::AgentDefaults;
     use wire::stream::ConnectionSubscriptions;
 

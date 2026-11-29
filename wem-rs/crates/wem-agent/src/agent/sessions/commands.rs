@@ -229,7 +229,7 @@ impl SessionRegistry {
     pub async fn session_snapshot(
         &self,
         id: &str,
-    ) -> Result<wem_protocol::wire::agent::session::SessionSnapshot, SnapshotError> {
+    ) -> Result<super::session::SessionView, SnapshotError> {
         let session = self
             .commands()
             .load(id)
@@ -244,7 +244,7 @@ impl SessionRegistry {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<wem_protocol::wire::agent::snapshot::AgentSnapshot, SnapshotError> {
+    ) -> Result<super::session::AgentView, SnapshotError> {
         let session = self
             .commands()
             .load(id)
@@ -280,7 +280,7 @@ impl SessionRegistry {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<wem_protocol::wire::agent::snapshot::AgentHistoryPage, SnapshotError> {
+    ) -> Result<super::history::HistoryPage, SnapshotError> {
         self.commands()
             .load(id)
             .await

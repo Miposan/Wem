@@ -47,7 +47,7 @@ mod tests {
 
     /// agent.mcp.status 的键取来源标识的尾段（mcp:{server} 的 server）。名字里
     /// 出现冒号就反推不回来（尾段只剩冒号后面那截），失败原因会挂到别人的键上
-    /// ——所以 daemon 写配置前把它挡在落盘之前（config_validate 的「名字不能含 :」）
+    /// ——所以 daemon 写配置前把它挡在落盘之前（config/validate 的「名字不能含 :」）
     #[test]
     fn mcp_names_without_a_colon_survive_the_round_trip() {
         for name in ["zhipu", "my-server", "github.enterprise", "s1"] {

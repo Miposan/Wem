@@ -35,14 +35,8 @@
 //!   在等后台任务时放行，完成通知会唤醒它继续）
 //! ```
 //!
-//! ## 设计要点
-//!
-//! - 工具并行执行：同一步中 LLM 可能返回多个 tool_call（比如同时读几个文件），它们之间没有数据依赖，用 join_all 并行执行。
-//! - Provider 重试：LLM 调用失败时自动重试（指数退避），详见 retry 模块。
-//! - 上下文组装与压缩：全部委托 ContextManager（见 context 模块）。
-//! - 权限决策：见 permission 模块，引擎返回 Allow/Deny/Ask，用户审批结果经 apply_approval 沉淀为规则。
-//! - 取消支持：通过 CancellationToken 随时中断循环。
-//! - 事件广播：阶段变化、文本增量、工具调用结果经 broadcast channel 发出，daemon 转发给各客户端（WS 推送、UI 更新）。
+//! 工具并行执行：同一步中 LLM 可能返回多个 tool_call（比如同时读几个文件），
+//! 它们之间没有数据依赖，用 join_all 并行执行。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,15 +45,15 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
+use crate::agent::ledger::MessageSender;
 use crate::agent::permission::PermissionEngine;
-use wem_primitives::MessageSender;
 use wem_protocol::wire::agent::kind::AgentKind;
 use wem_protocol::wire::agent::run::{RunEnded, RunOutcome};
 
+use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
-use wem_primitives::ContentBlock;
 use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState, Phase, RequestUsage};
-use wem_protocol::wire::agent::message::Message;
+use wem_provider::ContentBlock;
 use wem_provider::retry::{self, RetryPolicy};
 use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
 
@@ -324,7 +318,7 @@ impl AgentLoop {
         (self.deps.persist_fn)(write).map_err(AgentError::EventLog)
     }
 
-    async fn persist_message(&self, message: Message) -> Result<(), AgentError> {
+    async fn persist_message(&self, message: LedgerMessage) -> Result<(), AgentError> {
         self.persist(HistoryWrite::Message(message.clone()))?;
         self.context_manager.lock().await.append_message(message);
         Ok(())
@@ -664,8 +658,10 @@ impl AgentLoop {
         if !text.is_empty() {
             content_blocks.push(ContentBlock::Text { text });
         }
-        let message =
-            Message::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), content_blocks);
+        let message = LedgerMessage::assistant_blocks(
+            MessageSender::new(MessageSender::ASSISTANT),
+            content_blocks,
+        );
         self.persist_message(message).await
     }
 
@@ -714,7 +710,7 @@ impl AgentLoop {
                 malformed.join("；")
             )));
         }
-        let notice = Message::notice(
+        let notice = LedgerMessage::notice(
             MessageSender::new("runtime-nudge"),
             format!(
                 "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{}。请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。",
@@ -778,7 +774,7 @@ impl AgentLoop {
         state.send_to_main_nudges += 1;
         // 发送者用专属名而不是 system：投影层按「Notice 且非 system」隐藏机器催促，
         // 它是对模型的私话，不进对话流
-        let nudge = Message::notice(
+        let nudge = LedgerMessage::notice(
             MessageSender::new("runtime-nudge"),
             "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.",
         );
@@ -813,7 +809,7 @@ impl AgentLoop {
         if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
             state.stop_denials += 1;
             if state.stop_denials <= MAX_STOP_DENIALS {
-                self.persist_message(Message::user(format!("[stop hook] {reason}")))
+                self.persist_message(LedgerMessage::user(format!("[stop hook] {reason}")))
                     .await?;
                 return Ok(true);
             }
@@ -948,7 +944,11 @@ impl AgentLoop {
             context_used: snap.used,
             context_max: snap.max,
             compact: snap.compact,
-            by_kind: snap.by_kind,
+            by_kind: snap
+                .by_kind
+                .into_iter()
+                .map(|(kind, tokens)| (kind.to_protocol(), tokens))
+                .collect(),
             request: reported.as_ref().map(request_usage),
         });
     }
@@ -1203,8 +1203,10 @@ impl AgentLoop {
             });
         }
 
-        let msg =
-            Message::assistant_blocks(MessageSender::new(MessageSender::ASSISTANT), content_blocks);
+        let msg = LedgerMessage::assistant_blocks(
+            MessageSender::new(MessageSender::ASSISTANT),
+            content_blocks,
+        );
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1228,7 +1230,7 @@ impl AgentLoop {
                 artifact: None,
             })
             .collect();
-        let msg = Message::tool_results(MessageSender::new(MessageSender::TOOL), content);
+        let msg = LedgerMessage::tool_results(MessageSender::new(MessageSender::TOOL), content);
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1257,7 +1259,7 @@ impl AgentLoop {
             })
             .collect();
         {
-            let msg = Message::tool_results(MessageSender::new(MessageSender::TOOL), content);
+            let msg = LedgerMessage::tool_results(MessageSender::new(MessageSender::TOOL), content);
             self.persist_message(msg).await?;
         }
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
@@ -1469,7 +1471,7 @@ impl AgentLoop {
     }
 }
 
-/// 服务商回报 → 线上形状。两套类型各自独立：provider 决定报什么字段，契约
+/// 服务商回报 → 线上形状。两套类型各自独立：provider 决定报什么字段，接口层
 /// 决定线上叫什么名字，翻译只在这一处发生。穷尽解构（不带 ..）：provider 加
 /// 字段时这里编译不过，逼着一起决定线上要不要跟着加
 fn request_usage(usage: &Usage) -> RequestUsage {
@@ -1590,7 +1592,7 @@ mod tests {
     #[test]
     fn tool_result_event_includes_artifact_reference() {
         let mut result = ToolResult::ok("preview");
-        result.artifact = Some(wem_primitives::ToolArtifactRef {
+        result.artifact = Some(wem_provider::ToolArtifactRef {
             path: "/tmp/tool-result.txt".into(),
             original_bytes: 42_000,
         });

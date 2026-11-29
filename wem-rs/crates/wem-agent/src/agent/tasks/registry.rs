@@ -13,8 +13,10 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, mpsc};
 
-use wem_protocol::wire::agent::message::Message;
+use wem_protocol::wire::agent::run::InboundSource;
+use wem_provider::ContentBlock;
 
+use crate::agent::ledger::{LedgerMessage, MessageSender};
 use crate::agent::source_id::SourceId;
 
 /// 受管对象所属的域。shell 的后台命令是执行域内置形态，来源对象自带
@@ -322,17 +324,34 @@ impl Notice {
     }
 
     /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份
-    ///（kind + sender）由来源自己定（InboundSource::message）。主 agent
-    ///（inject_and_start）与子 agent（deliver_to_sub_agent）两条投递路径共用
-    /// ——标签拼写与消息形态只此一份，不会漂移
-    pub fn to_message(&self) -> Message {
+    ///（种类 + 发送者）由来源定。主 agent（inject_and_start）与子 agent
+    ///（deliver_to_sub_agent）两条投递路径共用——标签拼写与消息形态只此一份
+    pub fn to_message(&self) -> LedgerMessage {
         let label = self.source.label();
         let text = if label.is_empty() {
             self.text.clone()
         } else {
             format!("{label} {}", self.text)
         };
-        self.source.message(text)
+        // 来源 → 消息身份。客户端那份同名映射在 wem-protocol 的
+        // InboundSource::message（实时投影用）：两侧各一份，规则一致
+        match &self.source {
+            InboundSource::User => LedgerMessage::user_blocks(
+                MessageSender::agent(wem_protocol::wire::agent::kind::MAIN_AGENT_ID),
+                vec![ContentBlock::Text { text }],
+            ),
+            InboundSource::Task { id } => {
+                LedgerMessage::notice(MessageSender::new(format!("task:{id}")), text)
+            }
+            InboundSource::TaskProgress { id } => {
+                LedgerMessage::notice(MessageSender::new(format!("task-progress:{id}")), text)
+            }
+            InboundSource::SubAgent { id, .. } => {
+                LedgerMessage::sub_agent(MessageSender::agent(id), text)
+            }
+            InboundSource::Timer => LedgerMessage::notice(MessageSender::new("timer"), text),
+            InboundSource::System => LedgerMessage::notice(MessageSender::new("system"), text),
+        }
     }
 }
 
@@ -583,9 +602,7 @@ impl TaskRegistry {
 /// 返回 None = 没有在跑的任务，不需要交代。
 pub fn interruption_notice(
     running: &[Arc<TaskRecord>],
-) -> Option<wem_protocol::wire::agent::message::Message> {
-    use wem_primitives::MessageSender;
-    use wem_protocol::wire::agent::message::Message;
+) -> Option<crate::agent::ledger::LedgerMessage> {
     if running.is_empty() {
         return None;
     }
@@ -594,7 +611,7 @@ pub fn interruption_notice(
         // 每条都带 id：重跑与 task_output 靠它认任务，光有摘要认不出来
         .map(|task| format!("- {}（{}）", task.summary, task.id))
         .collect();
-    Some(Message::notice(
+    Some(LedgerMessage::notice(
         MessageSender::new("system"),
         format!(
             "[system] daemon 退休：以下后台任务被中断，不会产生结果（客户端断开后进程退出）。\

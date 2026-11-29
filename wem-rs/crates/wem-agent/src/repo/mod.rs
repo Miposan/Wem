@@ -4,7 +4,7 @@
 //! 初始化逻辑在 repo/init.rs；会话事件持久化在 session_repo/（append、
 //! recovery、projection、purge 各守一条事务不变量）；
 //! 后台 bash 登记在 background_repo.rs。
-//! （block 数据由 LoroDoc 承载，见 knowledge/storage。）
+//! （文档的块数据不在数据库里，在 wem-knowledge 的 wemd 包里。）
 
 pub mod agent_repo;
 pub mod background_repo;

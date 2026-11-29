@@ -98,7 +98,7 @@ pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
     serde_json::to_value(&root).unwrap_or_else(|_| serde_json::json!({"type": "object"}))
 }
 
-/// 参数反序列化 + 错误翻译成人话（02 阶段二）。
+/// 参数反序列化 + 错误翻译成人话。
 ///
 /// serde 原文（"invalid type: integer 1, expected a string at line 1 column 3"）
 /// 模型看不全懂；serde_path_to_error 补上字段路径，错误说成

@@ -11,7 +11,6 @@
 //! | agents / background_tasks | Agent 当前状态与后台执行登记 |
 //!
 //! 会话模型：消息历史只保存消息与投影边界；配置和生命周期走当前状态表。
-//! 旧 agent_sessions 全量重写模式已退役（agent_messages 是现行消息历史表）。
 //!
 //! ## 外键与级联：PRAGMA 已开，约束尚未建立
 //!
@@ -49,15 +48,15 @@ pub(crate) const CREATE_SESSIONS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_sessions_folder ON sessions(folder);",
 ];
 
-// ─── agent_messages 表（Message 历史本体，只追加）────────────
+// ─── agent_messages 表（LedgerMessage 历史本体，只追加）────────────
 
-/// Message 历史：append-only，seq 单调递增。
+/// LedgerMessage 历史：append-only，seq 单调递增。
 pub(crate) const CREATE_AGENT_MESSAGE_LOG_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_messages (
     agent_id   TEXT NOT NULL,
     seq        INTEGER NOT NULL,               -- Agent 内单调递增
-    type       TEXT NOT NULL,                  -- Message kind（查询索引）
-    payload    TEXT NOT NULL,                  -- JSON: Message
+    type       TEXT NOT NULL,                  -- LedgerMessage kind（查询索引）
+    payload    TEXT NOT NULL,                  -- JSON: LedgerMessage
     created_at TEXT NOT NULL,                  -- ISO 8601
     created_at_ms INTEGER NOT NULL DEFAULT 0,  -- UTC Unix 毫秒（筛选索引）
     PRIMARY KEY (agent_id, seq)
@@ -69,7 +68,7 @@ pub(crate) const CREATE_AGENT_MESSAGE_LOG_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_agent_messages_time ON agent_messages(agent_id, created_at_ms);",
 ];
 
-// ─── agent_history_ops 表（辅助历史操作，不是 Message）──────────
+// ─── agent_history_ops 表（辅助历史操作，不是 LedgerMessage）──────────
 
 pub(crate) const CREATE_AGENT_HISTORY_OPS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_history_ops (
@@ -90,7 +89,7 @@ pub(crate) const CREATE_AGENT_HISTORY_OPS_INDEXES: &[&str] = &[
 
 // ─── agent_inputs 表（待处理输入，非对话历史）──────────────────
 
-/// 忙时尚未进入对话的用户输入。领取后删除；进入对话时另写 Message。
+/// 忙时尚未进入对话的用户输入。领取后删除；进入对话时另写 LedgerMessage。
 pub(crate) const CREATE_AGENT_INPUTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_inputs (
     id         TEXT PRIMARY KEY,

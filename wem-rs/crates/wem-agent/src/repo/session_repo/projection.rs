@@ -11,52 +11,56 @@
 
 use rusqlite::{Connection, params};
 
-use wem_primitives::ContentBlock;
-use wem_protocol::wire::agent::message::{Message, MessageKind};
 use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
 use wem_protocol::wire::agent::session::SessionSummary;
-use wem_protocol::wire::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage};
+use wem_provider::ContentBlock;
 
-use crate::agent::sessions::history::{HistoryAction, HistoryActionRow};
+use crate::agent::ledger::{LedgerMessage, MessageKind};
+use crate::agent::sessions::history::{HistoryAction, HistoryActionRow, HistoryEntry, HistoryPage};
 
-/// 一条持久化的 Message 及其存储位置。
+/// 一条持久化的 LedgerMessage 及其存储位置。
 #[derive(Clone)]
 pub struct MessageRow {
     pub seq: i64,
+    /// 写入时刻（ISO 8601）：回退点的标签用
     pub created_at: String,
-    pub message: Message,
+    /// 写入时刻（UTC Unix 毫秒）：时间范围筛选与检索回报用
+    pub created_at_ms: i64,
+    pub message: LedgerMessage,
 }
 
 // ─── 日志读取 ────────────────────────────────────────────────────
 
-/// 读全部 Message（按 seq 升序；坏行容错跳过）
+/// 读全部 LedgerMessage（按 seq 升序；坏行容错跳过）
 pub fn load_messages(
     conn: &Connection,
     agent_id: &str,
 ) -> Result<Vec<MessageRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT seq, created_at, payload FROM agent_messages
+        "SELECT seq, created_at, created_at_ms, payload FROM agent_messages
          WHERE agent_id = ?1 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![agent_id], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
         ))
     })?;
     let mut out = Vec::new();
     for r in rows {
-        let (seq, created_at, payload) = r?;
+        let (seq, created_at, created_at_ms, payload) = r?;
         // 损坏行要告警。静默跳过会留下孤儿 tool_use（协议 400）且无从排查
-        match serde_json::from_str::<Message>(&payload) {
+        match serde_json::from_str::<LedgerMessage>(&payload) {
             Ok(message) => out.push(MessageRow {
                 seq,
                 created_at,
+                created_at_ms,
                 message,
             }),
             Err(e) => {
-                tracing::warn!(seq, error = %e, "session Message 反序列化失败，已跳过（旧数据或损坏行）")
+                tracing::warn!(seq, error = %e, "session LedgerMessage 反序列化失败，已跳过（旧数据或损坏行）")
             }
         }
     }
@@ -154,13 +158,13 @@ pub fn rewind_committed_after(
 
 // ─── 重放：有效视图（模型上下文）────────────────────────────────
 
-/// 折叠派生消息视图（全会话视角）：按 seq 顺序应用 Message / 压缩边界 /
+/// 折叠派生消息视图（全会话视角）：按 seq 顺序应用 LedgerMessage / 压缩边界 /
 /// 清空边界 / 对话回退，得到「当前有效」的消息窗口。tool 配对不变量由
 /// 写入侧保证（boundary 只落在配对完整边界）。重放产物喂给 ContextManager。
 pub fn effective_messages(
     conn: &Connection,
     agent_id: &str,
-) -> Result<Vec<Message>, rusqlite::Error> {
+) -> Result<Vec<LedgerMessage>, rusqlite::Error> {
     let rows = load_messages(conn, agent_id)?;
     let actions = load_actions(conn, agent_id)?;
     Ok(fold_messages(&rows, &actions))
@@ -172,7 +176,7 @@ pub fn effective_messages_up_to(
     conn: &Connection,
     agent_id: &str,
     up_to_seq: i64,
-) -> Result<Vec<Message>, rusqlite::Error> {
+) -> Result<Vec<LedgerMessage>, rusqlite::Error> {
     let mut rows = load_messages(conn, agent_id)?;
     rows.retain(|row| row.seq <= up_to_seq);
     let actions = load_actions(conn, agent_id)?
@@ -182,8 +186,8 @@ pub fn effective_messages_up_to(
     Ok(fold_messages(&rows, &actions))
 }
 
-/// 折叠 Message 列表为「当前有效消息视图」。
-fn fold_messages(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<Message> {
+/// 折叠 LedgerMessage 列表为「当前有效消息视图」。
+fn fold_messages(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<LedgerMessage> {
     fold_entries(rows, actions)
         .into_iter()
         .map(|(_, message)| message)
@@ -197,13 +201,13 @@ fn fold_messages(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<Messa
 pub(super) fn fold_entries(
     rows: &[MessageRow],
     actions: &[HistoryActionRow],
-) -> Vec<(i64, Message)> {
+) -> Vec<(i64, LedgerMessage)> {
     let summaries = rows
         .iter()
         .filter(|row| row.message.kind() == MessageKind::Compact)
         .map(|row| (row.seq, row.message.clone()))
         .collect::<std::collections::HashMap<_, _>>();
-    let mut out: Vec<(i64, Message)> = Vec::new();
+    let mut out: Vec<(i64, LedgerMessage)> = Vec::new();
     let mut action_idx = 0;
     let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
     while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
@@ -229,11 +233,11 @@ pub(super) fn fold_entries(
 }
 
 fn apply_action_to_view(
-    out: &mut Vec<(i64, Message)>,
+    out: &mut Vec<(i64, LedgerMessage)>,
     rows: &[MessageRow],
     actions: &[HistoryActionRow],
     action_idx: usize,
-    summaries: &std::collections::HashMap<i64, Message>,
+    summaries: &std::collections::HashMap<i64, LedgerMessage>,
 ) {
     match &actions[action_idx].action {
         HistoryAction::Compact {
@@ -281,7 +285,7 @@ pub fn timeline_rows(
     Ok(display_message_rows(&rows, &actions))
 }
 
-/// 展示视图：保留原始 Message，但应用清空与回退边界；压缩只影响模型视图。
+/// 展示视图：保留原始 LedgerMessage，但应用清空与回退边界；压缩只影响模型视图。
 fn display_message_rows(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<MessageRow> {
     display_rows(rows, actions).into_iter().cloned().collect()
 }
@@ -336,7 +340,7 @@ pub fn history_page(
     agent_id: &str,
     cursor: Option<&str>,
     limit: usize,
-) -> Result<AgentHistoryPage, rusqlite::Error> {
+) -> Result<HistoryPage, rusqlite::Error> {
     let rows = load_messages(conn, agent_id)?;
     let actions = load_actions(conn, agent_id)?;
     let summaries = rows
@@ -355,7 +359,7 @@ pub fn history_page(
         if row.message.kind() != MessageKind::Environment
             && row.message.kind() != MessageKind::Compact
         {
-            entries.push(AgentHistoryEntry::Message {
+            entries.push(HistoryEntry::Message {
                 seq: row.seq,
                 message: row.message,
             });
@@ -393,28 +397,28 @@ pub fn history_page(
         start -= 1;
     }
     let page = entries[start..end].to_vec();
-    Ok(AgentHistoryPage {
+    Ok(HistoryPage {
         entries: page,
         next_cursor: (start > 0).then(|| start.to_string()),
     })
 }
 
 /// 该条目是否是工具结果（分页边界让位用：结果必须跟它的调用同页）
-fn is_message_entry(entry: &AgentHistoryEntry) -> bool {
-    matches!(entry, AgentHistoryEntry::Message { .. })
+fn is_message_entry(entry: &HistoryEntry) -> bool {
+    matches!(entry, HistoryEntry::Message { .. })
 }
 
-fn is_tool_result_entry(entry: &AgentHistoryEntry) -> bool {
-    let AgentHistoryEntry::Message { message, .. } = entry else {
+fn is_tool_result_entry(entry: &HistoryEntry) -> bool {
+    let HistoryEntry::Message { message, .. } = entry else {
         return false;
     };
     message.kind() == MessageKind::ToolResult
 }
 
 fn apply_action_to_entries(
-    entries: &mut Vec<AgentHistoryEntry>,
+    entries: &mut Vec<HistoryEntry>,
     row: &HistoryActionRow,
-    summaries: &std::collections::HashMap<i64, Message>,
+    summaries: &std::collections::HashMap<i64, LedgerMessage>,
 ) {
     match &row.action {
         HistoryAction::Compact {
@@ -424,7 +428,7 @@ fn apply_action_to_entries(
             if let Some(summary) = summaries.get(summary_seq) {
                 // 压缩只影响模型视图：界面历史保留全部原始消息，只在这里打一个标记
                 // （用户要能回看压缩之前的完整对话）
-                entries.push(AgentHistoryEntry::CompactBoundary {
+                entries.push(HistoryEntry::CompactBoundary {
                     seq: row.seq,
                     summary_preview: summary
                         .text_content()
@@ -436,7 +440,7 @@ fn apply_action_to_entries(
         }
         HistoryAction::Clear => {
             entries.clear();
-            entries.push(AgentHistoryEntry::Cleared { seq: row.seq });
+            entries.push(HistoryEntry::Cleared { seq: row.seq });
         }
         HistoryAction::Rewind {
             target_seq, reason, ..
@@ -447,14 +451,14 @@ fn apply_action_to_entries(
                 .map(|index| index + 1)
                 .unwrap_or(0);
             entries.truncate(keep);
-            entries.push(AgentHistoryEntry::Rewound {
+            entries.push(HistoryEntry::Rewound {
                 seq: row.seq,
                 target_seq: *target_seq,
                 reason: reason.clone(),
             });
         }
         HistoryAction::RunEnded { run } => {
-            entries.push(AgentHistoryEntry::RunEnded {
+            entries.push(HistoryEntry::RunEnded {
                 seq: row.seq,
                 run: run.clone(),
             });
@@ -462,13 +466,13 @@ fn apply_action_to_entries(
     }
 }
 
-fn history_entry_seq(entry: &AgentHistoryEntry) -> i64 {
+fn history_entry_seq(entry: &HistoryEntry) -> i64 {
     match entry {
-        AgentHistoryEntry::Message { seq, .. }
-        | AgentHistoryEntry::CompactBoundary { seq, .. }
-        | AgentHistoryEntry::Cleared { seq }
-        | AgentHistoryEntry::Rewound { seq, .. }
-        | AgentHistoryEntry::RunEnded { seq, .. } => *seq,
+        HistoryEntry::Message { seq, .. }
+        | HistoryEntry::CompactBoundary { seq, .. }
+        | HistoryEntry::Cleared { seq }
+        | HistoryEntry::Rewound { seq, .. }
+        | HistoryEntry::RunEnded { seq, .. } => *seq,
     }
 }
 
@@ -510,7 +514,7 @@ struct ToolPairCursor {
 }
 
 impl ToolPairCursor {
-    fn observe(&mut self, message: &Message) {
+    fn observe(&mut self, message: &LedgerMessage) {
         for block in message.content() {
             match block {
                 ContentBlock::ToolUse { id, .. } => {
@@ -583,7 +587,7 @@ pub fn rewind_candidates(
 /// 工具调用与结果的配对完整性：截断后的消息里每个 ToolUse 都有对应的
 /// ToolResult，反之亦然。rewind 边界校验用——拆散配对会导致
 /// Anthropic/DeepSeek 端点 400
-pub(crate) fn tool_pairs_complete(messages: &[Message]) -> bool {
+pub(crate) fn tool_pairs_complete(messages: &[LedgerMessage]) -> bool {
     use std::collections::HashSet;
     let mut uses: HashSet<&str> = HashSet::new();
     let mut results: HashSet<&str> = HashSet::new();
@@ -683,15 +687,15 @@ mod tests {
     use super::super::append::{append, write_history};
     use super::*;
     use crate::agent::ledger::HistoryWrite;
-    use wem_primitives::MessageSender;
+    use crate::agent::ledger::MessageSender;
 
     /// 回退动作写下的装饰行：正文为空，不参与「视图里还剩哪些对话」的断言
-    fn empty_notice() -> Message {
-        Message::notice(MessageSender::new(MessageSender::SYSTEM), "")
+    fn empty_notice() -> LedgerMessage {
+        LedgerMessage::notice(MessageSender::new(MessageSender::SYSTEM), "")
     }
 
     /// 视图里的对话正文：空正文（回退动作的装饰行）不算对话内容
-    fn view_texts(messages: &[Message]) -> Vec<&str> {
+    fn view_texts(messages: &[LedgerMessage]) -> Vec<&str> {
         messages
             .iter()
             .filter_map(|message| message.text_content())
@@ -704,7 +708,7 @@ mod tests {
         agent_id: &str,
         query: &str,
         limit: usize,
-    ) -> Vec<Message> {
+    ) -> Vec<LedgerMessage> {
         timeline_rows(conn, agent_id)
             .unwrap()
             .into_iter()
@@ -724,9 +728,23 @@ mod tests {
     fn cleared_boundary_resets_replay() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        append(&conn, "s1", Some("s1"), &Message::user("清空前的话"), "t").unwrap();
+        append(
+            &conn,
+            "s1",
+            Some("s1"),
+            &LedgerMessage::user("清空前的话"),
+            "t",
+        )
+        .unwrap();
         write_history(&conn, "s1", Some("s1"), &HistoryWrite::Clear, "t").unwrap();
-        append(&conn, "s1", Some("s1"), &Message::user("清空后的话"), "t").unwrap();
+        append(
+            &conn,
+            "s1",
+            Some("s1"),
+            &LedgerMessage::user("清空后的话"),
+            "t",
+        )
+        .unwrap();
 
         let derived = effective_messages(&conn, "s1").unwrap();
         assert_eq!(derived.len(), 1, "只该剩清空之后那条: {derived:?}");
@@ -736,7 +754,7 @@ mod tests {
             "清空边界之前的消息不能重放回来"
         );
 
-        let shown: Vec<Message> = timeline_rows(&conn, "s1")
+        let shown: Vec<LedgerMessage> = timeline_rows(&conn, "s1")
             .unwrap()
             .into_iter()
             .map(|row| row.message)
@@ -751,18 +769,34 @@ mod tests {
     fn compact_replay_keeps_messages_added_after_snapshot() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let snapshot: Vec<Message> = (0..6).map(|i| Message::user(format!("m{i}"))).collect();
+        let snapshot: Vec<LedgerMessage> = (0..6)
+            .map(|i| LedgerMessage::user(format!("m{i}")))
+            .collect();
         for message in &snapshot {
             append(&conn, "s1", Some("s1"), message, "t").unwrap();
         }
-        append(&conn, "s1", Some("s1"), &Message::user("after-1"), "t").unwrap();
-        append(&conn, "s1", Some("s1"), &Message::user("after-2"), "t").unwrap();
+        append(
+            &conn,
+            "s1",
+            Some("s1"),
+            &LedgerMessage::user("after-1"),
+            "t",
+        )
+        .unwrap();
+        append(
+            &conn,
+            "s1",
+            Some("s1"),
+            &LedgerMessage::user("after-2"),
+            "t",
+        )
+        .unwrap();
         write_history(
             &conn,
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: LedgerMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
                 // 取代前 4 条（m0..m3），保留尾部 m4、m5
                 replaced_messages: snapshot.len() - 2,
             },
@@ -771,7 +805,10 @@ mod tests {
         .unwrap();
 
         let derived = effective_messages(&conn, "s1").unwrap();
-        let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
+        let texts: Vec<&str> = derived
+            .iter()
+            .filter_map(LedgerMessage::text_content)
+            .collect();
         assert_eq!(texts, ["summary", "m4", "m5", "after-1", "after-2"]);
     }
 
@@ -785,7 +822,7 @@ mod tests {
                 &conn,
                 "s1",
                 Some("s1"),
-                &Message::user(format!("m{i}")),
+                &LedgerMessage::user(format!("m{i}")),
                 "t",
             )
             .unwrap();
@@ -799,7 +836,7 @@ mod tests {
                 target_seq: 2,
                 snapshot_point: None,
                 reason: "test".into(),
-                notice: Message::user("rewound"),
+                notice: LedgerMessage::user("rewound"),
             },
             "t",
         )
@@ -811,7 +848,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: LedgerMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
                 // 只取代回退后视图的第一条，边界落在 seq 0
                 replaced_messages: 1,
             },
@@ -820,7 +857,10 @@ mod tests {
         .unwrap();
 
         let derived = effective_messages(&conn, "s1").unwrap();
-        let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
+        let texts: Vec<&str> = derived
+            .iter()
+            .filter_map(LedgerMessage::text_content)
+            .collect();
         assert_eq!(
             texts.len(),
             view_len,
@@ -845,7 +885,7 @@ mod tests {
                 &conn,
                 "s1",
                 Some("s1"),
-                &Message::user(format!("m{i}")),
+                &LedgerMessage::user(format!("m{i}")),
                 "t",
             )
             .unwrap();
@@ -855,7 +895,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: LedgerMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
                 replaced_messages: 4,
             },
             "t",
@@ -867,9 +907,7 @@ mod tests {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::wire::agent::snapshot::AgentHistoryEntry::Message {
-                    message, ..
-                } => message.text_content(),
+                HistoryEntry::Message { message, .. } => message.text_content(),
                 _ => None,
             })
             .collect();
@@ -879,10 +917,9 @@ mod tests {
             "压缩不能从界面历史里删消息: {texts:?}"
         );
         assert!(
-            page.entries.iter().any(|entry| matches!(
-                entry,
-                wem_protocol::wire::agent::snapshot::AgentHistoryEntry::CompactBoundary { .. }
-            )),
+            page.entries
+                .iter()
+                .any(|entry| matches!(entry, HistoryEntry::CompactBoundary { .. })),
             "压缩处要留一个边界标记"
         );
     }
@@ -895,7 +932,7 @@ mod tests {
             &conn,
             "s1",
             Some("s1"),
-            &Message::user("before compact"),
+            &LedgerMessage::user("before compact"),
             "t",
         )
         .unwrap();
@@ -904,7 +941,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(
+                summary: LedgerMessage::compact(
                     MessageSender::new(MessageSender::USER),
                     "x".repeat(100_000),
                 ),
@@ -919,7 +956,7 @@ mod tests {
             .entries
             .iter()
             .find_map(|entry| match entry {
-                AgentHistoryEntry::CompactBoundary {
+                HistoryEntry::CompactBoundary {
                     summary_preview, ..
                 } => Some(summary_preview),
                 _ => None,
@@ -927,8 +964,10 @@ mod tests {
             .expect("压缩边界");
 
         assert_eq!(boundary.chars().count(), 240);
+        // 历史页里能装摘要的位置只有这 240 字符的预览（见 HistoryEntry 的条目
+        // 形状：完整摘要属于事件流），上面那条断言就是「没把全文复制过来」
         assert!(
-            serde_json::to_vec(&page).unwrap().len() < 4_096,
+            format!("{page:?}").len() < 4_096,
             "边界预览不能把完整压缩摘要复制进历史页"
         );
     }
@@ -945,7 +984,7 @@ mod tests {
                 &conn,
                 "s1",
                 Some("s1"),
-                &Message::user(format!("m{i}")),
+                &LedgerMessage::user(format!("m{i}")),
                 "t",
             )
             .unwrap();
@@ -973,9 +1012,7 @@ mod tests {
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                wem_protocol::wire::agent::snapshot::AgentHistoryEntry::Message {
-                    message, ..
-                } => message.text_content().map(str::to_string),
+                HistoryEntry::Message { message, .. } => message.text_content().map(str::to_string),
                 _ => None,
             })
             .collect();
@@ -992,7 +1029,7 @@ mod tests {
     fn history_page_reports_read_failures_instead_of_an_empty_page() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        append(&conn, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &LedgerMessage::user("hi"), "t").unwrap();
         conn.execute("DROP TABLE agent_messages", []).unwrap();
 
         let error = history_page(&conn, "s1", None, 100)
@@ -1015,7 +1052,7 @@ mod tests {
                 &conn,
                 "s1",
                 Some("s1"),
-                &Message::user(format!("m{i}")),
+                &LedgerMessage::user(format!("m{i}")),
                 "t",
             )
             .unwrap();
@@ -1026,7 +1063,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "S1"),
+                summary: LedgerMessage::compact(MessageSender::new(MessageSender::USER), "S1"),
                 replaced_messages: 4,
             },
             "t",
@@ -1038,7 +1075,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "S2"),
+                summary: LedgerMessage::compact(MessageSender::new(MessageSender::USER), "S2"),
                 replaced_messages: 2,
             },
             "t",
@@ -1068,7 +1105,7 @@ mod tests {
                 &conn,
                 "s1",
                 Some("s1"),
-                &Message::user(format!("m{i}")),
+                &LedgerMessage::user(format!("m{i}")),
                 "t",
             )
             .unwrap();
@@ -1078,7 +1115,7 @@ mod tests {
             "s1",
             Some("s1"),
             &HistoryWrite::Compact {
-                summary: Message::compact(MessageSender::new(MessageSender::USER), "summary"),
+                summary: LedgerMessage::compact(MessageSender::new(MessageSender::USER), "summary"),
                 replaced_messages: 0,
             },
             "t",
@@ -1107,9 +1144,9 @@ mod tests {
     fn rewind_truncates_effective_history_and_keeps_physical_rows() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let seq_a = append(&conn, "s1", Some("s1"), &Message::user("A"), "t").unwrap();
-        let seq_b = append(&conn, "s1", Some("s1"), &Message::user("B"), "t").unwrap();
-        let seq_c = append(&conn, "s1", Some("s1"), &Message::user("C"), "t").unwrap();
+        let seq_a = append(&conn, "s1", Some("s1"), &LedgerMessage::user("A"), "t").unwrap();
+        let seq_b = append(&conn, "s1", Some("s1"), &LedgerMessage::user("B"), "t").unwrap();
+        let seq_c = append(&conn, "s1", Some("s1"), &LedgerMessage::user("C"), "t").unwrap();
         // 回退到 B（含），把 C 回退掉
         write_history(
             &conn,
@@ -1125,7 +1162,7 @@ mod tests {
         )
         .unwrap();
         // 回退后继续追加：D 应该接在 B 之后
-        let seq_d = append(&conn, "s1", Some("s1"), &Message::user("D"), "t").unwrap();
+        let seq_d = append(&conn, "s1", Some("s1"), &LedgerMessage::user("D"), "t").unwrap();
 
         // 有效视图 = A, B, D（C 被回退掉，D 续上）
         let derived = effective_messages(&conn, "s1").unwrap();
@@ -1144,7 +1181,7 @@ mod tests {
         assert!(events.iter().any(|e| e.seq == seq_c), "被回退的 C 仍在盘上");
 
         // 展示视图也截断（不展示被回退掉的 C）
-        let shown: Vec<Message> = timeline_rows(&conn, "s1")
+        let shown: Vec<LedgerMessage> = timeline_rows(&conn, "s1")
             .unwrap()
             .into_iter()
             .map(|row| row.message)
@@ -1183,7 +1220,7 @@ mod tests {
         let conn = crate::repo::init::lock_db(&db);
 
         // 一轮完整工具交互：assistant tool_use + tool_result
-        let use_msg = Message::assistant_blocks(
+        let use_msg = LedgerMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::ToolUse {
                 id: "call_1".into(),
@@ -1191,7 +1228,7 @@ mod tests {
                 input: serde_json::json!({}),
             }],
         );
-        let result_msg = Message::tool_results(
+        let result_msg = LedgerMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
@@ -1200,7 +1237,7 @@ mod tests {
                 artifact: None,
             }],
         );
-        let seq_user = append(&conn, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
+        let seq_user = append(&conn, "s1", Some("s1"), &LedgerMessage::user("hi"), "t").unwrap();
         let seq_use = append(&conn, "s1", Some("s1"), &use_msg, "t").unwrap();
         let seq_result = append(&conn, "s1", Some("s1"), &result_msg, "t").unwrap();
 
@@ -1234,7 +1271,7 @@ mod tests {
                     &conn,
                     "s1",
                     Some("s1"),
-                    &Message::user(format!("message-{index}")),
+                    &LedgerMessage::user(format!("message-{index}")),
                     "t",
                 )
                 .unwrap(),
@@ -1253,9 +1290,9 @@ mod tests {
     fn rewind_stacks_in_order() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let seq_a = append(&conn, "s1", Some("s1"), &Message::user("A"), "t").unwrap();
-        let seq_b = append(&conn, "s1", Some("s1"), &Message::user("B"), "t").unwrap();
-        let seq_c = append(&conn, "s1", Some("s1"), &Message::user("C"), "t").unwrap();
+        let seq_a = append(&conn, "s1", Some("s1"), &LedgerMessage::user("A"), "t").unwrap();
+        let seq_b = append(&conn, "s1", Some("s1"), &LedgerMessage::user("B"), "t").unwrap();
+        let seq_c = append(&conn, "s1", Some("s1"), &LedgerMessage::user("C"), "t").unwrap();
         write_history(
             &conn,
             "s1",
@@ -1269,7 +1306,7 @@ mod tests {
             "t",
         )
         .unwrap();
-        append(&conn, "s1", Some("s1"), &Message::user("D"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &LedgerMessage::user("D"), "t").unwrap();
         // 再回退到 A：A/B/C/D 全被截掉，只剩 A
         write_history(
             &conn,

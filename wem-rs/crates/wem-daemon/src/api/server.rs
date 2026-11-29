@@ -1,3 +1,5 @@
+//! axum 路由与应用装配：health、assets、/ws 升级，外加 daemon 服务的启动与退休。
+
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -7,11 +9,11 @@ use axum::routing::get;
 use axum::{Json, Router};
 use dashmap::DashMap;
 
-use crate::api::{WsSink, WsState, spawn_knowledge_broadcaster, ws_handler};
+use super::{WsSink, WsState, spawn_knowledge_broadcaster, ws_handler};
+use crate::config::settings;
 use crate::init::DaemonContext;
 use crate::knowledge::{Knowledge, UseCaseError};
-use crate::retirement::retirement_watchdog;
-use crate::settings;
+use crate::process::retirement::retirement_watchdog;
 
 /// 构建 Axum 应用（路由 + 状态 + 中间件）。connections 由 run_server 创建
 /// 传入（知识库变更广播 + ws_handler 共享）。

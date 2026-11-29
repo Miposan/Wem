@@ -3,12 +3,12 @@
 //! 历史事实在 AgentMessageLog；这里只保存恢复、追加和折叠后的有效消息。
 //! 它不包含 system prompt 或工具声明，那些内容在 ModelContext 组装时加入。
 
-use wem_primitives::MessageSender;
-use wem_protocol::wire::agent::message::Message;
+use crate::agent::ledger::LedgerMessage;
+use crate::agent::ledger::MessageSender;
 
 #[derive(Default)]
 pub(crate) struct MessageView {
-    messages: Vec<Message>,
+    messages: Vec<LedgerMessage>,
 }
 
 /// 一次折叠：一条消息顶替列表的一段前缀，其余原样保留。
@@ -19,7 +19,7 @@ pub(crate) struct MessageView {
 /// 边界，不可能比快照本身更长。
 pub(crate) struct MessageFold {
     /// 顶替被折叠段的消息：一次折叠的产物就是一条检查点消息
-    pub(crate) summary: Message,
+    pub(crate) summary: LedgerMessage,
     /// 被顶替的条数：原列表前 replaced 条进入折叠，由 summary 取代
     pub(crate) replaced: usize,
     /// 生成结果时列表的长度，用来识别过期结果
@@ -32,7 +32,7 @@ impl MessageFold {
     /// 种类固定为 Compact，两个产出方（机械折叠、LLM 摘要）不必各写一遍：
     /// 下一次摘要靠这个 kind 认出上一版检查点，账本重放也按它划边界。
     pub(crate) fn new(summary: String, replaced: usize, snapshot_len: usize) -> Self {
-        let summary = Message::compact(MessageSender::new(MessageSender::USER), summary);
+        let summary = LedgerMessage::compact(MessageSender::new(MessageSender::USER), summary);
         Self {
             summary,
             replaced,
@@ -46,19 +46,19 @@ impl MessageView {
         Self::default()
     }
 
-    pub(crate) fn set(&mut self, messages: Vec<Message>) {
+    pub(crate) fn set(&mut self, messages: Vec<LedgerMessage>) {
         self.messages = messages;
     }
 
-    pub(crate) fn as_slice(&self) -> &[Message] {
+    pub(crate) fn as_slice(&self) -> &[LedgerMessage] {
         &self.messages
     }
 
-    pub(crate) fn to_vec(&self) -> Vec<Message> {
+    pub(crate) fn to_vec(&self) -> Vec<LedgerMessage> {
         self.messages.clone()
     }
 
-    pub(crate) fn append(&mut self, message: Message) {
+    pub(crate) fn append(&mut self, message: LedgerMessage) {
         self.messages.push(message);
     }
 

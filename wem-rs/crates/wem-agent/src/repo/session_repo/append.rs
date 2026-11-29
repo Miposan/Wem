@@ -16,10 +16,10 @@
 
 use rusqlite::{Connection, params};
 
-use wem_primitives::ContentBlock;
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use crate::agent::ledger::MessageKind;
+use wem_provider::ContentBlock;
 
-use crate::agent::ledger::HistoryWrite;
+use crate::agent::ledger::{HistoryWrite, LedgerMessage};
 use crate::agent::sessions::history::HistoryAction;
 
 use super::projection::{exists, fold_entries, load_actions, load_messages};
@@ -27,12 +27,12 @@ use super::recovery::materialize;
 
 // ─── 事件追加（唯一写入路径）───────────────────────────────────
 
-/// 追加一条 Message（seq 取房内 MAX+1），并同步维护会话索引。
+/// 追加一条 LedgerMessage（seq 取房内 MAX+1），并同步维护会话索引。
 pub fn append(
     conn: &Connection,
     agent_id: &str,
     session_id: Option<&str>,
-    message: &Message,
+    message: &LedgerMessage,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
@@ -41,27 +41,23 @@ pub fn append(
     Ok(seq)
 }
 
-/// 在调用方的事务内追加 Message；出生事务用它把登记行与首条消息一起提交。
+/// 在调用方的事务内追加 LedgerMessage；出生事务用它把登记行与首条消息一起提交。
 pub(crate) fn append_in_transaction(
     conn: &Connection,
     agent_id: &str,
     session_id: Option<&str>,
-    message: &Message,
+    message: &LedgerMessage,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
     let payload = serde_json::to_string(message).unwrap_or_else(|_| "{}".into());
+    // 写入时刻落在列上（消息自己不带时刻）：与历史操作行同一个钟
+    let now_ms = crate::time::now_unix_ms();
     let seq: i64 = conn.query_row(
         "INSERT INTO agent_messages (agent_id, seq, type, payload, created_at, created_at_ms)
          SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5
            FROM agent_messages WHERE agent_id = ?1
          RETURNING seq",
-        params![
-            agent_id,
-            message.kind().to_string(),
-            payload,
-            now,
-            message.created_at_ms()
-        ],
+        params![agent_id, message.kind().to_string(), payload, now, now_ms],
         |row| row.get(0),
     )?;
     if let Some(session_id) = session_id {
@@ -94,7 +90,7 @@ pub(crate) fn append_in_transaction(
     Ok(seq)
 }
 
-/// 写入一条 Message 或一条辅助历史操作。两者在同一事务中提交。
+/// 写入一条 LedgerMessage 或一条辅助历史操作。两者在同一事务中提交。
 pub(crate) fn write_history(
     conn: &Connection,
     agent_id: &str,
@@ -245,7 +241,7 @@ fn touch_session(
 }
 
 /// 消息首块文本（title 派生：首条 user 消息截 80 字符）
-fn first_text(msg: &Message) -> String {
+fn first_text(msg: &LedgerMessage) -> String {
     for block in msg.content() {
         if let ContentBlock::Text { text } = block {
             let t = text.trim().replace('\n', " ");

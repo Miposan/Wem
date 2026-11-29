@@ -35,7 +35,8 @@ use reqwest::Client; // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use wem_primitives::{ContentBlock, Role};
+use crate::content::ContentBlock;
+use crate::role::Role;
 use wem_protocol::settings::normalize_model;
 
 use crate::from_anthropic_parts;
@@ -706,7 +707,8 @@ impl AnthropicStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_primitives::{ContentBlock, Role};
+    use crate::content::ContentBlock;
+    use crate::role::Role;
 
     #[test]
     fn image_block_vision_on_off() {

@@ -9,26 +9,63 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, broadcast};
 
 use wem_protocol::settings::main_agent_key;
-use wem_protocol::wire::agent::context::{
-    ContextEntry as SnapshotEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
-    ContextTokenUsage, ContextToolDefinition, ContextToolSet,
-};
+use wem_protocol::wire::agent::context::ContextTokenUsage;
 use wem_protocol::wire::agent::event::AgentRunState;
 use wem_protocol::wire::agent::kind::{AgentKind, MAIN_AGENT_ID};
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
-use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster, SessionSnapshot};
-use wem_protocol::wire::agent::snapshot::{
-    AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, AgentUsageSnapshot,
-};
+use wem_protocol::wire::agent::run::QueuedInput;
+use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
+use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
 
-use crate::agent::context::effective_context_budget;
+use wem_protocol::wire::agent::config::AgentConfig;
+use wem_protocol::wire::agent::run::RunEnded;
+
+use crate::agent::context::{ContextStats, ContextView, effective_context_budget};
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::PendingInteraction;
+use crate::agent::sessions::history::{HistoryEntry, HistoryPage};
 use crate::agent::sessions::types::SnapshotError;
 
 use crate::agent::tools::ToolRole;
 
 use super::state::{AgentEntry, AgentTransition, Session};
+
+// ─── 内核侧读模型 ───────────────────────────────────────────
+//
+// 出线用的 AgentSnapshot / SessionSnapshot 住在 wem-protocol，由 daemon 从这里
+// 投影过去：形状一致是刻意的（界面看到的样子不因内核怎么存而变），差别只有
+// 消息——这里带的是账本消息。resumed_from 不在这里：那是订阅续传的事，属于
+// 出线那一刻才知道的事实，由 daemon 填。
+
+/// 一个成员的完整可恢复状态（内核形状）。
+pub struct AgentView {
+    pub session_id: String,
+    pub agent_id: String,
+    pub kind: AgentKind,
+    pub parent: Option<String>,
+    pub name: String,
+    pub summary: String,
+    /// 运行状态；None = 休眠（运行时已释放，无状态可读）
+    pub run_state: Option<AgentRunState>,
+    pub config: AgentConfig,
+    pub history: HistoryPage,
+    pub stream_epoch: String,
+    pub last_seq: u64,
+    pub pending_approval: Option<PendingApprovalSnapshot>,
+    pub pending_question: Option<PendingQuestionSnapshot>,
+    pub usage: AgentUsageSnapshot,
+    pub last_run: Option<RunEnded>,
+}
+
+/// 会话的完整读模型（内核形状）：主 agent 的快照里历史带着账本消息。
+pub struct SessionView {
+    pub session_id: String,
+    pub folder: Option<String>,
+    pub roster: SessionRoster,
+    pub queued_inputs: Vec<QueuedInput>,
+    pub tools_generation: u64,
+    pub main_agent: AgentView,
+}
 
 /// 成员快照行：从成员表 clone 出来（id / 摘要 / runtime 句柄），
 /// 读锁随收集结束释放——后续 await 不再占成员表的锁
@@ -189,7 +226,7 @@ impl Session {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<AgentHistoryPage, SnapshotError> {
+    ) -> Result<HistoryPage, SnapshotError> {
         let log = if agent_id == MAIN_AGENT_ID {
             self.agent_message_log()
         } else {
@@ -200,7 +237,7 @@ impl Session {
     }
 
     /// 组装下一次 Step 的只读上下文预览。
-    pub async fn context_snapshot(&self, agent_id: &str) -> Result<ContextSnapshot, String> {
+    pub async fn context_view(&self, agent_id: &str) -> Result<ContextView, String> {
         let (runtime, tool_role) = if agent_id == MAIN_AGENT_ID {
             (self.runtime(), ToolRole::Main)
         } else {
@@ -248,7 +285,7 @@ impl Session {
         };
         let cm = context_manager.lock().await;
         let user_context = cm.user_context().clone();
-        let preview = cm
+        let crate::agent::context::ContextPreview { context, usage } = cm
             .preview(crate::agent::context::PreviewRequest {
                 user_context,
                 agent_config,
@@ -257,72 +294,41 @@ impl Session {
                 context_budget,
             })
             .await?;
+        // 统计口径与条目同源：环境项按条目分类数，消息按索引数（kind / sender 两轴）
         let mut messages = Vec::new();
-        let entries = preview
-            .context
-            .entries
-            .iter()
-            .cloned()
-            .map(|entry| match entry {
-                crate::agent::context::ContextEntry::System(content) => {
-                    SnapshotEntry::System(content)
-                }
-                crate::agent::context::ContextEntry::ToolSet(tool_set) => {
-                    SnapshotEntry::ToolSet(ContextToolSet {
-                        generation: tool_set.generation(),
-                        deferred_sources: tool_set.deferred_source_ids().to_vec(),
-                        tools: tool_set
-                            .defs()
-                            .iter()
-                            .map(|tool| ContextToolDefinition {
-                                name: tool.name.clone(),
-                                description: tool.description.clone(),
-                                input_schema: tool.input_schema.clone(),
-                            })
-                            .collect(),
-                    })
-                }
-                crate::agent::context::ContextEntry::Runtime { initial, content } => {
-                    SnapshotEntry::Runtime(ContextRuntime { initial, content })
-                }
-                crate::agent::context::ContextEntry::Hook(message) => SnapshotEntry::Hook(message),
-                crate::agent::context::ContextEntry::Message(message) => {
-                    messages.push(message.clone());
-                    SnapshotEntry::Message(message)
-                }
-            })
-            .collect();
-        let environment_count = preview
-            .context
+        for entry in &context.entries {
+            if let crate::agent::context::ContextEntry::Message(message) = entry {
+                messages.push(message.clone());
+            }
+        }
+        let environment_count = context
             .entries
             .iter()
             .filter(|entry| entry.context_type() == crate::agent::context::ContextType::Environment)
             .count();
         let index = crate::agent::message_index::MessageIndex::from_messages(&messages);
-        Ok(ContextSnapshot {
-            session_id: self.id.clone(),
-            agent_id: agent_id.to_string(),
+        Ok(ContextView {
             model,
-            entries,
-            stats: ContextEntryStats {
+            entries: context.entries,
+            stats: ContextStats {
                 environment_count,
                 message_count: index.message_count,
-                message_by_kind: index.by_kind.into_iter().collect(),
-                message_by_sender: index.by_sender.into_iter().collect(),
+                by_kind: index.by_kind.into_iter().collect(),
+                by_sender: index.by_sender.into_iter().collect(),
             },
             tokens: ContextTokenUsage {
-                system: preview.usage.system_tokens,
-                tools: preview.usage.tools_tokens,
-                runtime: preview.usage.runtime_tokens,
-                hooks: preview.usage.hooks_tokens,
-                messages: preview.usage.messages_tokens,
-                total: preview.usage.used,
-                budget: preview.usage.max,
-                tools_over_budget: preview.usage.tools_over_budget,
+                system: usage.system_tokens,
+                tools: usage.tools_tokens,
+                runtime: usage.runtime_tokens,
+                hooks: usage.hooks_tokens,
+                messages: usage.messages_tokens,
+                total: usage.used,
+                budget: usage.max,
+                tools_over_budget: usage.tools_over_budget,
             },
-            compact: preview.usage.compact,
-            last_usage: preview.usage.last_usage,
-            recent_usage: preview.usage.recent_usage,
+            compact: usage.compact,
+            last_usage: usage.last_usage,
+            recent_usage: usage.recent_usage,
         })
     }
 
@@ -332,7 +338,7 @@ impl Session {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<AgentSnapshot, SnapshotError> {
+    ) -> Result<AgentView, SnapshotError> {
         let history = self.agent_history(agent_id, cursor, limit).await?;
         let (kind, parent, name, summary, runtime) = if agent_id == MAIN_AGENT_ID {
             (
@@ -429,10 +435,10 @@ impl Session {
                 )
             };
         let last_run = history.entries.iter().rev().find_map(|entry| match entry {
-            AgentHistoryEntry::RunEnded { run, .. } => Some(run.clone()),
+            HistoryEntry::RunEnded { run, .. } => Some(run.clone()),
             _ => None,
         });
-        Ok(AgentSnapshot {
+        Ok(AgentView {
             session_id: self.id.clone(),
             agent_id: agent_id.to_string(),
             kind,
@@ -445,7 +451,6 @@ impl Session {
             history,
             stream_epoch: stream.epoch().to_string(),
             last_seq: stream.last_seq(),
-            resumed_from: None,
             pending_approval,
             pending_question,
             usage: context_usage,
@@ -586,9 +591,9 @@ impl Session {
     }
 
     /// 完整会话快照：Session 元数据 + 主 Agent 的原子快照。
-    pub async fn snapshot(&self) -> Result<SessionSnapshot, SnapshotError> {
+    pub async fn snapshot(&self) -> Result<SessionView, SnapshotError> {
         let main_agent = self.agent_snapshot(MAIN_AGENT_ID, None, 100).await?;
-        Ok(SessionSnapshot {
+        Ok(SessionView {
             session_id: self.id.clone(),
             folder: self.folder.clone(),
             roster: self.roster().await,
@@ -675,7 +680,7 @@ mod tests {
         runtime.lock().await.enqueue(
             crate::agent::runtime::DeliveryTiming::NextTurn,
             "q1".into(),
-            wem_protocol::wire::agent::message::Message::user("queued"),
+            crate::agent::ledger::LedgerMessage::user("queued"),
             wem_protocol::wire::agent::run::InboundSource::User,
         );
 
@@ -700,7 +705,7 @@ mod tests {
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
         let log = session.agent_message_log();
-        log.append(&wem_protocol::wire::agent::message::Message::user("hello"))
+        log.append(&crate::agent::ledger::LedgerMessage::user("hello"))
             .unwrap();
         log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
             run: wem_protocol::wire::agent::run::RunEnded {

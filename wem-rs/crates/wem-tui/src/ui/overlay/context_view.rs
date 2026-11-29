@@ -15,7 +15,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use wem_primitives::ContentBlock;
+use wem_protocol::ContentBlock;
 use wem_protocol::wire::agent::context::{
     CompactStatus, ContextEntry, ContextSnapshot, ContextTokenUsage,
 };
@@ -835,12 +835,12 @@ mod tests {
     use super::{content_summary, format_tokens};
     use crate::app::App;
     use crate::tests::test_app;
-    use wem_primitives::{ContentBlock, MessageSender};
     use wem_protocol::wire::agent::context::{
         CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
         ContextTokenUsage, ContextToolDefinition, ContextToolSet,
     };
     use wem_protocol::wire::agent::message::{Message, MessageKind};
+    use wem_protocol::{ContentBlock, MessageSender};
 
     #[test]
     fn combines_content_blocks_for_the_list_preview() {

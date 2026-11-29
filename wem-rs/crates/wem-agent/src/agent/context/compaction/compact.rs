@@ -8,8 +8,10 @@
 
 use tokio::time::{Duration, timeout};
 
-use wem_primitives::ContentBlock;
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use crate::agent::ledger::MessageKind;
+use wem_provider::ContentBlock;
+
+use crate::agent::ledger::LedgerMessage;
 use wem_provider::ProviderMessage;
 
 use super::unit::select_compact_split;
@@ -41,7 +43,7 @@ pub(crate) struct SummaryRequest {
 /// 拿不到前缀的入口（手动 /compact、超窗兜底）传 None：宁可那一次不命中缓存，
 /// 也不为此常驻一份状态
 pub(crate) async fn summarize(
-    messages: &[Message],
+    messages: &[LedgerMessage],
     prefix: Option<&SummaryRequest>,
     provider: &dyn Provider,
     keep_tail_messages: usize,
@@ -152,7 +154,7 @@ pub(crate) async fn compact(
 ) -> Result<(), String> {
     // 手动/同步压缩也会改写 MessageView；先推进代际，迟到的后台结果不得再落地。
     cm.invalidate_compact();
-    let messages: Vec<Message> = cm.messages().to_vec();
+    let messages: Vec<LedgerMessage> = cm.messages().to_vec();
     // 自动压缩的范围由热区定（随请求带过来）；手动 /compact 没有范围，退回策略值
     let keep_tail_messages = prefix
         .map(|prefix| prefix.keep_tail_messages)
@@ -194,7 +196,7 @@ fn pseudo_call_marker(text: &str) -> Option<&'static str> {
 /// 从消息段提取工具调用涉及的文件路径（去重排序；供摘要的 Files touched 段）
 /// apply_patch 的目标在 patch 文本里（input 无 path 字段），走 apply_patch
 /// 模块自己的头部解析——格式权威只此一家，不在这里重写
-fn extract_file_paths(messages: &[Message]) -> String {
+fn extract_file_paths(messages: &[LedgerMessage]) -> String {
     use std::collections::BTreeSet;
     let mut paths = BTreeSet::new();
     for msg in messages {
@@ -219,7 +221,7 @@ fn extract_file_paths(messages: &[Message]) -> String {
 }
 
 /// 从上一版 checkpoint 的 “Files touched” 行继承文件轨迹。
-fn extract_checkpoint_paths(message: &Message) -> String {
+fn extract_checkpoint_paths(message: &LedgerMessage) -> String {
     let Some(text) = message.text_content() else {
         return String::new();
     };
@@ -256,8 +258,8 @@ fn merge_file_paths(previous: &str, next: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::ledger::MessageSender;
     use serde_json::json;
-    use wem_primitives::MessageSender;
 
     /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
     /// 摘要产物里若仍残留伪调用标记，要被发现（只告警、不改写）
@@ -280,13 +282,13 @@ mod tests {
 
     #[test]
     fn checkpoint_files_merge_with_new_tool_paths() {
-        let checkpoint = Message::compact(
+        let checkpoint = LedgerMessage::compact(
             MessageSender::new(MessageSender::USER),
             "Files touched in this conversation: old.rs, shared.rs",
         );
         let messages = [
             checkpoint,
-            Message::assistant_blocks(
+            LedgerMessage::assistant_blocks(
                 MessageSender::new(MessageSender::ASSISTANT),
                 vec![ContentBlock::ToolUse {
                     id: "t".into(),

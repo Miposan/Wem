@@ -1,4 +1,4 @@
-//! Context 契约 — 下一次 Step 的观测快照
+//! Context — 下一次 Step 的观测快照
 //!
 //! 上下文的两项配置（额度 ContextLimits、策略 ContextPolicy）是配置形状，
 //! 在 crate::settings；这里只有出线的观测结果。

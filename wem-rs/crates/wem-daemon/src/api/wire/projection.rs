@@ -1,0 +1,452 @@
+//! 投影：内核对象 → 线上对象。
+//!
+//! 两边各有一份定义：内核那套记事实（wem-agent 的 LedgerMessage + wem-provider
+//! 的内容块），线上这套给界面（wem-protocol 的 Message 与它的部件）。名字一致是
+//! 刻意的——界面看到的样子不因内核怎么存而变；定义的独立也是刻意的——一边改
+//! 形状，另一边在这个文件里编译不过。
+//!
+//! 写法：逐字段解构（不带 ..）、逐块逐档穷尽 match（不写 _）。内核给消息加一个
+//! 部件、给内容块加一种变体、给种类加一档，这里先红，而不是悄悄漏一段事实。
+
+use wem_agent::agent::context::ContextView;
+use wem_agent::agent::ledger::LedgerMessage;
+use wem_agent::agent::sessions::history::{HistoryEntry, HistoryPage};
+use wem_agent::agent::sessions::session::{AgentView, SessionView};
+use wem_protocol::wire::agent::context::{
+    ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot, ContextToolDefinition,
+    ContextToolSet,
+};
+use wem_protocol::wire::agent::session::SessionSnapshot;
+use wem_protocol::wire::agent::snapshot::{AgentHistoryEntry, AgentHistoryPage, AgentSnapshot};
+use wem_protocol::{ContentBlock, Message, MessageKind, MessageSender, ToolArtifactRef};
+
+// ─── 消息 ───────────────────────────────────────────────────────
+
+/// 一条账本消息 → 线上消息。种类在两边各有一份，这里用内核那一份做 match，
+/// 每一档走线上那一档自己的构造入口：种类与内容块的搭配仍由接口对象把关。
+pub(crate) fn message_view(message: &LedgerMessage) -> Message {
+    // 三个部件一次取齐（内核那边是穷尽解构：账本消息加字段时那边先编译不过）
+    let (sender, kind, content) = message.parts();
+    let sender = sender_view(sender);
+    let blocks = content.iter().map(block_view).collect::<Vec<_>>();
+    match kind {
+        // 块式入口：正文与附件图片、思考与工具调用原样带走
+        wem_agent::agent::ledger::MessageKind::User => Message::user_blocks(sender, blocks),
+        wem_agent::agent::ledger::MessageKind::Assistant => {
+            Message::assistant_blocks(sender, blocks)
+        }
+        wem_agent::agent::ledger::MessageKind::ToolResult => Message::tool_results(sender, blocks),
+        // 文本类：这几档只装正文（账本侧构造纪律已核），正文拼回一段。环境与
+        // hook 的发送者在接口对象里是固定的一份，照它自己的入口定
+        wem_agent::agent::ledger::MessageKind::Environment => {
+            Message::environment(text_of(&blocks))
+        }
+        wem_agent::agent::ledger::MessageKind::Hook => Message::hook(text_of(&blocks)),
+        wem_agent::agent::ledger::MessageKind::Compact => {
+            Message::compact(sender, text_of(&blocks))
+        }
+        wem_agent::agent::ledger::MessageKind::SubAgent => {
+            Message::sub_agent(sender, text_of(&blocks))
+        }
+        wem_agent::agent::ledger::MessageKind::Notice => Message::notice(sender, text_of(&blocks)),
+    }
+}
+
+fn sender_view(sender: &wem_agent::agent::ledger::MessageSender) -> MessageSender {
+    MessageSender::new(sender.as_str())
+}
+
+/// 种类级投影：八档一一对应。消息本体按档分支构造（见 message_view），
+/// 分类统计走这里
+fn kind_view(kind: wem_agent::agent::ledger::MessageKind) -> MessageKind {
+    match kind {
+        wem_agent::agent::ledger::MessageKind::User => MessageKind::User,
+        wem_agent::agent::ledger::MessageKind::Assistant => MessageKind::Assistant,
+        wem_agent::agent::ledger::MessageKind::ToolResult => MessageKind::ToolResult,
+        wem_agent::agent::ledger::MessageKind::Environment => MessageKind::Environment,
+        wem_agent::agent::ledger::MessageKind::Hook => MessageKind::Hook,
+        wem_agent::agent::ledger::MessageKind::Compact => MessageKind::Compact,
+        wem_agent::agent::ledger::MessageKind::SubAgent => MessageKind::SubAgent,
+        wem_agent::agent::ledger::MessageKind::Notice => MessageKind::Notice,
+    }
+}
+
+/// 块级投影：五种块一一对应。工具结果里的子块与 artifact 引用递归翻。
+fn block_view(block: &wem_provider::ContentBlock) -> ContentBlock {
+    match block {
+        wem_provider::ContentBlock::Text { text } => ContentBlock::Text { text: text.clone() },
+        wem_provider::ContentBlock::Thinking { text, signature } => ContentBlock::Thinking {
+            text: text.clone(),
+            signature: signature.clone(),
+        },
+        wem_provider::ContentBlock::ToolUse { id, name, input } => ContentBlock::ToolUse {
+            id: id.clone(),
+            name: name.clone(),
+            input: input.clone(),
+        },
+        wem_provider::ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            artifact,
+        } => ContentBlock::ToolResult {
+            tool_use_id: tool_use_id.clone(),
+            content: content.iter().map(block_view).collect(),
+            is_error: *is_error,
+            artifact: artifact.as_ref().map(artifact_view),
+        },
+        wem_provider::ContentBlock::Image { path } => ContentBlock::Image { path: path.clone() },
+    }
+}
+
+fn artifact_view(artifact: &wem_provider::ToolArtifactRef) -> ToolArtifactRef {
+    let wem_provider::ToolArtifactRef {
+        path,
+        original_bytes,
+    } = artifact;
+    ToolArtifactRef {
+        path: path.clone(),
+        original_bytes: *original_bytes,
+    }
+}
+
+/// 文本类消息的正文：这几档只装正文块（账本侧构造纪律已核），多个正文块拼成
+/// 一段。真碰上非正文块（老账本里的坏行）就留痕跳过——不为一行坏数据丢掉整条
+/// 消息，也不静默把内容吞掉
+fn text_of(blocks: &[ContentBlock]) -> String {
+    let mut text = String::new();
+    for block in blocks {
+        match block {
+            ContentBlock::Text { text: part } => text.push_str(part),
+            other => tracing::warn!(block = ?other, "文本类消息里出现非正文块，已跳过"),
+        }
+    }
+    text
+}
+
+// ─── 历史页 ─────────────────────────────────────────────────────
+
+pub(crate) fn history_page_view(page: &HistoryPage) -> AgentHistoryPage {
+    let HistoryPage {
+        entries,
+        next_cursor,
+    } = page;
+    AgentHistoryPage {
+        entries: entries.iter().map(history_entry_view).collect(),
+        next_cursor: next_cursor.clone(),
+    }
+}
+
+fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
+    match entry {
+        HistoryEntry::Message { seq, message } => AgentHistoryEntry::Message {
+            seq: *seq,
+            message: message_view(message),
+        },
+        HistoryEntry::CompactBoundary {
+            seq,
+            summary_preview,
+            replaced_through_seq,
+        } => AgentHistoryEntry::CompactBoundary {
+            seq: *seq,
+            summary_preview: summary_preview.clone(),
+            replaced_through_seq: *replaced_through_seq,
+        },
+        HistoryEntry::Cleared { seq } => AgentHistoryEntry::Cleared { seq: *seq },
+        HistoryEntry::Rewound {
+            seq,
+            target_seq,
+            reason,
+        } => AgentHistoryEntry::Rewound {
+            seq: *seq,
+            target_seq: *target_seq,
+            reason: reason.clone(),
+        },
+        HistoryEntry::RunEnded { seq, run } => AgentHistoryEntry::RunEnded {
+            seq: *seq,
+            run: run.clone(),
+        },
+    }
+}
+
+// ─── 成员快照与会话快照 ─────────────────────────────────────────
+
+pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
+    let AgentView {
+        session_id,
+        agent_id,
+        kind,
+        parent,
+        name,
+        summary,
+        run_state,
+        config,
+        history,
+        stream_epoch,
+        last_seq,
+        pending_approval,
+        pending_question,
+        usage,
+        last_run,
+    } = view;
+    AgentSnapshot {
+        session_id: session_id.clone(),
+        agent_id: agent_id.clone(),
+        kind: *kind,
+        parent: parent.clone(),
+        name: name.clone(),
+        summary: summary.clone(),
+        run_state: *run_state,
+        config: config.clone(),
+        history: history_page_view(history),
+        stream_epoch: stream_epoch.clone(),
+        last_seq: *last_seq,
+        // 续传只在订阅那一刻才知道：由订阅侧填
+        resumed_from: None,
+        pending_approval: pending_approval.clone(),
+        pending_question: pending_question.clone(),
+        usage: *usage,
+        last_run: last_run.clone(),
+    }
+}
+
+pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
+    let SessionView {
+        session_id,
+        folder,
+        roster,
+        queued_inputs,
+        tools_generation,
+        main_agent,
+    } = view;
+    SessionSnapshot {
+        session_id: session_id.clone(),
+        folder: folder.clone(),
+        roster: roster.clone(),
+        queued_inputs: queued_inputs.clone(),
+        tools_generation: *tools_generation,
+        main_agent: agent_view(main_agent),
+    }
+}
+
+// ─── 上下文 ─────────────────────────────────────────────────────
+
+pub(crate) fn context_view(
+    view: &ContextView,
+    session_id: &str,
+    agent_id: &str,
+) -> ContextSnapshot {
+    let ContextView {
+        model,
+        entries,
+        stats,
+        tokens,
+        compact,
+        last_usage,
+        recent_usage,
+    } = view;
+    ContextSnapshot {
+        session_id: session_id.to_string(),
+        agent_id: agent_id.to_string(),
+        model: model.clone(),
+        entries: entries.iter().map(context_entry_view).collect(),
+        stats: ContextEntryStats {
+            environment_count: stats.environment_count,
+            message_count: stats.message_count,
+            message_by_kind: stats
+                .by_kind
+                .iter()
+                .map(|(kind, count)| (kind_view(*kind), *count))
+                .collect(),
+            message_by_sender: stats.by_sender.clone(),
+        },
+        tokens: *tokens,
+        compact: *compact,
+        last_usage: *last_usage,
+        recent_usage: recent_usage.clone(),
+    }
+}
+
+fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntry {
+    match entry {
+        wem_agent::agent::context::ContextEntry::System(content) => {
+            ContextEntry::System(content.clone())
+        }
+        wem_agent::agent::context::ContextEntry::ToolSet(tool_set) => {
+            ContextEntry::ToolSet(ContextToolSet {
+                generation: tool_set.generation(),
+                deferred_sources: tool_set.deferred_source_ids().to_vec(),
+                tools: tool_set
+                    .defs()
+                    .iter()
+                    .map(|tool| ContextToolDefinition {
+                        name: tool.name.clone(),
+                        description: tool.description.clone(),
+                        input_schema: tool.input_schema.clone(),
+                    })
+                    .collect(),
+            })
+        }
+        wem_agent::agent::context::ContextEntry::Runtime { initial, content } => {
+            ContextEntry::Runtime(ContextRuntime {
+                initial: *initial,
+                content: content.clone(),
+            })
+        }
+        wem_agent::agent::context::ContextEntry::Hook(message) => {
+            ContextEntry::Hook(message_view(message))
+        }
+        wem_agent::agent::context::ContextEntry::Message(message) => {
+            ContextEntry::Message(message_view(message))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use wem_agent::agent::ledger::{LedgerMessage, MessageSender};
+    use wem_provider::{ContentBlock, ToolArtifactRef};
+
+    /// 五种块、八种种类各自翻成线上形状：断言的是整条 JSON（字段名与结构），
+    /// 哪天真把线上字段改了，这条先红
+    #[test]
+    fn message_view_carries_every_block_and_kind_to_the_wire() {
+        let cases = vec![
+            (
+                LedgerMessage::user_blocks(
+                    MessageSender::agent("main"),
+                    vec![
+                        ContentBlock::Text {
+                            text: "看图".into(),
+                        },
+                        ContentBlock::Image {
+                            path: "uploads/a.png".into(),
+                        },
+                    ],
+                ),
+                json!({
+                    "sender": "agent:main",
+                    "kind": "user",
+                    "content": [
+                        { "type": "text", "text": "看图" },
+                        { "type": "image", "path": "uploads/a.png" },
+                    ],
+                }),
+            ),
+            (
+                LedgerMessage::assistant_blocks(
+                    MessageSender::new(MessageSender::ASSISTANT),
+                    vec![
+                        ContentBlock::Thinking {
+                            text: "先读文件".into(),
+                            signature: Some("sig".into()),
+                        },
+                        ContentBlock::Text {
+                            text: "读一下".into(),
+                        },
+                        ContentBlock::ToolUse {
+                            id: "call-1".into(),
+                            name: "read_file".into(),
+                            input: json!({ "path": "a.rs" }),
+                        },
+                    ],
+                ),
+                json!({
+                    "sender": "assistant",
+                    "kind": "assistant",
+                    "content": [
+                        { "type": "thinking", "text": "先读文件", "signature": "sig" },
+                        { "type": "text", "text": "读一下" },
+                        {
+                            "type": "tool_use",
+                            "id": "call-1",
+                            "name": "read_file",
+                            "input": { "path": "a.rs" },
+                        },
+                    ],
+                }),
+            ),
+            (
+                LedgerMessage::tool_results(
+                    MessageSender::tool("shell"),
+                    vec![ContentBlock::ToolResult {
+                        tool_use_id: "call-1".into(),
+                        content: vec![ContentBlock::Text { text: "ok".into() }],
+                        is_error: false,
+                        artifact: Some(ToolArtifactRef {
+                            path: "out.log".into(),
+                            original_bytes: 9,
+                        }),
+                    }],
+                ),
+                json!({
+                    "sender": "tool:shell",
+                    "kind": "tool_result",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "call-1",
+                        "content": [{ "type": "text", "text": "ok" }],
+                        "is_error": false,
+                        "artifact": { "path": "out.log", "original_bytes": 9 },
+                    }],
+                }),
+            ),
+            (
+                LedgerMessage::environment("cwd 变了"),
+                json!({
+                    "sender": "environment",
+                    "kind": "environment",
+                    "content": [{ "type": "text", "text": "cwd 变了" }],
+                }),
+            ),
+            (
+                LedgerMessage::hook("钩子的说明"),
+                json!({
+                    "sender": "hook",
+                    "kind": "hook",
+                    "content": [{ "type": "text", "text": "钩子的说明" }],
+                }),
+            ),
+            (
+                LedgerMessage::compact(MessageSender::new(MessageSender::SYSTEM), "摘要"),
+                json!({
+                    "sender": "system",
+                    "kind": "compact",
+                    "content": [{ "type": "text", "text": "摘要" }],
+                }),
+            ),
+            (
+                LedgerMessage::sub_agent(MessageSender::agent("sub-1"), "干完了"),
+                json!({
+                    "sender": "agent:sub-1",
+                    "kind": "sub_agent",
+                    "content": [{ "type": "text", "text": "干完了" }],
+                }),
+            ),
+            (
+                LedgerMessage::notice(MessageSender::source("shell"), "命令结束"),
+                json!({
+                    "sender": "source:shell",
+                    "kind": "notice",
+                    "content": [{ "type": "text", "text": "命令结束" }],
+                }),
+            ),
+        ];
+
+        for (message, expected) in cases {
+            let mut value = serde_json::to_value(super::message_view(&message)).expect("可序列化");
+            // 时间戳是出线那一刻的钟：先确认它确实出线（字段名固定），值不比
+            let created_at = value
+                .as_object_mut()
+                .expect("线上消息是个对象")
+                .remove("created_at_ms")
+                .expect("线上消息必须带时间戳");
+            assert!(
+                created_at.as_i64().is_some_and(|ms| ms > 0),
+                "时间戳应为毫秒整数: {created_at}"
+            );
+            assert_eq!(value, expected, "投影结果与线上形状不一致: {message:?}");
+        }
+    }
+}

@@ -4,10 +4,6 @@
 //! 模式（wem-daemon 库），wem run 是非交互执行。这个 crate 只把两个库装成
 //! 一份可执行文件并分发命令，自身不含业务逻辑。
 //!
-//! 用法：wem [-C <dir>]                      终端客户端
-//!       wem daemon [--host H] [--port P]    服务模式（常驻后台）
-//!       wem run -p "<prompt>"               非交互执行（脚本/CI）
-//!
 //! 工作目录是文件夹的锚点（对齐 Codex -C/--cd）：会话归属、列表过滤、接续校验都基于它。
 
 mod client;

@@ -7,9 +7,9 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use crate::agent::ledger::LedgerMessage;
 use crate::repo::Db;
 use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::message::Message;
 
 /// 登记行（读出形态）
 #[derive(Debug, Clone)]
@@ -34,7 +34,7 @@ pub struct SubAgentStart<'a> {
     pub name: &'a str,
     pub summary: &'a str,
     pub config: &'a AgentConfig,
-    pub initial_messages: &'a [Message],
+    pub initial_messages: &'a [LedgerMessage],
     pub started_at: &'a str,
 }
 
@@ -383,9 +383,7 @@ mod tests {
             "a1".into(),
             Some(db.clone()),
         )
-        .append(&wem_protocol::wire::agent::message::Message::user(
-            "调查过程",
-        ))
+        .append(&crate::agent::ledger::LedgerMessage::user("调查过程"))
         .unwrap();
 
         release_agent(&db, "a1", "调查完成").unwrap();
@@ -398,16 +396,13 @@ mod tests {
         assert_eq!(row.status, "released");
         assert_eq!(row.outcome_summary.as_deref(), Some("调查完成"));
 
-        let messages: Vec<wem_protocol::wire::agent::message::Message> =
+        let messages: Vec<crate::agent::ledger::LedgerMessage> =
             crate::repo::session_repo::load_messages(&crate::repo::init::lock_db(&db), "a1")
                 .unwrap()
                 .into_iter()
                 .map(|row| row.message)
                 .collect();
         assert_eq!(messages.len(), 1, "释放不能删除已有对话记录");
-        assert_eq!(
-            messages[0].kind(),
-            wem_protocol::wire::agent::message::MessageKind::User
-        );
+        assert_eq!(messages[0].kind(), crate::agent::ledger::MessageKind::User);
     }
 }

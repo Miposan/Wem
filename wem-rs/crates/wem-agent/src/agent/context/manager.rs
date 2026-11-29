@@ -6,11 +6,11 @@
 
 use std::sync::Arc;
 
+use crate::agent::ledger::LedgerMessage;
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::context::CompactStatus;
 use wem_protocol::wire::agent::context::UserContext;
-use wem_protocol::wire::agent::message::Message;
 use wem_provider::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
@@ -301,19 +301,19 @@ impl ContextManager {
 
     /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
     /// 写日志由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
-    pub(crate) fn append_message(&mut self, message: Message) {
+    pub(crate) fn append_message(&mut self, message: LedgerMessage) {
         self.message_view.append(message);
     }
 
     /// 恢复时整表替换（effective_messages 的重放产物喂进来）
-    pub(crate) fn set_messages(&mut self, messages: Vec<Message>) {
+    pub(crate) fn set_messages(&mut self, messages: Vec<LedgerMessage>) {
         self.message_view.set(messages);
         self.usage.reset_anchor();
         self.usage.reestimate_view(self.message_view.as_slice());
     }
 
     /// 有效消息列表（pipeline 组装读；消息全程带来源）
-    pub(crate) fn messages(&self) -> &[Message] {
+    pub(crate) fn messages(&self) -> &[LedgerMessage] {
         self.message_view.as_slice()
     }
 
@@ -322,7 +322,7 @@ impl ContextManager {
     /// fork 发生在工具执行过程中时，当前消息可能含尚未拿到结果的 tool_use。
     /// 转交前统一修复配对并移除空壳消息；目标 Agent 的上下文额度仍由目标
     /// ContextManager 自己应用。
-    pub(crate) fn checkpoint_messages(&self) -> Vec<Message> {
+    pub(crate) fn checkpoint_messages(&self) -> Vec<LedgerMessage> {
         let mut messages = self.message_view.to_vec();
         validate::sanitize_transferred_messages(&mut messages);
         messages
@@ -689,8 +689,8 @@ impl ContextManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::ledger::MessageKind;
     use wem_protocol::wire::agent::context::CompactStatus;
-    use wem_protocol::wire::agent::message::MessageKind;
 
     /// 环境基线只在首次 / 压缩后 / 长时间空闲后重建：普通变动（git 状态、
     /// IDE 上下文）走尾部增量，前缀保持不动，prompt cache 才命中得了
@@ -883,12 +883,12 @@ mod tests {
             entries: vec![
                 ContextEntry::System("system".into()),
                 ContextEntry::ToolSet(tool_set),
-                ContextEntry::Message(Message::user("hello")),
+                ContextEntry::Message(LedgerMessage::user("hello")),
                 ContextEntry::Runtime {
                     initial: false,
                     content: "folder changed".into(),
                 },
-                ContextEntry::Message(Message::user("next")),
+                ContextEntry::Message(LedgerMessage::user("next")),
             ],
         };
 
@@ -897,7 +897,7 @@ mod tests {
         let invalid = ModelContext {
             entries: vec![
                 ContextEntry::System("system".into()),
-                ContextEntry::Message(Message::user("hello")),
+                ContextEntry::Message(LedgerMessage::user("hello")),
                 ContextEntry::ToolSet(AgentToolSet::resolve(
                     &ToolRegistry::new(),
                     ToolRole::Main,
@@ -997,13 +997,13 @@ mod tests {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let mut cm = cm_with(ContextPolicy::default());
         for i in 0..6 {
-            cm.append_message(Message::user(format!("m{i}")));
+            cm.append_message(LedgerMessage::user(format!("m{i}")));
         }
         // 后台基于前 6 条做摘要（快照 6 条、取代前 4 条 → 尾部保 m4/m5），
         // 压缩期间又落了 2 条
-        cm.append_message(Message::user("after-1"));
+        cm.append_message(LedgerMessage::user("after-1"));
         // 差量条目用另一种种类落进来（压缩期间的内容原样保留，种类也不动）
-        cm.append_message(Message::hook("after-2"));
+        cm.append_message(LedgerMessage::hook("after-2"));
         let (persist, ledger) = compact_ledger();
 
         assert!(
@@ -1046,9 +1046,9 @@ mod tests {
     fn fold_resets_usage_to_the_new_view() {
         let mut cm = cm_with(ContextPolicy::default());
         cm.set_messages(vec![
-            Message::user("字".repeat(400)),
-            Message::user("字".repeat(400)),
-            Message::user("字".repeat(200)),
+            LedgerMessage::user("字".repeat(400)),
+            LedgerMessage::user("字".repeat(400)),
+            LedgerMessage::user("字".repeat(200)),
         ]);
         assert_eq!(cm.snapshot().used, 1_000);
         // provider 报得比估算多：锚点把占用抬到窗口上限

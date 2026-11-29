@@ -247,7 +247,7 @@ mod tests {
     use super::*;
 
     /// 每条形态的 hits/misses 自测：表是识别器的数据，识别器读它，
-    /// 表的内容由这张自测钉死（02 阶段三）
+    /// 表的内容由这张自测钉死
     #[test]
     fn pattern_samples_hold() {
         for p in PATTERNS {

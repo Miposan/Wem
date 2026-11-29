@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
+use crate::agent::ledger::MessageKind;
 use tokio::sync::Mutex;
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::event::AgentRunState;
 use wem_protocol::wire::agent::kind::MAIN_AGENT_ID;
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+
+use crate::agent::ledger::LedgerMessage;
 
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
@@ -184,7 +186,7 @@ impl Session {
                 }
             }
         };
-        let initial_message = Message::user(task.to_string());
+        let initial_message = LedgerMessage::user(task.to_string());
         let (config, initial_context, checkpointed) = match origin {
             // 白纸：只给任务书
             SpawnOrigin::Fresh => {
@@ -293,7 +295,7 @@ impl Session {
         &self,
         agent_id: String,
         config: AgentConfig,
-        initial_context: Vec<Message>,
+        initial_context: Vec<LedgerMessage>,
         event_tx: AgentEventStream,
     ) -> AgentRuntime {
         let deps = self.deps.runtime_deps(

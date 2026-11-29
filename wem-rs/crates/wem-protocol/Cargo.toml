@@ -10,9 +10,6 @@ edition = "2024"
 # Electron 各自的适配层也不进这里。
 
 [dependencies]
-# 共用词汇（内容块、角色、发送者）：契约与内核都要用，谁也不拥有它
-wem-primitives = { path = "../wem-primitives" }
-
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = { version = "10", features = ["serde-compat", "serde-json-impl", "no-serde-warnings"] }

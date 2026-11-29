@@ -22,7 +22,7 @@ pub struct Config {
 
 /// 数据库路径
 // 缺省是空串：数据根是本机的约定（wem-layout），不是配置文件的形状。空路径由 daemon
-// 解析后补成数据根下的 wem.db（config_file 的 apply_defaults），所以配置文件不写
+// 解析后补成数据根下的 wem.db（config/file 的 apply_defaults），所以配置文件不写
 // database.path 也照样落在同一个库上
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]

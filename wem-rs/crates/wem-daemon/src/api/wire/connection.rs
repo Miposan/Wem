@@ -29,7 +29,7 @@ pub(crate) struct WsState {
     pub connections: Arc<DashMap<usize, WsSink>>,
     pub next_conn_id: Arc<AtomicUsize>,
     /// 用户设置持久化（settings.get/set RPC；settings.json 在数据目录）
-    pub settings: crate::settings::SettingsState,
+    pub settings: crate::config::settings::SettingsState,
 }
 
 /// 一条连接的私有部分：往哪写、握着哪些订阅、什么时候停。

@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::context::{ContextManager, effective_context_budget};
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::hooks::HookEngine;
+use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::runtime::loop_runner::AgentLoop;
@@ -32,7 +33,6 @@ use wem_protocol::settings::{ContextLimits, ContextPolicy};
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState};
 use wem_protocol::wire::agent::kind::AgentKind;
-use wem_protocol::wire::agent::message::Message;
 use wem_provider::ModelRegistry;
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
@@ -66,7 +66,7 @@ pub enum PendingInteraction {
 }
 
 /// 待投递的消息：内容 + 投递时机 + 来源（三者并列的字段；来源不藏在
-/// Message 里——盘上的 Message 只有 sender / kind / content）。
+/// LedgerMessage 里——盘上的 LedgerMessage 只有 sender / kind / content）。
 /// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）；
 /// 来源决定队列内优先级与是否进对话流（见 InboundSource）
 #[derive(Debug, Clone)]
@@ -74,7 +74,7 @@ pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
     pub id: String,
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: wem_protocol::wire::agent::message::Message,
+    pub message: crate::agent::ledger::LedgerMessage,
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
     /// 来源：排序权重与界面渲染都看它
@@ -84,7 +84,7 @@ pub struct PendingMessage {
 /// 一次投递请求：要投的消息 + 它的投递参数
 pub struct Delivery {
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
-    pub message: wem_protocol::wire::agent::message::Message,
+    pub message: crate::agent::ledger::LedgerMessage,
     /// 来源：谁发的（排序与渲染依据）
     pub source: wem_protocol::wire::agent::run::InboundSource,
     /// 投递档位：并入当前轮 / 等本轮结束
@@ -359,7 +359,7 @@ impl AgentRuntime {
     pub(crate) fn new(
         config: AgentConfig,
         global_policy: &ContextPolicy,
-        initial_context: Vec<Message>,
+        initial_context: Vec<LedgerMessage>,
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
@@ -385,7 +385,7 @@ impl AgentRuntime {
         config: AgentConfig,
         permission: Arc<Mutex<PermissionEngine>>,
         global_policy: &ContextPolicy,
-        initial_context: Vec<Message>,
+        initial_context: Vec<LedgerMessage>,
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
@@ -472,7 +472,7 @@ impl AgentRuntime {
         config: AgentConfig,
         permission: Arc<Mutex<PermissionEngine>>,
         global_policy: &ContextPolicy,
-        initial_context: Vec<Message>,
+        initial_context: Vec<LedgerMessage>,
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
@@ -659,7 +659,7 @@ impl AgentRuntime {
         &mut self,
         timing: DeliveryTiming,
         id: String,
-        message: wem_protocol::wire::agent::message::Message,
+        message: crate::agent::ledger::LedgerMessage,
         source: wem_protocol::wire::agent::run::InboundSource,
     ) -> usize {
         // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
@@ -792,7 +792,7 @@ mod tests {
         rt.enqueue(
             timing,
             id.to_string(),
-            Message::user(id),
+            LedgerMessage::user(id),
             wem_protocol::wire::agent::run::InboundSource::User,
         );
     }
@@ -863,7 +863,7 @@ mod tests {
             rt.enqueue(
                 DeliveryTiming::NextStep,
                 id.to_string(),
-                Message::user(id),
+                LedgerMessage::user(id),
                 source,
             );
         }
@@ -888,7 +888,7 @@ mod tests {
         use wem_protocol::wire::agent::run::{DeliveryMode, InboundSource};
 
         let delivery = |text: &str, request_id: Option<&str>| Delivery {
-            message: Message::user(text),
+            message: LedgerMessage::user(text),
             source: InboundSource::User,
             mode: DeliveryMode::FollowUp,
             request_id: request_id.map(str::to_string),

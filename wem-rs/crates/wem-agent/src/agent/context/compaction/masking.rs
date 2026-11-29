@@ -12,8 +12,10 @@
 //! 让模型知道「这些不在上下文里，要细节就去检索」。原文不动账本、也不动
 //! 历史：需要时用 history_search 检索。
 
-use wem_primitives::ContentBlock;
-use wem_protocol::wire::agent::message::{Message, MessageKind};
+use crate::agent::ledger::MessageKind;
+use wem_provider::ContentBlock;
+
+use crate::agent::ledger::LedgerMessage;
 
 use crate::agent::context::message_view::MessageFold;
 use crate::agent::context::metering::usage::estimate_tokens;
@@ -51,7 +53,7 @@ impl FoldPlan {
 /// 可压范围。前者不给机械压缩做——正文一条不删，重新打包不会变小，只会把整段
 /// 前缀换一遍（下一次请求的缓存全废、账本多一条「取代」记录），那种历史只有摘要
 /// 压得下去。
-pub(crate) fn plan(messages: &[Message], cutoff: usize) -> Option<FoldPlan> {
+pub(crate) fn plan(messages: &[LedgerMessage], cutoff: usize) -> Option<FoldPlan> {
     if cutoff == 0 || cutoff >= messages.len() {
         return None;
     }
@@ -131,7 +133,7 @@ pub(crate) fn plan(messages: &[Message], cutoff: usize) -> Option<FoldPlan> {
 
 /// 一条消息的「正文」：只取 Text 块（Thinking / ToolUse / ToolResult / Image
 /// 都是过程或附件，不进来）；空白正文视为没有正文
-fn prose(message: &Message) -> Option<String> {
+fn prose(message: &LedgerMessage) -> Option<String> {
     let text: String = message
         .content()
         .iter()
@@ -161,11 +163,11 @@ fn source_label(kind: MessageKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::ledger::MessageSender;
     use serde_json::json;
-    use wem_primitives::MessageSender;
 
-    fn tool_result(id: &str, text: &str, is_error: bool) -> Message {
-        Message::tool_results(
+    fn tool_result(id: &str, text: &str, is_error: bool) -> LedgerMessage {
+        LedgerMessage::tool_results(
             MessageSender::new(MessageSender::TOOL),
             vec![ContentBlock::ToolResult {
                 tool_use_id: id.into(),
@@ -178,8 +180,8 @@ mod tests {
         )
     }
 
-    fn read_call(id: &str, path: &str) -> Message {
-        Message::assistant_blocks(
+    fn read_call(id: &str, path: &str) -> LedgerMessage {
+        LedgerMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::ToolUse {
                 id: id.into(),
@@ -193,11 +195,11 @@ mod tests {
     #[test]
     fn digest_keeps_prose_with_source_labels() {
         let messages = vec![
-            Message::user("先看 a.rs"),
-            Message::assistant("结论：a.rs 里是旧实现，需要替换"),
+            LedgerMessage::user("先看 a.rs"),
+            LedgerMessage::assistant("结论：a.rs 里是旧实现，需要替换"),
             read_call("t1", "a.rs"),
             tool_result("t1", &"x".repeat(3_000), false),
-            Message::user("继续"),
+            LedgerMessage::user("继续"),
         ];
         // 热区只留最后一条 → 前面四条进入压缩
         let plan = plan(&messages, 4).expect("应产出摘要");
@@ -228,7 +230,7 @@ mod tests {
         let messages = vec![
             read_call("t1", "a.rs"),
             tool_result("t1", &"x".repeat(3_000), false),
-            Message::user("继续"),
+            LedgerMessage::user("继续"),
         ];
         let plan = plan(&messages, 2).expect("应产出摘要");
         assert!(
@@ -249,7 +251,7 @@ mod tests {
         let messages = vec![
             read_call("t1", "a.rs"),
             tool_result("t1", "error: boom", true),
-            Message::user("继续"),
+            LedgerMessage::user("继续"),
         ];
         let plan = plan(&messages, 2).expect("应产出摘要");
         assert!(!plan.digest.contains("boom"), "{}", plan.digest);
@@ -259,14 +261,14 @@ mod tests {
     /// 推理草稿只计数、不留正文
     #[test]
     fn digest_drops_reasoning_but_counts_it() {
-        let thinking = Message::assistant_blocks(
+        let thinking = LedgerMessage::assistant_blocks(
             MessageSender::new(MessageSender::ASSISTANT),
             vec![ContentBlock::Thinking {
                 text: "我应该先读一下".into(),
                 signature: None,
             }],
         );
-        let messages = vec![thinking, Message::user("继续")];
+        let messages = vec![thinking, LedgerMessage::user("继续")];
         let plan = plan(&messages, 1).expect("应产出摘要");
         assert!(!plan.digest.contains("我应该先读一下"), "{}", plan.digest);
         assert!(plan.digest.contains("1 段推理草稿"), "{}", plan.digest);
@@ -276,8 +278,9 @@ mod tests {
     /// 整段前缀换一遍（缓存全废、账本多一条记录）。这种历史只有摘要压得下去
     #[test]
     fn plan_returns_none_when_nothing_can_be_dropped() {
-        let digest = Message::compact(MessageSender::new(MessageSender::USER), "字".repeat(60_000));
-        let messages = vec![digest, Message::user("字".repeat(10_000))];
+        let digest =
+            LedgerMessage::compact(MessageSender::new(MessageSender::USER), "字".repeat(60_000));
+        let messages = vec![digest, LedgerMessage::user("字".repeat(10_000))];
 
         assert!(
             plan(&messages, 1).is_none(),

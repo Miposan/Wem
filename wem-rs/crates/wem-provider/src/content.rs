@@ -1,8 +1,9 @@
-//! 内容块 — 一条消息里装的东西
+//! 内容块 — 一条消息里装的东西（内部这一份）
 //!
 //! 普通文字、思考链、工具调用、工具结果、图片各是一种块，五种变体就是全部，
-//! 可以混在同一条消息里。块的形状在这里定死：契约层把它当线上形状，内核把
-//! 它当历史形状，provider 投影成各家 wire 的写法。
+//! 可以混在同一条消息里。这是内核记历史、provider 投影给各家模型用的形状；
+//! 出线的那一份在 wem-protocol，由 daemon 逐块翻过去（两份定义各自独立，
+//! 加一种块两边都会编译不过）。
 //!
 //! ## 工具配对铁律
 //!
@@ -53,18 +54,17 @@
 //!
 //! ## 序列化
 //!
-//! serde 标签式（tag = "type"，snake_case），如
-//! {"type":"tool_use","id":"...","name":"...","input":{...}}——
-//! 与 Anthropic API 的内容块格式一致，wire 层无需再转换。
+//! 账本里消息按 serde 标签式（tag = "type"，snake_case）落盘，如
+//! {"type":"tool_use","id":"...","name":"...","input":{...}}。写着这一段的
+//! 字段与老账本行逐字一致，换形状会让历史读不回来。
 
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 /// 消息内容块（文本 / 思考 / 工具调用 / 工具结果 / 图片）
 ///
 /// Thinking 只出现在 Assistant 消息里（模型回答前的思考链），
 /// 回传规矩见文件头「思考链回传规矩」；Image 的投影规矩见文件头「多模态规矩」。
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text {
@@ -99,10 +99,9 @@ pub enum ContentBlock {
 }
 
 /// 工具结果落盘后的稳定引用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolArtifactRef {
     pub path: String,
-    #[ts(type = "number")]
     pub original_bytes: u64,
 }
 

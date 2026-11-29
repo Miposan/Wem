@@ -283,7 +283,7 @@ fn face_of(shown: &str) -> Option<Face> {
     }
 }
 
-/// 源码目录下所有 .rs（跳过 src/bin：那是生成器，不是契约本体）
+/// 源码目录下所有 .rs（跳过 src/bin：那是生成器，不是接口对象本体）
 fn rust_sources(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];

@@ -228,7 +228,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
     let session = hub.get_session(&id).expect("session");
 
     let main = session
-        .context_snapshot("main")
+        .context_view("main")
         .await
         .expect("main context snapshot");
     assert_eq!(main.tokens.budget, 120_000);
@@ -238,7 +238,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
         .await
         .expect("spawn sub agent");
     let sub = session
-        .context_snapshot(&sub_id)
+        .context_view(&sub_id)
         .await
         .expect("sub agent context snapshot");
     assert_eq!(sub.tokens.budget, 60_000);
@@ -558,7 +558,7 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     let id = new_session(&hub, &dir);
     let session = hub.get_session(&id).unwrap();
 
-    let initial = session.context_snapshot("main").await.unwrap();
+    let initial = session.context_view("main").await.unwrap();
     assert_eq!(initial.tokens.budget, 123_456);
     assert!(initial.tokens.system > 0);
     assert!(initial.tokens.tools > 0);
@@ -583,7 +583,7 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     let restored = hub
         .get_session(&id)
         .unwrap()
-        .context_snapshot("main")
+        .context_view("main")
         .await
         .unwrap();
     assert_eq!(restored.tokens.budget, 123_456);
@@ -903,7 +903,7 @@ async fn snapshot_carries_context_usage() {
 /// 收尾后还能再起一轮）。
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_request_id_is_delivered_once() {
-    use wem_protocol::wire::agent::message::MessageKind;
+    use wem_agent::agent::ledger::MessageKind;
 
     let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
@@ -950,7 +950,7 @@ async fn duplicate_request_id_is_delivered_once() {
         .entries
         .iter()
         .filter(|entry| match entry {
-            wem_protocol::wire::agent::snapshot::AgentHistoryEntry::Message { message, .. } => {
+            wem_agent::agent::sessions::history::HistoryEntry::Message { message, .. } => {
                 message.kind() == MessageKind::User && message.text_content() == Some("只处理一次")
             }
             _ => false,

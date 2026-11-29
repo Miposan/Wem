@@ -1,11 +1,17 @@
-//! HistoryAction — 不属于 Message 的历史控制记录。
+//! 历史 — 不属于消息本身的控制记录，以及它们与消息折叠出来的历史页
 //!
-//! Message 只保存实际内容；清空、压缩、回退和运行结束作为辅助历史索引，
-//! 与消息列表分开存储，并在读取时共同参与投影。
+//! HistoryAction 是账本上的第二类事实：消息只保存实际内容；清空、压缩、回退和
+//! 运行结束作为辅助索引，与消息列表分开存储，并在读取时共同参与投影。
+//!
+//! HistoryEntry / HistoryPage 是投影的产物（内核侧读模型）：一条条消息加一处
+//! 处边界。出线的 HistoryEntry 由 daemon 从这一份翻过去，消息在那边才换成
+//! 接口形状。
 
 use serde::{Deserialize, Serialize};
 
 use wem_protocol::wire::agent::run::RunEnded;
+
+use crate::agent::ledger::LedgerMessage;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -43,4 +49,42 @@ pub struct HistoryActionRow {
     pub seq: i64,
     pub at_seq: i64,
     pub action: HistoryAction,
+}
+
+// ─── 历史页（内核侧读模型）─────────────────────────────────────
+
+/// 界面历史里的一条事实：一条消息，或一处边界。压缩摘要只留预览——完整摘要
+/// 属于事件流，历史列表要能说明「这里发生过压缩」，不该把摘要复制一遍。
+#[derive(Debug, Clone)]
+pub enum HistoryEntry {
+    Message {
+        seq: i64,
+        message: LedgerMessage,
+    },
+    CompactBoundary {
+        seq: i64,
+        summary_preview: String,
+        /// 压缩取代到哪一条为止（seq）：之后的原始消息（未参与压缩的尾部 +
+        /// 新增）自然续上，不复制内容
+        replaced_through_seq: i64,
+    },
+    Cleared {
+        seq: i64,
+    },
+    Rewound {
+        seq: i64,
+        target_seq: i64,
+        reason: String,
+    },
+    RunEnded {
+        seq: i64,
+        run: RunEnded,
+    },
+}
+
+/// 单页历史。cursor 是内核生成的不透明偏移，客户端只原样带回。
+#[derive(Debug, Clone, Default)]
+pub struct HistoryPage {
+    pub entries: Vec<HistoryEntry>,
+    pub next_cursor: Option<String>,
 }

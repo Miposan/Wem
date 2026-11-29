@@ -13,6 +13,7 @@ use wem_protocol::wire::agent::model::{ModelList, ProviderModels};
 use super::secrets::{mask_secrets, restore_api_keys, restore_mcp_secrets};
 use crate::api::error::{AppError, map_snapshot_error};
 use crate::api::wire::connection::WsState;
+use crate::api::wire::projection::{context_view, history_page_view};
 use crate::api::wire::reply::{decode, to_value};
 
 /// 从服务商拉取模型列表的探测参数（表单当前值；key 是打码值或新值）
@@ -42,7 +43,7 @@ fn resolve_probe_provider(
     info.base_url = form.base_url.clone();
     info.wire = form.wire;
     match form.api_key.as_deref() {
-        Some(k) if crate::config_secrets::is_masked_key(k) => {}
+        Some(k) if crate::config::validate::is_masked_key(k) => {}
         Some(k) if !k.is_empty() => info.api_key = Some(k.to_string()),
         _ => info.api_key = None,
     }
@@ -79,11 +80,11 @@ pub(crate) async fn context(params: &Value, state: &WsState) -> Result<Value, Ap
         .session_manager
         .get_session(&p.session_id)
         .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
-    let snapshot = session
-        .context_snapshot(&p.agent_id)
+    let view = session
+        .context_view(&p.agent_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(snapshot)
+    to_value(context_view(&view, &p.session_id, &p.agent_id))
 }
 
 /// agent.history：某个 agent 的历史消息（游标分页）
@@ -107,7 +108,7 @@ pub(crate) async fn history(params: &Value, state: &WsState) -> Result<Value, Ap
         .agent_history(&p.session_id, &p.agent_id, p.cursor.as_deref(), p.limit)
         .await
         .map_err(map_snapshot_error)?;
-    to_value(page)
+    to_value(history_page_view(&page))
 }
 
 /// agent.model.list：可路由的模型名与默认模型
@@ -127,7 +128,7 @@ pub(crate) fn stats(state: &WsState) -> Result<Value, AppError> {
 /// agent.config.read：模型配置表单数据源。密钥（provider 的 api_key 与 MCP 的
 /// env / headers 值）一律打码成 ***尾4，原文不外泄
 pub(crate) fn config_read() -> Result<Value, AppError> {
-    let mut value = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
+    let mut value = crate::config::file::read_config_value().map_err(AppError::BadRequest)?;
     if let Some(agent) = value.get_mut("agent") {
         mask_secrets(agent);
     }
@@ -139,7 +140,7 @@ pub(crate) fn config_read() -> Result<Value, AppError> {
 /// agent.config.write：表单语义，只覆盖 providers / default_model / max_tokens
 /// 与 mcp_servers 四个字段，文件里其余内容（hooks、手写注释等）原样保留。
 /// 打码值一律先还原成旧真值（provider 按 id、MCP 按 server 名 + 键名）；
-/// mcp_servers 再按契约校验（名字、形态、url、头名、env 名），非法输入在落盘
+/// mcp_servers 再按接口形状校验（名字、形态、url、头名、env 名），非法输入在落盘
 /// 前退回。顺序是先构建 + 应用、再落盘：构建失败时磁盘和运行时都还是旧的，
 /// 不会出现「文件已改、内核没换」的分叉；配置错误当场回报给表单
 pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Value, AppError> {
@@ -148,7 +149,7 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
         agent: Value,
     }
     let p: WriteParams = decode(params)?;
-    let (_, summary) = crate::config_file::edit_section(&state.daemon, "agent", |old, new| {
+    let (_, summary) = crate::config::file::edit_section(&state.daemon, "agent", |old, new| {
         if let Some(providers) = p.agent.get("providers").cloned() {
             let mut providers = providers;
             if let Some(arr) = providers.as_array_mut() {
@@ -165,7 +166,7 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
         if let Some(servers) = p.agent.get("mcp_servers") {
             let mut servers = servers.clone();
             restore_mcp_secrets(&mut servers, old)?;
-            crate::config_file::set_mcp_servers(new, &servers)?;
+            crate::config::file::set_mcp_servers(new, &servers)?;
         }
         Ok(())
     })
@@ -201,7 +202,7 @@ pub(crate) async fn provider_models(params: &Value) -> Result<Value, AppError> {
         provider: ProbeProvider,
     }
     let p: ProbeParams = decode(params)?;
-    let info = resolve_probe_provider(&p.provider, &crate::config_file::load().agent.providers);
+    let info = resolve_probe_provider(&p.provider, &crate::config::file::load().agent.providers);
     let models = wem_provider::discovery::fetch_model_list(&info)
         .await
         .map_err(AppError::BadRequest)?;

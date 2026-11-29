@@ -93,10 +93,10 @@ pub fn delete_session_facts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::ledger::LedgerMessage;
     use crate::agent::ledger::{HistoryWrite, InputCommand};
     use crate::repo::agent_repo::SubAgentStart;
     use wem_protocol::wire::agent::config::AgentConfig;
-    use wem_protocol::wire::agent::message::Message;
     use wem_protocol::wire::agent::run::DeliveryMode;
 
     /// 六张表一次删净：造出会话（主 agent + 子 agent）的全部事实，删完按同一份
@@ -116,7 +116,7 @@ mod tests {
                 name: "helper",
                 summary: "干活",
                 config: &config,
-                initial_messages: &[Message::user("sub hello")],
+                initial_messages: &[LedgerMessage::user("sub hello")],
                 started_at: "t",
             },
         )
@@ -136,7 +136,7 @@ mod tests {
                     &conn,
                     agent_id,
                     Some(session_id),
-                    &Message::user(text),
+                    &LedgerMessage::user(text),
                     "t",
                 )
                 .unwrap();
@@ -155,7 +155,7 @@ mod tests {
                 &InputCommand::Enqueue {
                     id: "q1".into(),
                     delivery: DeliveryMode::FollowUp,
-                    message: Message::user("queued"),
+                    message: LedgerMessage::user("queued"),
                 },
                 "t",
             )
