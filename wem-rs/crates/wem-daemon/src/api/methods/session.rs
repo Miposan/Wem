@@ -16,7 +16,10 @@ use wem_protocol::wire::commands::CommandList;
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
-use crate::api::wire::projection::task_output_view;
+use crate::api::wire::inbound;
+use crate::api::wire::projection::{
+    file_entry_view, permission_snapshot_view, rewind_point_view, task_output_view,
+};
 use crate::api::wire::reply::{decode, to_value};
 use crate::api::wire::stream::{WsSink, push_chat};
 
@@ -131,7 +134,7 @@ pub(crate) fn send(params: &Value, state: &WsState, sink: &WsSink) -> Result<Val
             &p.session_id,
             p.message,
             p.request_id,
-            p.delivery,
+            inbound::delivery_timing(p.delivery),
             p.attachments,
             sink,
         )
@@ -218,7 +221,9 @@ pub(crate) async fn list_files(params: &Value, state: &WsState) -> Result<Value,
         .list_files(&p.session_id, p.dir.as_deref())
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(SessionFiles { entries })
+    to_value(SessionFiles {
+        entries: entries.iter().map(file_entry_view).collect(),
+    })
 }
 
 /// session.permissions：权限快照（规则 deny 组在前、组内按来源优先级 + bypass 开关）
@@ -230,7 +235,7 @@ pub(crate) async fn permissions(params: &Value, state: &WsState) -> Result<Value
         .list_permissions(&p.session_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(snapshot)
+    to_value(permission_snapshot_view(&snapshot))
 }
 
 /// session.resolve_permission：回执一次审批
@@ -239,7 +244,11 @@ pub(crate) async fn resolve_permission(params: &Value, state: &WsState) -> Resul
     state
         .daemon
         .session_manager
-        .resolve_permission(&p.session_id, &p.approval_id, p.decision)
+        .resolve_permission(
+            &p.session_id,
+            &p.approval_id,
+            inbound::approval_decision(p.decision),
+        )
         .await
         .map_err(|e| {
             AppError::BadRequest(format!(
@@ -309,7 +318,9 @@ pub(crate) async fn rewind_points(params: &Value, state: &WsState) -> Result<Val
         .list_rewind_points(&p.session_id)
         .await
         .map_err(AppError::BadRequest)?;
-    to_value(wem_protocol::wire::agent::rewind::RewindPointsResponse { points })
+    to_value(wem_protocol::wire::agent::rewind::RewindPointsResponse {
+        points: points.iter().map(rewind_point_view).collect(),
+    })
 }
 
 /// session.rewind_conversation：对话回退；快照点存在时同一事务序列里恢复文件
@@ -400,7 +411,7 @@ pub(crate) async fn update_context(params: &Value, state: &WsState) -> Result<Va
     state
         .daemon
         .session_manager
-        .update_user_context(&p.session_id, p.context)
+        .update_user_context(&p.session_id, inbound::user_context(p.context))
         .await
         .map_err(|e| AppError::Internal(format!("{e}")))?;
     to_value(Ack::DONE)

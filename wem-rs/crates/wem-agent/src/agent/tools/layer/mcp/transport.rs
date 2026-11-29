@@ -9,11 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::agent::tools::layer::mcp::McpServerConfig;
 use rmcp::model::{ClientInfo, ServerCapabilities};
 use rmcp::service::{NotificationContext, RoleClient, ServiceError};
 use rmcp::{ClientHandler, ServiceExt};
 use tokio::sync::{Mutex, mpsc};
-use wem_protocol::settings::McpServerConfig;
 
 use super::command;
 

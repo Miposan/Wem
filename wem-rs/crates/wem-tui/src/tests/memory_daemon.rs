@@ -35,7 +35,9 @@ impl MemoryDaemon {
 #[async_trait]
 impl DaemonApi for MemoryDaemon {
     async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
-        let config = opts.map(Into::into).unwrap_or_default();
+        let config = opts
+            .map(super::wire_view::agent_config_from_request)
+            .unwrap_or_default();
         self.runtime.create_session(config)
     }
 
@@ -45,7 +47,7 @@ impl DaemonApi for MemoryDaemon {
                 session_id,
                 request.message,
                 Some(request.request_id),
-                Some(request.delivery),
+                Some(super::wire_view::delivery_timing(request.delivery)),
                 request.attachments,
             )
             .await
@@ -70,7 +72,11 @@ impl DaemonApi for MemoryDaemon {
         decision: &ApprovalDecision,
     ) -> Result<(), String> {
         self.runtime
-            .resolve_permission(session_id, approval_id, decision.clone())
+            .resolve_permission(
+                session_id,
+                approval_id,
+                super::wire_view::approval_decision(decision.clone()),
+            )
             .await
             .map_err(|e| format!("{e:?}"))
     }
@@ -87,7 +93,13 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPoint>, String> {
-        self.runtime.list_rewind_points(session_id).await
+        Ok(self
+            .runtime
+            .list_rewind_points(session_id)
+            .await?
+            .iter()
+            .map(super::wire_view::rewind_point_view)
+            .collect())
     }
 
     async fn rewind_conversation(
@@ -225,7 +237,7 @@ impl DaemonApi for MemoryDaemon {
         context: &wem_protocol::wire::agent::context::UserContext,
     ) -> Result<(), String> {
         self.runtime
-            .update_user_context(session_id, context.clone())
+            .update_user_context(session_id, super::wire_view::user_context(context.clone()))
             .await
             .map_err(|e| format!("{e:?}"))
     }
@@ -270,7 +282,9 @@ impl DaemonApi for MemoryDaemon {
         &self,
         session_id: &str,
     ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String> {
-        self.runtime.list_permissions(session_id).await
+        Ok(super::wire_view::permission_snapshot_view(
+            &self.runtime.list_permissions(session_id).await?,
+        ))
     }
 
     async fn compact(&self, session_id: &str) -> Result<(), String> {

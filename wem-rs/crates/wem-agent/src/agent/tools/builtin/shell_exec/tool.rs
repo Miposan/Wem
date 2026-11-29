@@ -514,7 +514,7 @@ mod tests {
                 let notice = notices.recv().await.expect("通知通道应保持打开");
                 if matches!(
                     notice.source,
-                    wem_protocol::wire::agent::run::InboundSource::TaskProgress { .. }
+                    crate::agent::inbox::InboundSource::TaskProgress { .. }
                 ) {
                     return notice;
                 }

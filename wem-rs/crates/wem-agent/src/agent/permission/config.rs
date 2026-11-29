@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use wem_protocol::wire::agent::permission::{Behavior, RuleSource, RuleValue};
+use crate::agent::permission::{Behavior, RuleSource, RuleValue};
 
 use super::rule::parse_rule;
 

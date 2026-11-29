@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, mpsc};
 
-use wem_protocol::wire::agent::run::InboundSource;
+use crate::agent::inbox::InboundSource;
 use wem_provider::ContentBlock;
 
 use crate::agent::ledger::{LedgerMessage, MessageSender};
@@ -247,14 +247,13 @@ impl TaskGuard {
 ///
 /// text 只放正文——模型侧的来源前缀（[task …] / [timer] / [sub agent …]）
 /// 由 source.label() 统一生成，生产者不各自拼写；
-/// source 同时决定队列优先级、是否唤醒与界面渲染
-/// （见 InboundSource 的 priority / wakes / shown_in_chat）
+/// source 同时决定队列优先级与是否唤醒（见 InboundSource 的 priority / wakes）
 pub struct Notice {
     /// 通知目标 agent；None 表示主 agent
     pub target_agent_id: Option<String>,
     pub text: String,
     /// 来源：决定模型侧前缀、队列优先级与界面渲染（是否进对话流）
-    pub source: wem_protocol::wire::agent::run::InboundSource,
+    pub source: crate::agent::inbox::InboundSource,
 }
 
 impl Notice {
@@ -263,17 +262,17 @@ impl Notice {
         Self {
             target_agent_id: None,
             text,
-            source: wem_protocol::wire::agent::run::InboundSource::User,
+            source: crate::agent::inbox::InboundSource::User,
         }
     }
 
     /// 任务完成 / 失败：回给发起该任务的 agent（主 agent 记 None）
     pub fn task(owner: &str, task_id: &str, text: String) -> Self {
         Self {
-            target_agent_id: (owner != wem_protocol::wire::agent::kind::MAIN_AGENT_ID)
+            target_agent_id: (owner != crate::agent::identity::MAIN_AGENT_ID)
                 .then(|| owner.to_string()),
             text,
-            source: wem_protocol::wire::agent::run::InboundSource::Task {
+            source: crate::agent::inbox::InboundSource::Task {
                 id: task_id.to_string(),
             },
         }
@@ -282,9 +281,9 @@ impl Notice {
     /// 子 agent 交回主 agent 的汇报
     pub fn sub_agent_report(agent_id: &str, name: String, text: String) -> Self {
         Self {
-            target_agent_id: Some(wem_protocol::wire::agent::kind::MAIN_AGENT_ID.to_string()),
+            target_agent_id: Some(crate::agent::identity::MAIN_AGENT_ID.to_string()),
             text,
-            source: wem_protocol::wire::agent::run::InboundSource::SubAgent {
+            source: crate::agent::inbox::InboundSource::SubAgent {
                 id: agent_id.to_string(),
                 name,
             },
@@ -296,10 +295,10 @@ impl Notice {
     /// 所以内容会留在队列里，等下一次本来就要动起来时在边界被看到
     pub fn task_progress(owner: &str, task_id: &str, text: String) -> Self {
         Self {
-            target_agent_id: (owner != wem_protocol::wire::agent::kind::MAIN_AGENT_ID)
+            target_agent_id: (owner != crate::agent::identity::MAIN_AGENT_ID)
                 .then(|| owner.to_string()),
             text,
-            source: wem_protocol::wire::agent::run::InboundSource::TaskProgress {
+            source: crate::agent::inbox::InboundSource::TaskProgress {
                 id: task_id.to_string(),
             },
         }
@@ -310,7 +309,7 @@ impl Notice {
         Self {
             target_agent_id,
             text,
-            source: wem_protocol::wire::agent::run::InboundSource::Timer,
+            source: crate::agent::inbox::InboundSource::Timer,
         }
     }
 
@@ -319,7 +318,7 @@ impl Notice {
         Self {
             target_agent_id,
             text,
-            source: wem_protocol::wire::agent::run::InboundSource::System,
+            source: crate::agent::inbox::InboundSource::System,
         }
     }
 
@@ -337,7 +336,7 @@ impl Notice {
         // InboundSource::message（实时投影用）：两侧各一份，规则一致
         match &self.source {
             InboundSource::User => LedgerMessage::user_blocks(
-                MessageSender::agent(wem_protocol::wire::agent::kind::MAIN_AGENT_ID),
+                MessageSender::agent(crate::agent::identity::MAIN_AGENT_ID),
                 vec![ContentBlock::Text { text }],
             ),
             InboundSource::Task { id } => {
@@ -728,7 +727,7 @@ mod tests {
         assert_eq!(got.text, "build ok");
         assert!(matches!(
             got.source,
-            wem_protocol::wire::agent::run::InboundSource::Task { id } if id == guard_id
+            crate::agent::inbox::InboundSource::Task { id } if id == guard_id
         ));
         assert!(matches!(
             reg.find(&guard_id).unwrap().status,

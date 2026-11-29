@@ -4389,7 +4389,6 @@ dependencies = [
  "uuid",
  "wem-db",
  "wem-layout",
- "wem-protocol",
  "wem-provider",
 ]
 
@@ -4483,7 +4482,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
- "wem-protocol",
 ]
 
 [[package]]

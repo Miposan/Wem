@@ -8,8 +8,17 @@
 use rusqlite::{OptionalExtension, params};
 
 use crate::agent::ledger::LedgerMessage;
+use crate::agent::runtime::AgentConfig;
 use crate::repo::Db;
-use wem_protocol::wire::agent::config::AgentConfig;
+
+/// 主 Agent 的持久键前缀。会话内逻辑 id 仍是 main。
+pub const MAIN_AGENT_KEY_PREFIX: &str = "main-";
+
+/// 会话 id 对应的主 Agent 持久键。一个库里多个会话的主 agent 各占一行，
+/// 逻辑 id（main）不够用。
+pub fn main_agent_key(session_id: &str) -> String {
+    format!("{MAIN_AGENT_KEY_PREFIX}{session_id}")
+}
 
 /// 登记行（读出形态）
 #[derive(Debug, Clone)]
@@ -46,7 +55,7 @@ pub fn start_sub_agent(db: &Db, start: SubAgentStart<'_>) -> Result<(), String> 
         .unchecked_transaction()
         .map_err(|error| format!("子 agent 出生事务开启失败: {error}"))?;
     let config = serde_json::to_string(start.config).map_err(|error| error.to_string())?;
-    let parent = wem_protocol::settings::main_agent_key(start.origin_session);
+    let parent = crate::repo::agent_repo::main_agent_key(start.origin_session);
     tx.execute(
         "INSERT INTO agents (
              id, origin_session, parent, kind, name, summary, status,

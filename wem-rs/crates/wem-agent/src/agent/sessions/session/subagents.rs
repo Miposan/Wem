@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use crate::agent::identity::MAIN_AGENT_ID;
 use crate::agent::ledger::MessageKind;
+use crate::agent::runtime::AgentRunState;
+use crate::agent::runtime::config::AgentConfig;
 use tokio::sync::Mutex;
-use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::event::AgentRunState;
-use wem_protocol::wire::agent::kind::MAIN_AGENT_ID;
 
 use crate::agent::ledger::LedgerMessage;
 
@@ -741,7 +741,7 @@ impl Session {
         if entry.transition.is_some() {
             return Err(format!("子 agent {agent_id} 正在关闭或启动"));
         }
-        use wem_protocol::wire::agent::run::DeliveryMode;
+        use crate::agent::inbox::DeliveryTiming;
         // 统一入口投递：忙则入队等边界、空闲则起一轮。不再直插上下文——
         // 直插会落进「tool_use 已落、tool_result 未落」的执行窗口，撞散配对
         // 空闲时要不要起一轮由来源决定（与主 agent 同一判据）：进度报告
@@ -759,9 +759,9 @@ impl Session {
             // Idle 前有一个短暂的 Settled 窗口，按 state == Idle 会误判成
             // 忙而改走 Steer——消息进了队列却没有轮在跑，晾到下次投递
             let mode = if !runtime.lock().await.is_busy() {
-                DeliveryMode::FollowUp
+                DeliveryTiming::NextTurn
             } else {
-                DeliveryMode::Steer
+                DeliveryTiming::NextStep
             };
             AgentRuntime::deliver(
                 &runtime,
@@ -797,7 +797,7 @@ impl Session {
                 Delivery {
                     message: msg,
                     source: notice.source.clone(),
-                    mode: DeliveryMode::FollowUp,
+                    mode: DeliveryTiming::NextTurn,
                     request_id: None,
                     on_done,
                     run_lease: Some(run_lease),

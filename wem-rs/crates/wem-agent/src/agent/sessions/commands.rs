@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
-use wem_protocol::wire::agent::context::UserContext;
-use wem_protocol::wire::agent::files::FileEntry;
-use wem_protocol::wire::agent::permission::ApprovalDecision;
+use crate::agent::context::UserContext;
+use crate::agent::permission::ApprovalDecision;
+use crate::agent::sessions::FileEntry;
 
 use super::registry::SessionRegistry;
 use super::session::Session;
@@ -49,7 +49,7 @@ impl SessionRegistry {
         id: &str,
         user_msg: String,
         request_id: Option<String>,
-        delivery: Option<wem_protocol::wire::agent::run::DeliveryMode>,
+        delivery: Option<crate::agent::inbox::DeliveryTiming>,
         attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
         let session = self
@@ -82,7 +82,7 @@ impl SessionRegistry {
     pub async fn list_rewind_points(
         &self,
         id: &str,
-    ) -> Result<Vec<wem_protocol::wire::agent::rewind::RewindPoint>, String> {
+    ) -> Result<Vec<crate::agent::sessions::RewindPoint>, String> {
         let session = self
             .commands()
             .load(id)
@@ -291,7 +291,7 @@ impl SessionRegistry {
     pub async fn list_permissions(
         &self,
         id: &str,
-    ) -> Result<wem_protocol::wire::agent::permission::PermissionSnapshot, String> {
+    ) -> Result<crate::agent::permission::PermissionSnapshot, String> {
         let session = self
             .commands()
             .load(id)

@@ -5,9 +5,9 @@
 //! 再组装成路由表。配置文件的读取与热重载在 daemon 层；
 //! provider 模块本身只收合流后的参数，不认识 AgentSettings。
 
-use wem_protocol::settings::{AgentSettings, ProviderInfo};
+use crate::agent::settings::AgentSettings;
 
-use wem_provider::{ModelRegistry, ProviderConfig};
+use wem_provider::{ModelRegistry, ProviderConfig, ProviderInfo};
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
@@ -103,7 +103,7 @@ fn apply_generation_defaults(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::settings::ModelInfo;
+    use wem_provider::ModelInfo;
 
     fn settings() -> AgentSettings {
         AgentSettings::default()
@@ -114,7 +114,7 @@ mod tests {
             id: "deepseek".into(),
             name: "DeepSeek".into(),
             base_url: "https://api.deepseek.com".into(),
-            wire: wem_protocol::settings::WireApi::Responses,
+            wire: wem_provider::WireApi::Responses,
             api_key: None,
             env_key: Some("DEEPSEEK_API_KEY".into()),
             reasoning_effort: None,

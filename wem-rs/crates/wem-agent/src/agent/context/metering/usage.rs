@@ -39,9 +39,9 @@ pub struct UsageSample {
 }
 
 /// 用量采样（TUI ctx% 与 AgentUpdate::Usage 的单一来源）：当前占用与分账，
-/// 加上最近几次 provider 单次上报的采样历史。出线的 ContextSnapshot 与
-/// Usage 事件都从这里取数——同一个量只有这一个出口。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 加上最近几次 provider 单次上报的采样历史。出线的 ContextSnapshot、
+/// Usage 事件与 AgentSnapshot.usage 都从这里取数——同一个量只有这一个出口。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageSamples {
     /// 上下文已用（估算 + 校准后的值）
     pub used: u32,

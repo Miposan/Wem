@@ -15,8 +15,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use tokio::sync::watch;
-use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
-use wem_protocol::settings::McpServerConfig;
+use wem_agent::agent::tools::{McpRegistry, McpServerConfig, ToolRegistry};
 
 /// 待对齐的期望配置：None = 没有待办
 type Desired = Option<Vec<McpServerConfig>>;

@@ -10,15 +10,26 @@ use wem_agent::agent::ledger::LedgerMessage;
 use wem_agent::agent::question::Question;
 use wem_agent::agent::sessions::history::{HistoryEntry, HistoryPage};
 use wem_agent::agent::sessions::session::{AgentView, SessionView};
+use wem_protocol::settings::ContextPolicy;
+use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::context::{
     CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
     ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextUsageSample,
 };
-use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
+
+use wem_protocol::wire::agent::kind::AgentKind;
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
-use wem_protocol::wire::agent::session::{
-    RosterEntry, SessionRoster, SessionSnapshot, SessionSummary,
+use wem_protocol::wire::agent::permission::{
+    ApprovalDecision, Behavior, DecisionReason, PermissionRule, PermissionSnapshot, RuleSource,
+    RuleUpdate, RuleValue,
 };
+use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
+use wem_protocol::wire::agent::run::{QueuedInput, RunEnded, RunOutcome};
+use wem_protocol::wire::agent::session::{
+    CreateSessionRequest, RosterEntry, SessionRoster, SessionSnapshot, SessionSummary,
+};
+use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
 use wem_protocol::wire::agent::snapshot::{
     AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, TaskOutputResult,
 };
@@ -147,7 +158,7 @@ fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
         },
         HistoryEntry::RunEnded { seq, run } => AgentHistoryEntry::RunEnded {
             seq: *seq,
-            run: run.clone(),
+            run: run_ended_view(run),
         },
     }
 }
@@ -173,20 +184,20 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
     AgentSnapshot {
         session_id: session_id.clone(),
         agent_id: agent_id.clone(),
-        kind: *kind,
+        kind: agent_kind_view(*kind),
         parent: parent.clone(),
         name: name.clone(),
         summary: summary.clone(),
-        run_state: *run_state,
-        config: config.clone(),
+        run_state: run_state.map(run_state_view),
+        config: agent_config_view(config),
         history: history_page_view(history),
         stream_epoch: stream_epoch.clone(),
         last_seq: *last_seq,
         resumed_from: None,
         pending_approval: pending_approval.as_ref().map(approval_view),
         pending_question: pending_question.as_ref().map(question_request_view),
-        usage: *usage,
-        last_run: last_run.clone(),
+        usage: usage_view(usage),
+        last_run: last_run.as_ref().map(run_ended_view),
     }
 }
 
@@ -203,7 +214,7 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
         session_id: session_id.clone(),
         folder: folder.clone(),
         roster: roster_view(roster),
-        queued_inputs: queued_inputs.clone(),
+        queued_inputs: queued_inputs.iter().map(queued_input_view).collect(),
         tools_generation: *tools_generation,
         main_agent: agent_view(main_agent),
     }
@@ -261,8 +272,8 @@ fn approval_view(request: &wem_agent::agent::runtime::ApprovalRequest) -> Pendin
         tool_name: tool_name.clone(),
         args: args.clone(),
         message: message.clone(),
-        reason: reason.clone(),
-        suggestions: suggestions.clone(),
+        reason: decision_reason_view(reason),
+        suggestions: suggestions.iter().map(rule_update_view).collect(),
     }
 }
 
@@ -445,6 +456,311 @@ pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
         output: output.unwrap_or_default().to_string(),
         has_output: output.is_some(),
     }
+}
+
+// ─── 身份、配置、运行事实与权限 ─────────────────────────────────
+
+pub(crate) fn agent_kind_view(kind: wem_agent::agent::identity::AgentKind) -> AgentKind {
+    match kind {
+        wem_agent::agent::identity::AgentKind::Main => AgentKind::Main,
+        wem_agent::agent::identity::AgentKind::Sub => AgentKind::Sub,
+    }
+}
+
+fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunState {
+    match state {
+        wem_agent::agent::runtime::AgentRunState::Idle => AgentRunState::Idle,
+        wem_agent::agent::runtime::AgentRunState::Running => AgentRunState::Running,
+        wem_agent::agent::runtime::AgentRunState::WaitingForUser => AgentRunState::WaitingForUser,
+        wem_agent::agent::runtime::AgentRunState::Settled => AgentRunState::Settled,
+        wem_agent::agent::runtime::AgentRunState::Error => AgentRunState::Error,
+    }
+}
+
+fn agent_config_view(config: &wem_agent::agent::runtime::AgentConfig) -> AgentConfig {
+    let wem_agent::agent::runtime::AgentConfig {
+        model,
+        temperature,
+        allowed_tools,
+        system_prompt_override,
+        working_dir,
+        context_policy,
+        is_global,
+        thinking,
+        fallback_model,
+        budget_tokens,
+        enabled_sources,
+    } = config;
+    AgentConfig {
+        model: model.clone(),
+        temperature: *temperature,
+        allowed_tools: allowed_tools.clone(),
+        system_prompt_override: system_prompt_override.clone(),
+        working_dir: working_dir.clone(),
+        context_policy: context_policy.as_ref().map(context_policy_view),
+        is_global: *is_global,
+        thinking: thinking.clone(),
+        fallback_model: fallback_model.clone(),
+        budget_tokens: *budget_tokens,
+        enabled_sources: enabled_sources.clone(),
+    }
+}
+
+fn context_policy_view(policy: &wem_agent::agent::context::ContextPolicy) -> ContextPolicy {
+    let wem_agent::agent::context::ContextPolicy {
+        compact_threshold,
+        compact_model,
+        compact_keep_tail,
+        compact_max_retries,
+        memory_auto_retrieve,
+        include_environment,
+        tool_schema_budget,
+    } = policy;
+    ContextPolicy {
+        compact_threshold: *compact_threshold,
+        compact_model: compact_model.clone(),
+        compact_keep_tail: *compact_keep_tail,
+        compact_max_retries: *compact_max_retries,
+        memory_auto_retrieve: *memory_auto_retrieve,
+        include_environment: *include_environment,
+        tool_schema_budget: *tool_schema_budget,
+    }
+}
+
+fn run_ended_view(run: &wem_agent::agent::sessions::history::RunEnded) -> RunEnded {
+    let wem_agent::agent::sessions::history::RunEnded { outcome, error, at } = run;
+    RunEnded {
+        outcome: match outcome {
+            wem_agent::agent::sessions::history::RunOutcome::Completed => RunOutcome::Completed,
+            wem_agent::agent::sessions::history::RunOutcome::Cancelled => RunOutcome::Cancelled,
+            wem_agent::agent::sessions::history::RunOutcome::Failed => RunOutcome::Failed,
+        },
+        error: error.clone(),
+        at: at.clone(),
+    }
+}
+
+fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInput {
+    let wem_agent::agent::inbox::QueuedInput { id, text, timing } = input;
+    QueuedInput {
+        id: id.clone(),
+        text: text.clone(),
+        timing: match timing {
+            wem_agent::agent::inbox::DeliveryTiming::NextStep => "next_step",
+            wem_agent::agent::inbox::DeliveryTiming::NextTurn => "next_turn",
+        }
+        .to_string(),
+    }
+}
+
+fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSnapshot {
+    AgentUsageSnapshot {
+        input_tokens: samples.last_usage.input_tokens,
+        output_tokens: samples.last_usage.output_tokens,
+        cached_input_tokens: samples.last_usage.cached_input_tokens,
+        cache_creation_input_tokens: samples.last_usage.cache_creation_input_tokens,
+        context_used: samples.used,
+        context_max: samples.max,
+    }
+}
+
+fn rule_value_view(value: &wem_agent::agent::permission::RuleValue) -> RuleValue {
+    let wem_agent::agent::permission::RuleValue {
+        tool_name,
+        rule_content,
+    } = value;
+    RuleValue {
+        tool_name: tool_name.clone(),
+        rule_content: rule_content.clone(),
+    }
+}
+
+fn rule_source_view(source: wem_agent::agent::permission::RuleSource) -> RuleSource {
+    match source {
+        wem_agent::agent::permission::RuleSource::Global => RuleSource::Global,
+        wem_agent::agent::permission::RuleSource::Folder => RuleSource::Folder,
+        wem_agent::agent::permission::RuleSource::Session => RuleSource::Session,
+    }
+}
+
+fn behavior_view(behavior: wem_agent::agent::permission::Behavior) -> Behavior {
+    match behavior {
+        wem_agent::agent::permission::Behavior::Allow => Behavior::Allow,
+        wem_agent::agent::permission::Behavior::Deny => Behavior::Deny,
+        wem_agent::agent::permission::Behavior::Ask => Behavior::Ask,
+    }
+}
+
+fn permission_rule_view(rule: &wem_agent::agent::permission::PermissionRule) -> PermissionRule {
+    let wem_agent::agent::permission::PermissionRule {
+        source,
+        behavior,
+        value,
+    } = rule;
+    PermissionRule {
+        source: rule_source_view(*source),
+        behavior: behavior_view(*behavior),
+        value: rule_value_view(value),
+    }
+}
+
+fn decision_reason_view(reason: &wem_agent::agent::permission::DecisionReason) -> DecisionReason {
+    match reason {
+        wem_agent::agent::permission::DecisionReason::Rule { rule } => DecisionReason::Rule {
+            rule: permission_rule_view(rule),
+        },
+        wem_agent::agent::permission::DecisionReason::SafetyCheck { reason } => {
+            DecisionReason::SafetyCheck {
+                reason: reason.clone(),
+            }
+        }
+        wem_agent::agent::permission::DecisionReason::Bypass => DecisionReason::Bypass,
+        wem_agent::agent::permission::DecisionReason::Default => DecisionReason::Default,
+    }
+}
+
+fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate) -> RuleUpdate {
+    match update {
+        wem_agent::agent::permission::RuleUpdate::AddRules {
+            destination,
+            rules,
+            behavior,
+        } => RuleUpdate::AddRules {
+            destination: rule_source_view(*destination),
+            rules: rules.iter().map(rule_value_view).collect(),
+            behavior: behavior_view(*behavior),
+        },
+        wem_agent::agent::permission::RuleUpdate::RemoveRules {
+            destination,
+            rules,
+            behavior,
+        } => RuleUpdate::RemoveRules {
+            destination: rule_source_view(*destination),
+            rules: rules.iter().map(rule_value_view).collect(),
+            behavior: behavior_view(*behavior),
+        },
+    }
+}
+
+pub(crate) fn permission_snapshot_view(
+    snapshot: &wem_agent::agent::permission::PermissionSnapshot,
+) -> PermissionSnapshot {
+    let wem_agent::agent::permission::PermissionSnapshot { bypass, rules } = snapshot;
+    PermissionSnapshot {
+        bypass: *bypass,
+        rules: rules.iter().map(permission_rule_view).collect(),
+    }
+}
+
+pub(crate) fn rewind_point_view(point: &wem_agent::agent::sessions::RewindPoint) -> RewindPoint {
+    let wem_agent::agent::sessions::RewindPoint {
+        id,
+        kind,
+        created_at,
+        label,
+        snapshot_point,
+        files,
+    } = point;
+    RewindPoint {
+        id: id.clone(),
+        kind: match kind {
+            wem_agent::agent::sessions::RewindPointKind::UserMessage => {
+                RewindPointKind::UserMessage
+            }
+            wem_agent::agent::sessions::RewindPointKind::AssistantMessage => {
+                RewindPointKind::AssistantMessage
+            }
+        },
+        created_at: created_at.clone(),
+        label: label.clone(),
+        snapshot_point: snapshot_point.clone(),
+        files: files.clone(),
+    }
+}
+
+// ─── 请求方向：线上词汇 → 内核词汇 ──────────────────────────────
+
+pub(crate) fn agent_config_from_request(
+    request: CreateSessionRequest,
+) -> wem_agent::agent::runtime::AgentConfig {
+    let CreateSessionRequest {
+        model,
+        temperature,
+        system_prompt,
+        folder,
+        allowed_tools,
+        global,
+        thinking,
+        enabled_sources,
+    } = request;
+    let mut config = wem_agent::agent::runtime::AgentConfig::default();
+    if let Some(model) = model {
+        config.model = model;
+    }
+    if let Some(temperature) = temperature {
+        config.temperature = temperature;
+    }
+    if let Some(prompt) = system_prompt {
+        config.system_prompt_override = (!prompt.is_empty()).then_some(prompt);
+    }
+    if let Some(folder) = folder {
+        config.working_dir = std::path::PathBuf::from(folder);
+    }
+    if let Some(tools) = allowed_tools {
+        config.allowed_tools = tools;
+    }
+    if global.unwrap_or(false) {
+        config.is_global = true;
+    }
+    if let Some(thinking) = thinking {
+        config.thinking = (!thinking.is_empty()).then_some(thinking);
+    }
+    if let Some(sources) = enabled_sources {
+        config.enabled_sources = sources;
+    }
+    config
+}
+
+pub(crate) fn delivery_timing(
+    mode: wem_protocol::wire::agent::run::DeliveryMode,
+) -> wem_agent::agent::inbox::DeliveryTiming {
+    match mode {
+        wem_protocol::wire::agent::run::DeliveryMode::Steer => {
+            wem_agent::agent::inbox::DeliveryTiming::NextStep
+        }
+        wem_protocol::wire::agent::run::DeliveryMode::FollowUp => {
+            wem_agent::agent::inbox::DeliveryTiming::NextTurn
+        }
+    }
+}
+
+pub(crate) fn approval_decision(
+    decision: ApprovalDecision,
+) -> wem_agent::agent::permission::ApprovalDecision {
+    use wem_agent::agent::permission::ApprovalDecision as Kernel;
+    let rule = |value: wem_protocol::wire::agent::permission::RuleValue| {
+        let wem_protocol::wire::agent::permission::RuleValue {
+            tool_name,
+            rule_content,
+        } = value;
+        wem_agent::agent::permission::RuleValue {
+            tool_name,
+            rule_content,
+        }
+    };
+    match decision {
+        ApprovalDecision::AllowOnce => Kernel::AllowOnce,
+        ApprovalDecision::AllowAlways { rule: value } => Kernel::AllowAlways { rule: rule(value) },
+        ApprovalDecision::Deny => Kernel::Deny,
+        ApprovalDecision::DenyAlways { rule: value } => Kernel::DenyAlways { rule: rule(value) },
+    }
+}
+
+pub(crate) fn user_context(
+    context: wem_protocol::wire::agent::context::UserContext,
+) -> wem_agent::agent::context::UserContext {
+    let wem_protocol::wire::agent::context::UserContext { ide_context } = context;
+    wem_agent::agent::context::UserContext { ide_context }
 }
 
 fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntry {

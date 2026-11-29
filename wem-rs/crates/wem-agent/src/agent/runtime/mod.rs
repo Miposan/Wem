@@ -12,13 +12,15 @@
 
 pub mod agent;
 pub mod checkpoint;
+pub mod config;
 pub mod loop_runner;
 pub mod resources;
 pub mod tool_executor;
 
 pub(crate) use agent::RuntimeDeps;
 pub use agent::{
-    AgentRuntime, ApprovalRequest, Delivered, Delivery, DeliveryTiming, DoneCallback,
+    AgentRunState, AgentRuntime, ApprovalRequest, Delivered, Delivery, DoneCallback,
     PendingInteraction, PendingMessage, QuestionRequest, RunCompletion, RunHandle, WorkLease,
 };
+pub use config::AgentConfig;
 pub use resources::ExecutionResources;

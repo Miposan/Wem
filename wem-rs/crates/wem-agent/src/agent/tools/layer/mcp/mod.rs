@@ -33,4 +33,4 @@ mod registry;
 mod resources;
 mod transport;
 
-pub use registry::McpRegistry;
+pub use registry::{McpRegistry, McpServerConfig};

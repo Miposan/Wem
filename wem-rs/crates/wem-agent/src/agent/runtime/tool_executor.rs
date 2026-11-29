@@ -16,9 +16,9 @@ use tokio::sync::Mutex;
 use super::loop_runner::{AgentLoop, MAX_TOOL_CONCURRENCY, PendingToolCall};
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::events::AgentUpdate;
+use crate::agent::permission::{ApprovalDecision, DecisionReason};
 use crate::agent::question::{Question, QuestionReply, QuestionResolution};
-use wem_protocol::wire::agent::event::AgentRunState;
-use wem_protocol::wire::agent::permission::{ApprovalDecision, DecisionReason};
+use crate::agent::runtime::AgentRunState;
 
 use super::agent::{ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::permission::Decision;
@@ -329,7 +329,7 @@ impl AgentLoop {
             });
             let pre = hooks
                 .run(
-                    wem_protocol::settings::HookEvent::PreToolUse,
+                    crate::agent::hooks::HookEvent::PreToolUse,
                     Some(&ready.call.name),
                     &payload,
                 )
@@ -625,7 +625,7 @@ impl AgentLoop {
         });
         let post = hooks
             .run(
-                wem_protocol::settings::HookEvent::PostToolUse,
+                crate::agent::hooks::HookEvent::PostToolUse,
                 Some(name),
                 &post_payload,
             )

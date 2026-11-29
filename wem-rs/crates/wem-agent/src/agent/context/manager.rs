@@ -6,10 +6,9 @@
 
 use std::sync::Arc;
 
+use crate::agent::context::ContextPolicy;
 use crate::agent::ledger::LedgerMessage;
-use wem_protocol::settings::ContextPolicy;
-use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::context::UserContext;
+use crate::agent::runtime::config::AgentConfig;
 use wem_provider::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
@@ -186,6 +185,15 @@ pub(crate) struct CompactState {
     summary_request: Option<compact::SummaryRequest>,
 }
 
+/// 客户端传递的用户当前状态，注入到 system prompt（环境层的来源）。
+/// 随子 agent 的 fork 快照序列化（SubAgentCheckpoint），所以带 serde
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct UserContext {
+    /// IDE 集成上下文（客户端采集的原始终端/编辑器状态文本，进环境层）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ide_context: Option<String>,
+}
+
 /// 已生成、待 step 边界应用的压缩结果。任务 ID 与结果绑定，
 /// 消费时再与当前代际核对，避免旧任务覆盖清空/回退后的状态。
 struct PendingCompact {
@@ -218,7 +226,7 @@ pub(crate) struct ContextManager {
     agent_roster: String,
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
     /// AgentRuntime——它是环境信息，与组装同域）
-    user_context: wem_protocol::wire::agent::context::UserContext,
+    user_context: UserContext,
     /// 文件夹说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
     /// 之后组装热路径不再做文件 IO（说明书在会话期视作稳定）
     folder_doc: Option<String>,
@@ -262,7 +270,7 @@ impl ContextManager {
             env_baselined_at: None,
             env_rebaseline_pending: false,
             agent_roster: String::new(),
-            user_context: wem_protocol::wire::agent::context::UserContext::default(),
+            user_context: crate::agent::context::UserContext::default(),
             folder_doc: None,
 
             turn_model: None,
@@ -284,15 +292,12 @@ impl ContextManager {
     }
 
     /// 用户上下文（loop 组装读；环境层来源）
-    pub(crate) fn user_context(&self) -> &wem_protocol::wire::agent::context::UserContext {
+    pub(crate) fn user_context(&self) -> &crate::agent::context::UserContext {
         &self.user_context
     }
 
     /// 更新用户上下文（update_context RPC 写这里）
-    pub(crate) fn set_user_context(
-        &mut self,
-        ctx: wem_protocol::wire::agent::context::UserContext,
-    ) {
+    pub(crate) fn set_user_context(&mut self, ctx: crate::agent::context::UserContext) {
         self.user_context = ctx;
     }
 

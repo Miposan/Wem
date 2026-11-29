@@ -18,8 +18,8 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use crate::content::ContentBlock;
+use crate::endpoint::normalize_model;
 use crate::role::Role;
-use wem_protocol::settings::normalize_model;
 
 use crate::message::ProviderMessage;
 use crate::usage::Usage;

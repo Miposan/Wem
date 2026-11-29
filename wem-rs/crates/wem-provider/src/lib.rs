@@ -6,6 +6,7 @@
 //! - anthropic_client — Anthropic Messages（WireApi::AnthropicMessages）：Claude
 //!
 //! 其余文件各管一件事：
+//! - endpoint — 端点声明（provider 的输入词汇：协议族、模型条目、端点本身）
 //! - content — 内部的内容块与工具结果引用（内核记历史、三种 wire 投影都用它）
 //! - role — 发给模型时这条内容算谁的
 //! - types — 共享类型（流式事件、Provider trait、错误、构造参数）
@@ -26,6 +27,7 @@ pub mod anthropic_client;
 pub mod chat_client;
 pub mod content;
 pub mod discovery;
+pub mod endpoint;
 pub mod factory;
 pub mod http;
 pub mod message;
@@ -39,6 +41,7 @@ pub mod types;
 mod usage;
 
 pub use content::{ContentBlock, ToolArtifactRef};
+pub use endpoint::{ModelInfo, ProviderInfo, WireApi, normalize_model};
 pub use factory::build_provider;
 pub use message::ProviderMessage;
 pub use registry::ModelRegistry;

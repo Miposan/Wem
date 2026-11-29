@@ -33,15 +33,15 @@ struct ProbeProvider {
 fn resolve_probe_provider(
     form: &ProbeProvider,
     saved: &[wem_protocol::settings::ProviderInfo],
-) -> wem_protocol::settings::ProviderInfo {
+) -> wem_provider::ProviderInfo {
     let mut info = saved
         .iter()
         .find(|i| i.id == form.id)
-        .cloned()
-        .unwrap_or_else(|| wem_protocol::settings::ProviderInfo::blank(&form.id));
+        .map(crate::config::kernel::provider)
+        .unwrap_or_else(|| wem_provider::ProviderInfo::blank(&form.id));
     info.id = form.id.clone();
     info.base_url = form.base_url.clone();
-    info.wire = form.wire;
+    info.wire = crate::config::kernel::wire_api(form.wire);
     match form.api_key.as_deref() {
         Some(k) if crate::config::validate::is_masked_key(k) => {}
         Some(k) if !k.is_empty() => info.api_key = Some(k.to_string()),
@@ -223,6 +223,7 @@ mod tests {
 
     #[test]
     fn resolve_probe_provider_merges_form_and_saved() {
+        // 基底就是配置文件里的那条端点声明（形状归 wem-protocol）
         use wem_protocol::settings::ProviderInfo;
         let saved = vec![ProviderInfo {
             base_url: "https://saved.example.com".into(),

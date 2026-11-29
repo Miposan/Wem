@@ -135,7 +135,7 @@ impl std::fmt::Debug for AgentEventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::wire::agent::run::RunOutcome;
+    use crate::agent::sessions::history::RunOutcome;
 
     #[tokio::test]
     async fn stream_is_isolated_and_sequenced() {

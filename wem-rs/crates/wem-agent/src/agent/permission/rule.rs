@@ -14,7 +14,67 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::Glob;
 
-use wem_protocol::wire::agent::permission::RuleValue;
+use serde::{Deserialize, Serialize};
+
+// ─── 规则的词 ─────────────────────────────────────────────────
+
+/// 规则行为 — allow / deny / ask
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Behavior {
+    Allow,
+    Deny,
+    Ask,
+}
+
+/// 规则来源 — 决定优先级与落盘位置。优先级：Session > Folder > Global
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RuleSource {
+    Global,
+    Folder,
+    Session,
+}
+
+impl RuleSource {
+    pub fn priority(self) -> u8 {
+        match self {
+            Self::Global => 0,
+            Self::Folder => 1,
+            Self::Session => 2,
+        }
+    }
+}
+
+/// 规则值 — ToolName 或 ToolName(content)
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RuleValue {
+    pub tool_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_content: Option<String>,
+}
+
+impl RuleValue {
+    pub fn tool(name: impl Into<String>) -> Self {
+        Self {
+            tool_name: name.into(),
+            rule_content: None,
+        }
+    }
+
+    pub fn with_content(name: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            tool_name: name.into(),
+            rule_content: Some(content.into()),
+        }
+    }
+}
+
+/// 一条完整规则
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRule {
+    pub source: RuleSource,
+    pub behavior: Behavior,
+    pub value: RuleValue,
+}
 
 // ─── 规则字符串解析（对照 permissionRuleValueFromString）────────
 

@@ -13,19 +13,33 @@ use wem_agent::agent::ledger::LedgerMessage;
 use wem_agent::agent::question::Question;
 use wem_agent::agent::sessions::history::{HistoryEntry, HistoryPage};
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
+use wem_protocol::settings::ContextPolicy;
+use wem_protocol::wire::agent::audio::{ActiveBackend, AudioStatus, TranscribeSegment};
+use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::context::{
     CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
     ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextUsageSample,
 };
-use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
+use wem_protocol::wire::agent::files::FileEntry;
+use wem_protocol::wire::agent::kind::AgentKind;
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
+use wem_protocol::wire::agent::permission::{
+    Behavior, DecisionReason, PermissionRule, PermissionSnapshot, RuleSource, RuleUpdate, RuleValue,
+};
+use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
+use wem_protocol::wire::agent::run::{
+    DeliveryMode, InboundSource, QueuedInput, RunEnded, RunOutcome,
+};
 use wem_protocol::wire::agent::session::{
     RosterEntry, SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary,
 };
+use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
 use wem_protocol::wire::agent::snapshot::{
     AgentHistoryEntry, AgentHistoryPage, AgentSnapshot, TaskOutputResult,
 };
 use wem_protocol::wire::agent::stats::StatsSnapshot;
+use wem_protocol::wire::folder_info::FolderSummary;
 use wem_protocol::{ContentBlock, Message, MessageKind, MessageSender, ToolArtifactRef};
 
 // ─── 消息 ───────────────────────────────────────────────────────
@@ -172,7 +186,7 @@ fn history_entry_view(entry: &HistoryEntry) -> AgentHistoryEntry {
         },
         HistoryEntry::RunEnded { seq, run } => AgentHistoryEntry::RunEnded {
             seq: *seq,
-            run: run.clone(),
+            run: run_ended_view(run),
         },
     }
 }
@@ -200,12 +214,12 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
     AgentSnapshot {
         session_id: session_id.clone(),
         agent_id: agent_id.clone(),
-        kind: *kind,
+        kind: agent_kind_view(*kind),
         parent: parent.clone(),
         name: name.clone(),
         summary: summary.clone(),
-        run_state: *run_state,
-        config: config.clone(),
+        run_state: run_state.map(run_state_view),
+        config: agent_config_view(config),
         history: history_page_view(history),
         stream_epoch: stream_epoch.clone(),
         last_seq: *last_seq,
@@ -213,8 +227,8 @@ pub(crate) fn agent_view(view: &AgentView) -> AgentSnapshot {
         resumed_from: None,
         pending_approval: pending_approval.as_ref().map(approval_view),
         pending_question: pending_question.as_ref().map(question_request_view),
-        usage: *usage,
-        last_run: last_run.clone(),
+        usage: usage_view(usage),
+        last_run: last_run.as_ref().map(run_ended_view),
     }
 }
 
@@ -231,7 +245,7 @@ pub(crate) fn session_view(view: &SessionView) -> SessionSnapshot {
         session_id: session_id.clone(),
         folder: folder.clone(),
         roster: roster_view(roster),
-        queued_inputs: queued_inputs.clone(),
+        queued_inputs: queued_inputs.iter().map(queued_input_view).collect(),
         tools_generation: *tools_generation,
         main_agent: agent_view(main_agent),
     }
@@ -290,7 +304,7 @@ pub(crate) fn session_metadata_view(metadata: &SessionMetadata) -> SessionMetada
     SessionMetadataNotification {
         session_id: session_id.clone(),
         roster: roster_view(roster),
-        queued_inputs: queued_inputs.clone(),
+        queued_inputs: queued_inputs.iter().map(queued_input_view).collect(),
         tools_generation: *tools_generation,
     }
 }
@@ -311,8 +325,8 @@ fn approval_view(request: &wem_agent::agent::runtime::ApprovalRequest) -> Pendin
         tool_name: tool_name.clone(),
         args: args.clone(),
         message: message.clone(),
-        reason: reason.clone(),
-        suggestions: suggestions.clone(),
+        reason: decision_reason_view(reason),
+        suggestions: suggestions.iter().map(rule_update_view).collect(),
     }
 }
 
@@ -543,6 +557,344 @@ pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
     TaskOutputResult {
         output: output.unwrap_or_default().to_string(),
         has_output: output.is_some(),
+    }
+}
+
+// ─── 身份、配置与运行事实 ───────────────────────────────────────
+
+/// 角色两档一一对应
+pub(crate) fn agent_kind_view(kind: wem_agent::agent::identity::AgentKind) -> AgentKind {
+    match kind {
+        wem_agent::agent::identity::AgentKind::Main => AgentKind::Main,
+        wem_agent::agent::identity::AgentKind::Sub => AgentKind::Sub,
+    }
+}
+
+/// 运行状态五档一一对应
+pub(crate) fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunState {
+    match state {
+        wem_agent::agent::runtime::AgentRunState::Idle => AgentRunState::Idle,
+        wem_agent::agent::runtime::AgentRunState::Running => AgentRunState::Running,
+        wem_agent::agent::runtime::AgentRunState::WaitingForUser => AgentRunState::WaitingForUser,
+        wem_agent::agent::runtime::AgentRunState::Settled => AgentRunState::Settled,
+        wem_agent::agent::runtime::AgentRunState::Error => AgentRunState::Error,
+    }
+}
+
+/// 一个 agent 的能力配置 → 线上配置：十一个字段一一对应
+pub(crate) fn agent_config_view(config: &wem_agent::agent::runtime::AgentConfig) -> AgentConfig {
+    let wem_agent::agent::runtime::AgentConfig {
+        model,
+        temperature,
+        allowed_tools,
+        system_prompt_override,
+        working_dir,
+        context_policy,
+        is_global,
+        thinking,
+        fallback_model,
+        budget_tokens,
+        enabled_sources,
+    } = config;
+    AgentConfig {
+        model: model.clone(),
+        temperature: *temperature,
+        allowed_tools: allowed_tools.clone(),
+        system_prompt_override: system_prompt_override.clone(),
+        working_dir: working_dir.clone(),
+        context_policy: context_policy.as_ref().map(context_policy_view),
+        is_global: *is_global,
+        thinking: thinking.clone(),
+        fallback_model: fallback_model.clone(),
+        budget_tokens: *budget_tokens,
+        enabled_sources: enabled_sources.clone(),
+    }
+}
+
+/// 上下文策略 → 线上策略：七个字段一一对应
+pub(crate) fn context_policy_view(
+    policy: &wem_agent::agent::context::ContextPolicy,
+) -> ContextPolicy {
+    let wem_agent::agent::context::ContextPolicy {
+        compact_threshold,
+        compact_model,
+        compact_keep_tail,
+        compact_max_retries,
+        memory_auto_retrieve,
+        include_environment,
+        tool_schema_budget,
+    } = policy;
+    ContextPolicy {
+        compact_threshold: *compact_threshold,
+        compact_model: compact_model.clone(),
+        compact_keep_tail: *compact_keep_tail,
+        compact_max_retries: *compact_max_retries,
+        memory_auto_retrieve: *memory_auto_retrieve,
+        include_environment: *include_environment,
+        tool_schema_budget: *tool_schema_budget,
+    }
+}
+
+/// 一次 Run 的终态事实：三个字段一一对应
+pub(crate) fn run_ended_view(run: &wem_agent::agent::sessions::history::RunEnded) -> RunEnded {
+    let wem_agent::agent::sessions::history::RunEnded { outcome, error, at } = run;
+    RunEnded {
+        outcome: run_outcome_view(*outcome),
+        error: error.clone(),
+        at: at.clone(),
+    }
+}
+
+/// 终态三档一一对应
+pub(crate) fn run_outcome_view(
+    outcome: wem_agent::agent::sessions::history::RunOutcome,
+) -> RunOutcome {
+    match outcome {
+        wem_agent::agent::sessions::history::RunOutcome::Completed => RunOutcome::Completed,
+        wem_agent::agent::sessions::history::RunOutcome::Cancelled => RunOutcome::Cancelled,
+        wem_agent::agent::sessions::history::RunOutcome::Failed => RunOutcome::Failed,
+    }
+}
+
+/// 排队输入 → 线上条目：档位在线上是那两个字符串（接口形状的约定），内核用枚举
+pub(crate) fn queued_input_view(input: &wem_agent::agent::inbox::QueuedInput) -> QueuedInput {
+    let wem_agent::agent::inbox::QueuedInput { id, text, timing } = input;
+    QueuedInput {
+        id: id.clone(),
+        text: text.clone(),
+        timing: match timing {
+            wem_agent::agent::inbox::DeliveryTiming::NextStep => "next_step",
+            wem_agent::agent::inbox::DeliveryTiming::NextTurn => "next_turn",
+        }
+        .to_string(),
+    }
+}
+
+/// 投递档位两档一一对应
+pub(crate) fn delivery_mode_view(timing: wem_agent::agent::inbox::DeliveryTiming) -> DeliveryMode {
+    match timing {
+        wem_agent::agent::inbox::DeliveryTiming::NextStep => DeliveryMode::Steer,
+        wem_agent::agent::inbox::DeliveryTiming::NextTurn => DeliveryMode::FollowUp,
+    }
+}
+
+/// 入站来源六档一一对应
+pub(crate) fn inbound_source_view(
+    source: &wem_agent::agent::inbox::InboundSource,
+) -> InboundSource {
+    match source {
+        wem_agent::agent::inbox::InboundSource::User => InboundSource::User,
+        wem_agent::agent::inbox::InboundSource::Task { id } => {
+            InboundSource::Task { id: id.clone() }
+        }
+        wem_agent::agent::inbox::InboundSource::TaskProgress { id } => {
+            InboundSource::TaskProgress { id: id.clone() }
+        }
+        wem_agent::agent::inbox::InboundSource::SubAgent { id, name } => InboundSource::SubAgent {
+            id: id.clone(),
+            name: name.clone(),
+        },
+        wem_agent::agent::inbox::InboundSource::Timer => InboundSource::Timer,
+        wem_agent::agent::inbox::InboundSource::System => InboundSource::System,
+    }
+}
+
+/// 用量观测 → 线上快照：只出六个数。分账与采样历史在 ContextSnapshot 与
+/// Usage 事件里各有一份归属，快照不带它们
+pub(crate) fn usage_view(samples: &wem_agent::agent::context::UsageSamples) -> AgentUsageSnapshot {
+    AgentUsageSnapshot {
+        input_tokens: samples.last_usage.input_tokens,
+        output_tokens: samples.last_usage.output_tokens,
+        cached_input_tokens: samples.last_usage.cached_input_tokens,
+        cache_creation_input_tokens: samples.last_usage.cache_creation_input_tokens,
+        context_used: samples.used,
+        context_max: samples.max,
+    }
+}
+
+// ─── 权限 ───────────────────────────────────────────────────────
+
+/// 权限快照：免打扰开关 + 规则列表，逐条翻
+pub(crate) fn permission_snapshot_view(
+    snapshot: &wem_agent::agent::permission::PermissionSnapshot,
+) -> PermissionSnapshot {
+    let wem_agent::agent::permission::PermissionSnapshot { bypass, rules } = snapshot;
+    PermissionSnapshot {
+        bypass: *bypass,
+        rules: rules.iter().map(permission_rule_view).collect(),
+    }
+}
+
+fn permission_rule_view(rule: &wem_agent::agent::permission::PermissionRule) -> PermissionRule {
+    let wem_agent::agent::permission::PermissionRule {
+        source,
+        behavior,
+        value,
+    } = rule;
+    PermissionRule {
+        source: rule_source_view(*source),
+        behavior: behavior_view(*behavior),
+        value: rule_value_view(value),
+    }
+}
+
+fn rule_value_view(value: &wem_agent::agent::permission::RuleValue) -> RuleValue {
+    let wem_agent::agent::permission::RuleValue {
+        tool_name,
+        rule_content,
+    } = value;
+    RuleValue {
+        tool_name: tool_name.clone(),
+        rule_content: rule_content.clone(),
+    }
+}
+
+fn rule_source_view(source: wem_agent::agent::permission::RuleSource) -> RuleSource {
+    match source {
+        wem_agent::agent::permission::RuleSource::Global => RuleSource::Global,
+        wem_agent::agent::permission::RuleSource::Folder => RuleSource::Folder,
+        wem_agent::agent::permission::RuleSource::Session => RuleSource::Session,
+    }
+}
+
+fn behavior_view(behavior: wem_agent::agent::permission::Behavior) -> Behavior {
+    match behavior {
+        wem_agent::agent::permission::Behavior::Allow => Behavior::Allow,
+        wem_agent::agent::permission::Behavior::Deny => Behavior::Deny,
+        wem_agent::agent::permission::Behavior::Ask => Behavior::Ask,
+    }
+}
+
+/// 决策原因四档一一对应
+pub(crate) fn decision_reason_view(
+    reason: &wem_agent::agent::permission::DecisionReason,
+) -> DecisionReason {
+    match reason {
+        wem_agent::agent::permission::DecisionReason::Rule { rule } => DecisionReason::Rule {
+            rule: permission_rule_view(rule),
+        },
+        wem_agent::agent::permission::DecisionReason::SafetyCheck { reason } => {
+            DecisionReason::SafetyCheck {
+                reason: reason.clone(),
+            }
+        }
+        wem_agent::agent::permission::DecisionReason::Bypass => DecisionReason::Bypass,
+        wem_agent::agent::permission::DecisionReason::Default => DecisionReason::Default,
+    }
+}
+
+/// 规则变更两档一一对应
+pub(crate) fn rule_update_view(update: &wem_agent::agent::permission::RuleUpdate) -> RuleUpdate {
+    match update {
+        wem_agent::agent::permission::RuleUpdate::AddRules {
+            destination,
+            rules,
+            behavior,
+        } => RuleUpdate::AddRules {
+            destination: rule_source_view(*destination),
+            rules: rules.iter().map(rule_value_view).collect(),
+            behavior: behavior_view(*behavior),
+        },
+        wem_agent::agent::permission::RuleUpdate::RemoveRules {
+            destination,
+            rules,
+            behavior,
+        } => RuleUpdate::RemoveRules {
+            destination: rule_source_view(*destination),
+            rules: rules.iter().map(rule_value_view).collect(),
+            behavior: behavior_view(*behavior),
+        },
+    }
+}
+
+// ─── 工作目录内容、回退点与文件夹 ───────────────────────────────
+
+/// 语音后端状态 → 线上形状：生效后端逐档翻，本地就绪原样带走
+pub(crate) fn audio_status_view(status: &wem_agent::audio::AudioStatus) -> AudioStatus {
+    AudioStatus {
+        active: status.active.as_ref().map(|active| ActiveBackend {
+            id: active.id.clone(),
+            wire: match active.wire {
+                wem_agent::audio::AudioBackend::Openai => {
+                    wem_protocol::settings::AudioBackend::Openai
+                }
+                wem_agent::audio::AudioBackend::Local => {
+                    wem_protocol::settings::AudioBackend::Local
+                }
+            },
+        }),
+        local_ready: status.local_ready,
+        local_model: status.local_model.clone(),
+    }
+}
+
+/// 转写分段 → 线上段：两个字段一一对应
+pub(crate) fn transcribe_segment_view(
+    segment: &wem_agent::audio::TranscribeSegment,
+) -> TranscribeSegment {
+    let wem_agent::audio::TranscribeSegment { speaker, text } = segment;
+    TranscribeSegment {
+        speaker: *speaker,
+        text: text.clone(),
+    }
+}
+
+/// 目录里的一项：四个字段一一对应
+pub(crate) fn file_entry_view(entry: &wem_agent::agent::sessions::FileEntry) -> FileEntry {
+    let wem_agent::agent::sessions::FileEntry {
+        name,
+        path,
+        is_directory,
+        is_file,
+    } = entry;
+    FileEntry {
+        name: name.clone(),
+        path: path.clone(),
+        is_directory: *is_directory,
+        is_file: *is_file,
+    }
+}
+
+/// 回退点：六个字段一一对应
+pub(crate) fn rewind_point_view(point: &wem_agent::agent::sessions::RewindPoint) -> RewindPoint {
+    let wem_agent::agent::sessions::RewindPoint {
+        id,
+        kind,
+        created_at,
+        label,
+        snapshot_point,
+        files,
+    } = point;
+    RewindPoint {
+        id: id.clone(),
+        kind: match kind {
+            wem_agent::agent::sessions::RewindPointKind::UserMessage => {
+                RewindPointKind::UserMessage
+            }
+            wem_agent::agent::sessions::RewindPointKind::AssistantMessage => {
+                RewindPointKind::AssistantMessage
+            }
+        },
+        created_at: created_at.clone(),
+        label: label.clone(),
+        snapshot_point: snapshot_point.clone(),
+        files: files.clone(),
+    }
+}
+
+/// 文件夹汇总行：三个字段一一对应
+pub(crate) fn folder_summary_view(
+    summary: &wem_agent::agent::sessions::FolderSummary,
+) -> FolderSummary {
+    let wem_agent::agent::sessions::FolderSummary {
+        folder,
+        session_count,
+        last_active,
+    } = summary;
+    FolderSummary {
+        folder: folder.clone(),
+        session_count: *session_count,
+        last_active: last_active.clone(),
     }
 }
 

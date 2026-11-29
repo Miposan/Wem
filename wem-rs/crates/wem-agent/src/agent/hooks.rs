@@ -15,7 +15,38 @@
 
 use std::collections::HashMap;
 
-use wem_protocol::settings::{HookConfig, HookEvent};
+/// Hook 事件类型（对标 Claude Code HookEvent）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HookEvent {
+    /// 工具执行前（可阻止 / 强制询问）
+    PreToolUse,
+    /// 工具执行后（stdout 回灌模型——「改完自动检查」通道）
+    PostToolUse,
+    /// 模型想结束运行（block = 强制继续——测试闸门；连续 3 次 deny 后放行防锁死）
+    Stop,
+}
+
+impl HookEvent {
+    /// 该事件是否把关（结论决定这次调用跑不跑）。
+    ///
+    /// 只有 PreToolUse 是把关点：hook 失败或超时时按拒绝处理——检查没跑成，
+    /// 就证明不了这次调用可放行，放过去等于给挂死的脚本留一个静默绕过口。
+    /// 其余事件旁听（回灌检查输出、要求继续），失败或超时按放行处理：它们缺的
+    /// 只是附加信息，不改变任何权限结论，不该因此卡死工具批次或运行收尾
+    pub fn gates_execution(self) -> bool {
+        matches!(self, Self::PreToolUse)
+    }
+}
+
+/// 单条 Hook 配置（内核要用的那一份；配置文件形状在 wem-protocol 的 settings/hooks）
+#[derive(Debug, Clone)]
+pub struct HookConfig {
+    pub event: HookEvent,
+    /// 要执行的命令（stdin 收 JSON payload）
+    pub command: String,
+    /// 工具名匹配（PreToolUse/PostToolUse 用，如 "shell_exec"、"file_*"），None = 全部
+    pub matcher: Option<String>,
+}
 
 /// 单个 hook 的超时（脚本挂死的防线）
 const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);

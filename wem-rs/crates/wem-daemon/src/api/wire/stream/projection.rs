@@ -17,7 +17,10 @@ use wem_provider::Usage;
 
 use super::sink::{SendOutcome, WsSink, notify};
 use crate::api::wire::projection::user_question_view;
-use crate::api::wire::projection::{compact_view, kind_view, session_metadata_view};
+use crate::api::wire::projection::{
+    compact_view, decision_reason_view, delivery_mode_view, inbound_source_view, kind_view,
+    rule_update_view, run_outcome_view, session_metadata_view,
+};
 use crate::knowledge::{Knowledge, KnowledgeEvent};
 
 // ─── 单条通知的形状 ─────────────────────────────────────────────
@@ -84,12 +87,12 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
         } => AgentEvent::InputQueued {
             id: id.clone(),
             text: text.clone(),
-            source: source.clone(),
-            delivery: *delivery,
+            source: inbound_source_view(source),
+            delivery: delivery_mode_view(*delivery),
         },
         AgentUpdate::InputClaimed { id, source } => AgentEvent::InputClaimed {
             id: id.clone(),
-            source: source.clone(),
+            source: inbound_source_view(source),
         },
         AgentUpdate::ToolCallBegin { id, name, args } => AgentEvent::ToolCallBegin {
             id: id.clone(),
@@ -123,8 +126,8 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
             tool_name: tool_name.clone(),
             args: args.clone(),
             message: message.clone(),
-            reason: reason.clone(),
-            suggestions: suggestions.clone(),
+            reason: decision_reason_view(reason),
+            suggestions: suggestions.iter().map(rule_update_view).collect(),
         },
         // 线上用 0 表示「不限圈数」：循环不设步数上限这件事，走这个既有约定出去
         AgentUpdate::StepProgress { step } => AgentEvent::StepProgress {
@@ -159,7 +162,9 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
             auto_resolution_ms: *auto_resolution_ms,
         },
         AgentUpdate::LoopEnd => AgentEvent::LoopEnd,
-        AgentUpdate::RunSettled { outcome } => AgentEvent::RunSettled { outcome: *outcome },
+        AgentUpdate::RunSettled { outcome } => AgentEvent::RunSettled {
+            outcome: run_outcome_view(*outcome),
+        },
         AgentUpdate::Error { message } => AgentEvent::Error {
             message: message.clone(),
         },
@@ -359,7 +364,7 @@ mod tests {
     async fn metadata_push_is_full_projection() {
         let sessions = SessionRegistry::new();
         let session_id = sessions
-            .create_session(wem_protocol::wire::agent::config::AgentConfig::default())
+            .create_session(wem_agent::agent::runtime::AgentConfig::default())
             .expect("建会话");
         let (sink, mut outbox) = mpsc::channel(4);
         assert!(

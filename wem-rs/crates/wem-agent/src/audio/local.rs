@@ -18,7 +18,7 @@ use sherpa_onnx::{
     VadModelConfig, VoiceActivityDetector,
 };
 
-use wem_protocol::settings::AudioProvider;
+use crate::audio::AudioProvider;
 
 /// silero VAD 滑窗采样数（sherpa 约定：16k 采样率下 512）
 const VAD_WINDOW: usize = 512;
@@ -154,14 +154,14 @@ fn parse_wav_pcm16(bytes: &[u8]) -> Result<Vec<f32>, String> {
 pub(crate) async fn transcribe(
     provider: &AudioProvider,
     wav: &[u8],
-) -> Result<Vec<wem_protocol::wire::agent::audio::TranscribeSegment>, String> {
+) -> Result<Vec<crate::audio::TranscribeSegment>, String> {
     let (model, tokens, vad_path) = resolve_model_files(provider)?;
     let wav_owned = wav.to_vec();
 
     // 模型加载（首次秒级）、WAV 解析（长音频几百毫秒）、VAD 切段、解码
     // 全部在阻塞线程——async 部分只剩文件存在性检查
     tokio::task::spawn_blocking(
-        move || -> Result<Vec<wem_protocol::wire::agent::audio::TranscribeSegment>, String> {
+        move || -> Result<Vec<crate::audio::TranscribeSegment>, String> {
             let recognizer = get_recognizer(model, tokens)?;
             let samples = parse_wav_pcm16(&wav_owned)?;
             if samples.is_empty() {
@@ -213,7 +213,7 @@ pub(crate) async fn transcribe(
                 if let Some(result) = stream.get_result() {
                     let t = result.text.trim();
                     if !t.is_empty() {
-                        out.push(wem_protocol::wire::agent::audio::TranscribeSegment {
+                        out.push(crate::audio::TranscribeSegment {
                             speaker: 0,
                             text: t.to_string(),
                         });
@@ -232,8 +232,7 @@ pub(crate) async fn transcribe(
 fn local_provider(model_name: &str) -> AudioProvider {
     AudioProvider {
         id: String::new(),
-        name: None,
-        wire: wem_protocol::settings::AudioBackend::Local,
+        wire: crate::audio::AudioBackend::Local,
         base_url: String::new(),
         api_key: None,
         env_key: None,
@@ -292,8 +291,7 @@ mod tests {
             .expect("先跑 PowerShell TTS 生成 target/test-zh.wav");
         let provider = AudioProvider {
             id: "local".into(),
-            name: None,
-            wire: wem_protocol::settings::AudioBackend::Local,
+            wire: crate::audio::AudioBackend::Local,
             base_url: String::new(),
             api_key: None,
             env_key: None,

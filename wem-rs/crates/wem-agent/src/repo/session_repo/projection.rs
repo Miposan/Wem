@@ -11,7 +11,7 @@
 
 use rusqlite::{Connection, params};
 
-use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
+use crate::agent::sessions::{RewindPoint, RewindPointKind};
 use wem_provider::ContentBlock;
 
 use crate::agent::ledger::{LedgerMessage, MessageKind};
@@ -665,13 +665,13 @@ pub fn list_session_summaries(
 /// 全局会话（folder 为空串）不参与——文件夹 = 有归属目录的会话活动。
 pub fn list_folders(
     conn: &Connection,
-) -> Result<Vec<wem_protocol::wire::folder_info::FolderSummary>, rusqlite::Error> {
+) -> Result<Vec<crate::agent::sessions::FolderSummary>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT folder, COUNT(*), MAX(updated_at) FROM sessions \
          WHERE folder != '' GROUP BY folder ORDER BY MAX(updated_at) DESC",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(wem_protocol::wire::folder_info::FolderSummary {
+        Ok(crate::agent::sessions::FolderSummary {
             folder: row.get(0)?,
             session_count: row.get::<_, i64>(1)? as u64,
             last_active: row.get(2)?,
@@ -996,8 +996,8 @@ mod tests {
                 "s1",
                 Some("s1"),
                 &HistoryWrite::RunEnded {
-                    run: wem_protocol::wire::agent::run::RunEnded {
-                        outcome: wem_protocol::wire::agent::run::RunOutcome::Completed,
+                    run: crate::agent::sessions::history::RunEnded {
+                        outcome: crate::agent::sessions::history::RunOutcome::Completed,
                         error: None,
                         at: "t".into(),
                     },

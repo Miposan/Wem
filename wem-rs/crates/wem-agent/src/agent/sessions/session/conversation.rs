@@ -10,10 +10,10 @@ use tokio::sync::Mutex;
 use crate::agent::events::AgentUpdate;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::MessageSender;
-use wem_protocol::settings::main_agent_key;
-use wem_protocol::wire::agent::event::AgentRunState;
-use wem_protocol::wire::agent::files::FileEntry;
-use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
+use crate::agent::runtime::AgentRunState;
+use crate::agent::sessions::FileEntry;
+use crate::agent::sessions::{RewindPoint, RewindPointKind};
+use crate::repo::agent_repo::main_agent_key;
 
 use crate::agent::ledger::HistoryWrite;
 use crate::agent::ledger::PersistFn;
@@ -390,11 +390,14 @@ impl Session {
         let agent_config = runtime.lock().await.config.clone();
         let session_model = agent_config.model.clone();
         let compact_model = cm.lock().await.policy().compact_model.clone();
+        let generation = (agent_config.temperature, agent_config.thinking.clone());
         let route = {
             let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
             match compact_model.filter(|m| registry.resolve(m).is_some()) {
-                Some(m) => registry.resolve_route(&m, &agent_config),
-                None => registry.resolve_route(&session_model, &agent_config),
+                Some(m) => registry.resolve_route(&m, generation.0, generation.1.as_deref()),
+                None => {
+                    registry.resolve_route(&session_model, generation.0, generation.1.as_deref())
+                }
             }
         };
         let persist: PersistFn = self
@@ -442,7 +445,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::wire::agent::config::AgentConfig;
+    use crate::agent::runtime::config::AgentConfig;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
@@ -522,7 +525,7 @@ mod tests {
         runtime
             .lock()
             .await
-            .set_state(wem_protocol::wire::agent::event::AgentRunState::Running);
+            .set_state(crate::agent::runtime::AgentRunState::Running);
 
         let session = mgr.get_session(&id).unwrap();
         let err = session

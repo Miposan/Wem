@@ -9,18 +9,25 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use wem_protocol::wire::agent::permission::{ApprovalDecision, DecisionReason, RuleUpdate};
-use wem_protocol::wire::agent::permission::{
-    Behavior, PermissionRule, PermissionSnapshot, RuleSource, RuleValue,
-};
-
 use super::config::{
     LoadedRule, PermissionConfig, PermissionConfigError, folder_config_path, global_config_path,
 };
 use super::danger::confirm_for;
-use super::rule::{command_matches, path_matches};
+use super::decision::{ApprovalDecision, DecisionReason, RuleUpdate};
+use super::rule::{Behavior, PermissionRule, RuleSource, RuleValue, command_matches, path_matches};
 use super::safety::check_path_safety;
 use super::verdict::ToolVerdict;
+
+/// 权限快照（/permissions 展示）：规则 + 免打扰开关一并返回。
+/// bypass 是引擎级状态而非规则，放进同一份快照是为了让界面用一次请求
+/// 就能回答「为什么没问我权限」——分两次取会让两个事实在显示上打架
+#[derive(Debug, Clone)]
+pub struct PermissionSnapshot {
+    /// 免打扰：跳 Ask（ask 规则 / 危险路径 / 危险命令），deny 与 Forbid 仍生效
+    pub bypass: bool,
+    /// 规则快照（deny 组在前，组内 Session > Folder > Global）
+    pub rules: Vec<PermissionRule>,
+}
 
 // ─── 决策输出 ─────────────────────────────────────────────────
 

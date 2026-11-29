@@ -8,9 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use wem_protocol::settings::{ProviderInfo, normalize_model};
-use wem_protocol::wire::agent::config::AgentConfig;
-
+use crate::endpoint::{ProviderInfo, normalize_model};
 use crate::factory::{ProviderBuilder, provider_builder};
 use crate::{Provider, ProviderConfig};
 
@@ -103,10 +101,14 @@ impl ModelRegistry {
 
     /// 为一个 Turn 构造 Provider。模型、温度和思考档位在这里一次性写入
     /// ProviderConfig；该 Provider 随这个 Turn 的生命周期存在。
+    ///
+    /// 生成参数按值收（温度 + 思考档位），不收会话说给模型的那份配置——
+    /// 那是上层的东西，provider 只认自己这一层的输入
     pub fn resolve_route(
         &self,
         model: &str,
-        agent: &AgentConfig,
+        temperature: f32,
+        thinking: Option<&str>,
     ) -> Result<(String, Arc<dyn Provider>), String> {
         let requested = if model.is_empty() {
             self.default_model.as_str()
@@ -116,11 +118,10 @@ impl ModelRegistry {
         let entry = self
             .resolve(model)
             .ok_or_else(|| format!("模型 '{requested}' 未注册（无对应 provider 端点）"))?;
-        let config = entry.config.clone().for_turn(
-            entry.model.clone(),
-            agent.temperature,
-            agent.thinking.as_deref(),
-        );
+        let config = entry
+            .config
+            .clone()
+            .for_turn(entry.model.clone(), temperature, thinking);
         Ok((entry.model.clone(), (self.build)(&config)))
     }
 
@@ -190,7 +191,7 @@ impl ModelRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::settings::ModelInfo;
+    use crate::endpoint::ModelInfo;
 
     fn config() -> ProviderConfig {
         ProviderConfig::default()
@@ -270,13 +271,8 @@ mod tests {
             "deepseek-v4".into(),
         )
         .expect("registry");
-        let agent = AgentConfig {
-            model: "deepseek-v4".into(),
-            ..AgentConfig::default()
-        };
-
         let (model, _) = registry
-            .resolve_route("deepseek-v4", &agent)
+            .resolve_route("deepseek-v4", 0.3, None)
             .expect("route");
         assert_eq!(model, "deepseek-v4[1M]");
         assert_eq!(registry.context_budget("deepseek-v4"), Some(1_000_000));

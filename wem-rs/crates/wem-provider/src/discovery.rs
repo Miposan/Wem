@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use wem_protocol::settings::{ProviderInfo, WireApi};
+use crate::endpoint::{ProviderInfo, WireApi};
 
 /// 模型列表端点：{base_url}/models（与各协议消息端点同一路径工作空间，
 /// base_url 写到 /v1 就是 /v1/models）
@@ -220,7 +220,7 @@ mod tests {
             }
         });
 
-        let mut info = wem_protocol::settings::ProviderInfo::blank("glm");
+        let mut info = ProviderInfo::blank("glm");
         info.base_url = base;
         info.wire = WireApi::AnthropicMessages;
         info.api_key = Some("test-key".into());

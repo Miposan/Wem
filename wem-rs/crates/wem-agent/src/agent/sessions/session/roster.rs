@@ -9,16 +9,14 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex, broadcast};
 
-use wem_protocol::settings::main_agent_key;
-use wem_protocol::wire::agent::event::AgentRunState;
-use wem_protocol::wire::agent::kind::{AgentKind, MAIN_AGENT_ID};
-use wem_protocol::wire::agent::run::QueuedInput;
-use wem_protocol::wire::agent::snapshot::AgentUsageSnapshot;
+use crate::agent::identity::{AgentKind, MAIN_AGENT_ID};
+use crate::agent::inbox::QueuedInput;
+use crate::agent::runtime::AgentRunState;
+use crate::agent::runtime::config::AgentConfig;
+use crate::agent::sessions::history::RunEnded;
+use crate::repo::agent_repo::main_agent_key;
 
-use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::run::RunEnded;
-
-use crate::agent::context::{ContextStats, ContextView, effective_context_budget};
+use crate::agent::context::{ContextStats, ContextView, UsageSamples, effective_context_budget};
 use crate::agent::runtime::{AgentRuntime, ApprovalRequest, PendingInteraction, QuestionRequest};
 use crate::agent::sessions::history::{HistoryEntry, HistoryPage};
 use crate::agent::sessions::types::SnapshotError;
@@ -51,7 +49,8 @@ pub struct AgentView {
     /// 挂起审批的事实（回执通道不在快照里）
     pub pending_approval: Option<ApprovalRequest>,
     pub pending_question: Option<QuestionRequest>,
-    pub usage: AgentUsageSnapshot,
+    /// 用量观测（占用、分账、最近几次采样）。出线那份只取其中六个数
+    pub usage: UsageSamples,
     pub last_run: Option<RunEnded>,
 }
 
@@ -416,20 +415,7 @@ impl Session {
                     )
                 };
                 let snap = cm.lock().await.snapshot();
-                (
-                    config,
-                    run_state,
-                    AgentUsageSnapshot {
-                        input_tokens: snap.last_usage.input_tokens,
-                        output_tokens: snap.last_usage.output_tokens,
-                        cached_input_tokens: snap.last_usage.cached_input_tokens,
-                        cache_creation_input_tokens: snap.last_usage.cache_creation_input_tokens,
-                        context_used: snap.used,
-                        context_max: snap.max,
-                    },
-                    pending_approval,
-                    pending_question,
-                )
+                (config, run_state, snap, pending_approval, pending_question)
             } else {
                 let config = self
                     .deps
@@ -440,7 +426,7 @@ impl Session {
                 (
                     config,
                     AgentRunState::Idle,
-                    AgentUsageSnapshot::default(),
+                    UsageSamples::default(),
                     None,
                     None,
                 )
@@ -627,7 +613,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::wire::agent::config::AgentConfig;
+    use crate::agent::runtime::config::AgentConfig;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 
@@ -667,7 +653,7 @@ mod tests {
             .runtime()
             .lock()
             .await
-            .set_state(wem_protocol::wire::agent::event::AgentRunState::Running);
+            .set_state(crate::agent::runtime::AgentRunState::Running);
 
         let snapshot = mgr
             .agent_snapshot(&id, "main", None, 10)
@@ -675,7 +661,7 @@ mod tests {
             .expect("main snapshot");
         assert_eq!(
             snapshot.run_state,
-            Some(wem_protocol::wire::agent::event::AgentRunState::Running)
+            Some(crate::agent::runtime::AgentRunState::Running)
         );
     }
 
@@ -687,10 +673,10 @@ mod tests {
             .expect("create session");
         let runtime = mgr.get_session(&id).unwrap().runtime();
         runtime.lock().await.enqueue(
-            crate::agent::runtime::DeliveryTiming::NextTurn,
+            crate::agent::inbox::DeliveryTiming::NextTurn,
             "q1".into(),
             crate::agent::ledger::LedgerMessage::user("queued"),
-            wem_protocol::wire::agent::run::InboundSource::User,
+            crate::agent::inbox::InboundSource::User,
         );
 
         let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");
@@ -717,8 +703,8 @@ mod tests {
         log.append(&crate::agent::ledger::LedgerMessage::user("hello"))
             .unwrap();
         log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
-            run: wem_protocol::wire::agent::run::RunEnded {
-                outcome: wem_protocol::wire::agent::run::RunOutcome::Failed,
+            run: crate::agent::sessions::history::RunEnded {
+                outcome: crate::agent::sessions::history::RunOutcome::Failed,
                 error: Some("boom".into()),
                 at: "2026-11-12T00:00:00Z".into(),
             },
@@ -732,7 +718,7 @@ mod tests {
         assert_eq!(snapshot.history.entries.len(), 2);
         assert_eq!(
             snapshot.last_run.unwrap().outcome,
-            wem_protocol::wire::agent::run::RunOutcome::Failed
+            crate::agent::sessions::history::RunOutcome::Failed
         );
     }
 }

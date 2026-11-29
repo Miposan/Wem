@@ -167,7 +167,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::wire::agent::config::AgentConfig;
+    use crate::agent::runtime::config::AgentConfig;
 
     use crate::agent::sessions::registry::SessionRegistry;
 

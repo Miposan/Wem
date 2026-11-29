@@ -18,26 +18,52 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::context::{ContextLimits, ContextPolicy};
 use crate::agent::context::{ContextManager, effective_context_budget};
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::events::AgentUpdate;
 use crate::agent::hooks::HookEngine;
+use crate::agent::identity::AgentKind;
+use crate::agent::inbox::DeliveryTiming;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::question::{Question, QuestionReply};
+use crate::agent::runtime::config::AgentConfig;
 use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::HistoryQuerySource;
 use crate::agent::tools::ToolRegistry;
-use wem_protocol::settings::{ContextLimits, ContextPolicy};
-use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::event::AgentRunState;
-use wem_protocol::wire::agent::kind::AgentKind;
 use wem_provider::ModelRegistry;
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
+
+// ─── 运行状态与待处理交互 ─────────────────────────────────────
+
+/// 一个 Agent 当前 Run 的执行状态
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentRunState {
+    Idle,
+    Running,
+    WaitingForUser,
+    /// 一轮的收尾态（正常完成 / 取消共用：取消也是「这一轮结束了」，
+    /// 与 RunOutcome::Cancelled 的区分由 RunEnded 事件携带）
+    Settled,
+    Error,
+}
+
+impl AgentRunState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::WaitingForUser => "waiting_for_user",
+            Self::Settled => "settled",
+            Self::Error => "error",
+        }
+    }
+}
 
 /// 一次待批的工具调用：用户要看到的全部事实。
 /// 回执通道不在这里——它是运行时与 AgentLoop 之间的事，不是这条事实的一部分
@@ -48,8 +74,8 @@ pub struct ApprovalRequest {
     pub tool_name: String,
     pub args: serde_json::Value,
     pub message: String,
-    pub reason: wem_protocol::wire::agent::permission::DecisionReason,
-    pub suggestions: Vec<wem_protocol::wire::agent::permission::RuleUpdate>,
+    pub reason: crate::agent::permission::DecisionReason,
+    pub suggestions: Vec<crate::agent::permission::RuleUpdate>,
 }
 
 /// 一次待答的提问（ask_user）：问什么，以及非阻塞问题的自动解决窗口
@@ -66,8 +92,7 @@ pub struct QuestionRequest {
 pub enum PendingInteraction {
     Approval {
         request: ApprovalRequest,
-        reply:
-            tokio::sync::oneshot::Sender<wem_protocol::wire::agent::permission::ApprovalDecision>,
+        reply: tokio::sync::oneshot::Sender<crate::agent::permission::ApprovalDecision>,
     },
     Question {
         /// 回执 = 每问的答案（按 id 映射；选中索引 + 「其它」自由文本）+ 结束原因
@@ -89,7 +114,7 @@ pub struct PendingMessage {
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
     /// 来源：排序权重与界面渲染都看它
-    pub source: wem_protocol::wire::agent::run::InboundSource,
+    pub source: crate::agent::inbox::InboundSource,
 }
 
 /// 一次投递请求：要投的消息 + 它的投递参数
@@ -97,9 +122,9 @@ pub struct Delivery {
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
     pub message: crate::agent::ledger::LedgerMessage,
     /// 来源：谁发的（排序与渲染依据）
-    pub source: wem_protocol::wire::agent::run::InboundSource,
+    pub source: crate::agent::inbox::InboundSource,
     /// 投递档位：并入当前轮 / 等本轮结束
-    pub mode: wem_protocol::wire::agent::run::DeliveryMode,
+    pub mode: crate::agent::inbox::DeliveryTiming,
     /// 用户请求的幂等键（仅用户消息带；起轮时记账用）
     pub request_id: Option<String>,
     /// 起轮后的完成回调（子 agent 回待机用；主 agent 无）
@@ -125,24 +150,6 @@ pub enum Delivered {
     InFlight,
     /// 同一 request_id 的那一轮已经处理完：不入队、不起轮
     AlreadyProcessed,
-}
-
-/// 投递时机：这条消息最早什么时候能进窗口
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeliveryTiming {
-    /// 并入当前轮：下一个 step 边界
-    NextStep,
-    /// 等本轮结束：模型不再要工具时；队列非空就续跑
-    NextTurn,
-}
-
-impl From<wem_protocol::wire::agent::run::DeliveryMode> for DeliveryTiming {
-    fn from(mode: wem_protocol::wire::agent::run::DeliveryMode) -> Self {
-        match mode {
-            wem_protocol::wire::agent::run::DeliveryMode::Steer => Self::NextStep,
-            wem_protocol::wire::agent::run::DeliveryMode::FollowUp => Self::NextTurn,
-        }
-    }
 }
 
 /// AgentRuntime 的执行依赖——起 loop 需要的外部资源（构造时注入）。
@@ -671,7 +678,7 @@ impl AgentRuntime {
         timing: DeliveryTiming,
         id: String,
         message: crate::agent::ledger::LedgerMessage,
-        source: wem_protocol::wire::agent::run::InboundSource,
+        source: crate::agent::inbox::InboundSource,
     ) -> usize {
         // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
         // 甩到后面，也不必等它们先清空——同一边界内只是先后顺序
@@ -804,7 +811,7 @@ mod tests {
             timing,
             id.to_string(),
             LedgerMessage::user(id),
-            wem_protocol::wire::agent::run::InboundSource::User,
+            crate::agent::inbox::InboundSource::User,
         );
     }
 
@@ -869,7 +876,7 @@ mod tests {
     ///（它们是模型正在等的答案），同类之间保持先来先到
     #[test]
     fn enqueue_orders_by_source_priority() {
-        use wem_protocol::wire::agent::run::InboundSource;
+        use crate::agent::inbox::InboundSource;
         fn put(rt: &mut AgentRuntime, id: &str, source: InboundSource) {
             rt.enqueue(
                 DeliveryTiming::NextStep,
@@ -896,12 +903,12 @@ mod tests {
     /// 忙态由测试直接置上——真起一轮要 provider 与工具执行，这里只验判定本身
     #[tokio::test]
     async fn deliver_dedups_the_same_request_id_in_the_enqueue_critical_section() {
-        use wem_protocol::wire::agent::run::{DeliveryMode, InboundSource};
+        use crate::agent::inbox::{DeliveryTiming, InboundSource};
 
         let delivery = |text: &str, request_id: Option<&str>| Delivery {
             message: LedgerMessage::user(text),
             source: InboundSource::User,
-            mode: DeliveryMode::FollowUp,
+            mode: DeliveryTiming::NextTurn,
             request_id: request_id.map(str::to_string),
             on_done: None,
             run_lease: None,

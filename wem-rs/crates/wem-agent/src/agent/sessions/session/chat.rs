@@ -8,11 +8,11 @@
 use std::sync::Arc;
 
 use crate::agent::events::AgentUpdate;
+use crate::agent::identity::MAIN_AGENT_ID;
+use crate::agent::inbox::QueuedInput;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::MessageSender;
-use wem_protocol::settings::main_agent_key;
-use wem_protocol::wire::agent::kind::MAIN_AGENT_ID;
-use wem_protocol::wire::agent::run::QueuedInput;
+use crate::repo::agent_repo::main_agent_key;
 
 use crate::agent::ledger::InputCommand;
 use crate::agent::ledger::InputPersistFn;
@@ -33,7 +33,7 @@ impl Session {
         &self,
         user_msg: String,
         request_id: Option<String>,
-        delivery: Option<wem_protocol::wire::agent::run::DeliveryMode>,
+        delivery: Option<crate::agent::inbox::DeliveryTiming>,
         attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
         let run_lease = self.work_lease().await.ok_or(StartChatError::SessionBusy)?;
@@ -54,7 +54,7 @@ impl Session {
             &self.id,
             Delivery {
                 message,
-                source: wem_protocol::wire::agent::run::InboundSource::User,
+                source: crate::agent::inbox::InboundSource::User,
                 mode,
                 request_id: normalized_request_id,
                 on_done: None,
@@ -202,7 +202,7 @@ impl Session {
     /// 完成、子 agent 交回都是模型正在等的答案——等整轮结束意味着本轮内
     /// 看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
     pub async fn inject_and_start(&self, notice: Notice) -> Result<(), String> {
-        use wem_protocol::wire::agent::run::DeliveryMode;
+        use crate::agent::inbox::DeliveryTiming;
         let run_lease = self
             .work_lease()
             .await
@@ -232,7 +232,7 @@ impl Session {
             Delivery {
                 message: msg,
                 source: notice.source,
-                mode: DeliveryMode::Steer,
+                mode: DeliveryTiming::NextStep,
                 request_id: None,
                 on_done: None,
                 run_lease: Some(run_lease),
@@ -262,10 +262,7 @@ impl Session {
             .map(|p| QueuedInput {
                 id: p.id.clone(),
                 text: p.message.text_content().unwrap_or_default().to_string(),
-                timing: match p.timing {
-                    crate::agent::runtime::DeliveryTiming::NextStep => "next_step".into(),
-                    crate::agent::runtime::DeliveryTiming::NextTurn => "next_turn".into(),
-                },
+                timing: p.timing,
             })
             .collect()
     }
@@ -278,7 +275,7 @@ fn normalize_request_id(request_id: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use wem_protocol::wire::agent::config::AgentConfig;
+    use crate::agent::runtime::config::AgentConfig;
 
     use crate::agent::sessions::registry::SessionRegistry;
 
@@ -286,9 +283,8 @@ mod tests {
     /// 只是让这一轮别跑了，排的话下一轮照发）；终止判定把两档一次取尽且保序
     #[tokio::test]
     async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
-        use crate::agent::runtime::DeliveryTiming;
-        use wem_protocol::wire::agent::event::AgentRunState;
-        use wem_protocol::wire::agent::run::DeliveryMode;
+        use crate::agent::inbox::DeliveryTiming;
+        use crate::agent::runtime::AgentRunState;
 
         let mgr = SessionRegistry::new();
         let id = mgr
@@ -309,7 +305,7 @@ mod tests {
             .start_chat(
                 "stop touching tests".into(),
                 None,
-                Some(DeliveryMode::Steer),
+                Some(DeliveryTiming::NextStep),
                 Vec::new(),
             )
             .await
@@ -363,7 +359,7 @@ mod tests {
             .start_chat(
                 "steer me".into(),
                 None,
-                Some(DeliveryMode::Steer),
+                Some(DeliveryTiming::NextStep),
                 Vec::new(),
             )
             .await

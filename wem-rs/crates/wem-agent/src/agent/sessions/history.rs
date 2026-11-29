@@ -9,9 +9,26 @@
 
 use serde::{Deserialize, Serialize};
 
-use wem_protocol::wire::agent::run::RunEnded;
-
 use crate::agent::ledger::LedgerMessage;
+
+/// 一轮 Run 的终态类别。它记录事实，不进入模型上下文。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOutcome {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// 写入对话日志的 Run 终态事实。随 HistoryAction 落进账本，所以字段名与
+/// 序列化形状是持久形状的一部分（出线那份在 wem-protocol，由 daemon 投影）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunEnded {
+    pub outcome: RunOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub at: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

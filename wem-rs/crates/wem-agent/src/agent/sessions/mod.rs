@@ -35,5 +35,6 @@ pub mod watchers;
 
 pub use registry::{SessionRegistry, SessionRegistryConfig};
 pub use types::{
-    ReloadSummary, ResolveQuestionError, SessionSummary, SnapshotError, StartChatError,
+    FileEntry, FolderSummary, ReloadSummary, ResolveQuestionError, RewindPoint, RewindPointKind,
+    SessionSummary, SnapshotError, StartChatError,
 };

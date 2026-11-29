@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use wem_protocol::settings::{ContextLimits, ContextPolicy};
+use crate::agent::context::{ContextLimits, ContextPolicy};
 
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::hooks::HookEngine;
@@ -35,8 +35,8 @@ struct SessionHistoryQuery {
 
 impl HistoryQuerySource for SessionHistoryQuery {
     fn search(&self, query: HistoryQuery) -> Result<Vec<ToolHistorySearchHit>, String> {
-        let log_key = if query.agent_id == wem_protocol::wire::agent::kind::MAIN_AGENT_ID {
-            wem_protocol::settings::main_agent_key(&query.session_id)
+        let log_key = if query.agent_id == crate::agent::identity::MAIN_AGENT_ID {
+            crate::repo::agent_repo::main_agent_key(&query.session_id)
         } else {
             query.agent_id
         };
@@ -175,7 +175,7 @@ mod tests {
     fn history_query_resolves_the_log_by_agent_id() {
         let db = crate::repo::init_memory_db();
         AgentMessageLog::new(
-            wem_protocol::settings::main_agent_key("session-1"),
+            crate::repo::agent_repo::main_agent_key("session-1"),
             Some(db.clone()),
         )
         .append(&LedgerMessage::user("main-only-needle"))
@@ -188,7 +188,7 @@ mod tests {
         let main = source
             .search(HistoryQuery {
                 session_id: "session-1".into(),
-                agent_id: wem_protocol::wire::agent::kind::MAIN_AGENT_ID.into(),
+                agent_id: crate::agent::identity::MAIN_AGENT_ID.into(),
                 query: "main-only-needle".into(),
                 limit: 10,
                 context: 0,
@@ -210,7 +210,7 @@ mod tests {
             source
                 .search(HistoryQuery {
                     session_id: "session-1".into(),
-                    agent_id: wem_protocol::wire::agent::kind::MAIN_AGENT_ID.into(),
+                    agent_id: crate::agent::identity::MAIN_AGENT_ID.into(),
                     query: "sub-only-needle".into(),
                     limit: 10,
                     context: 0,

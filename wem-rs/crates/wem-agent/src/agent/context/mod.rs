@@ -20,6 +20,7 @@ mod entry;
 mod manager;
 mod message_view;
 mod metering;
+mod policy;
 mod projection;
 mod view;
 
@@ -29,9 +30,12 @@ pub(crate) use compaction::background::{BackgroundCompactJob, schedule_compact};
 pub use entry::ContextEntry;
 pub(crate) use entry::ContextType;
 pub(crate) use manager::EnvironmentDelta;
+pub use manager::UserContext;
 pub(crate) use manager::{
     AssembleRequest, ContextManager, ContextPreview, ModelContext, PreviewRequest,
 };
 pub(crate) use metering::limits::effective_context_budget;
+pub use metering::limits::{ContextLimits, DEFAULT_MAX_CONTEXT_TOKENS};
 pub use metering::usage::{UsageSample, UsageSamples};
+pub use policy::ContextPolicy;
 pub use view::{ContextStats, ContextView};

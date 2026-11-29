@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use wem_protocol::wire::agent::run::RunEnded;
+use crate::agent::sessions::history::RunEnded;
 
 use super::LedgerMessage;
 
@@ -38,7 +38,7 @@ pub(crate) enum HistoryWrite {
 pub(crate) enum InputCommand {
     Enqueue {
         id: String,
-        delivery: wem_protocol::wire::agent::run::DeliveryMode,
+        delivery: crate::agent::inbox::DeliveryTiming,
         message: LedgerMessage,
     },
     Claim {

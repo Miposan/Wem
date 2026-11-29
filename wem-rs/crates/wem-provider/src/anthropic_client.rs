@@ -36,8 +36,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::content::ContentBlock;
+use crate::endpoint::normalize_model;
 use crate::role::Role;
-use wem_protocol::settings::normalize_model;
 
 use crate::from_anthropic_parts;
 use crate::message::ProviderMessage;

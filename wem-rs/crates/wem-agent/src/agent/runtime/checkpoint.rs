@@ -21,11 +21,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::agent::context::ContextPolicy;
+use crate::agent::context::UserContext;
+use crate::agent::identity::AgentKind;
 use crate::agent::ledger::LedgerMessage;
-use wem_protocol::settings::ContextPolicy;
-use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::context::UserContext;
-use wem_protocol::wire::agent::kind::AgentKind;
+use crate::agent::runtime::config::AgentConfig;
 
 use super::agent::{AgentRuntime, RuntimeDeps};
 use crate::agent::context::{ContextManager, effective_context_budget};

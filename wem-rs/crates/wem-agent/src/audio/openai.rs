@@ -3,8 +3,8 @@
 //! Groq、SiliconFlow（SenseVoice 托管）等厂商都兼容此形态，
 //! 以 OpenAI transcriptions 为校准基准（与 LLM 以 deepseek 为基准同理）。
 
+use crate::audio::AudioProvider;
 use serde::Deserialize;
-use wem_protocol::settings::AudioProvider;
 
 #[derive(Deserialize)]
 struct TranscriptionsResponse {
@@ -63,8 +63,7 @@ mod tests {
     fn url_拼接去掉尾部斜杠() {
         let p = AudioProvider {
             id: "t".into(),
-            name: None,
-            wire: wem_protocol::settings::AudioBackend::Openai,
+            wire: crate::audio::AudioBackend::Openai,
             base_url: "https://api.example.com/v1/".into(),
             api_key: None,
             env_key: None,

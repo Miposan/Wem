@@ -175,7 +175,7 @@ fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<Sess
 fn build_hub_with_limits(
     provider: Arc<MockProvider>,
     ctx: Option<u32>,
-    limits: wem_protocol::settings::ContextLimits,
+    limits: wem_agent::agent::context::ContextLimits,
 ) -> Arc<SessionRegistry> {
     build_hub_with_models(provider, &["mock-1"], ctx, limits)
 }
@@ -185,13 +185,13 @@ fn build_hub_with_models(
     provider: Arc<MockProvider>,
     models: &[&str],
     ctx: Option<u32>,
-    limits: wem_protocol::settings::ContextLimits,
+    limits: wem_agent::agent::context::ContextLimits,
 ) -> Arc<SessionRegistry> {
     isolate_data_root();
-    let mut info = wem_protocol::settings::ProviderInfo::blank("mock");
+    let mut info = wem_provider::ProviderInfo::blank("mock");
     info.models = models
         .iter()
-        .map(|id| wem_protocol::settings::ModelInfo::Detailed {
+        .map(|id| wem_provider::ModelInfo::Detailed {
             id: (*id).to_string(),
             vision: false,
             ctx,
@@ -225,7 +225,7 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
     let hub = build_hub_with_limits(
         provider,
         Some(200_000),
-        wem_protocol::settings::ContextLimits {
+        wem_agent::agent::context::ContextLimits {
             main_max_tokens: Some(120_000),
             sub_agent_max_tokens: Some(60_000),
         },
@@ -304,7 +304,7 @@ async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
 
 #[tokio::test]
 async fn sub_agent_sends_complete_report_through_send_to_main() {
-    use wem_protocol::wire::agent::event::AgentRunState;
+    use wem_agent::agent::runtime::AgentRunState;
     let report = format!(
         "COMPLETE SUB REPORT\n{}",
         "all details remain intact ".repeat(1_000)
@@ -348,7 +348,7 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
             wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
                 if matches!(
                     source,
-                    wem_protocol::wire::agent::run::InboundSource::SubAgent { .. }
+                    wem_agent::agent::inbox::InboundSource::SubAgent { .. }
                 ) && text.contains(&report) =>
             {
                 saw_complete_report = true;
@@ -407,7 +407,7 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
     let hub = build_hub(provider.clone());
     // 老会话的白名单：改名前的写法
     let id = hub
-        .create_session(wem_protocol::wire::agent::config::AgentConfig {
+        .create_session(wem_agent::agent::runtime::AgentConfig {
             model: "mock-1".to_string(),
             working_dir: dir.clone(),
             allowed_tools: vec!["file_read".to_string()],
@@ -479,7 +479,7 @@ async fn failed_sub_agent_notifies_main() {
             wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
                 if matches!(
                     source,
-                    wem_protocol::wire::agent::run::InboundSource::SubAgent { .. }
+                    wem_agent::agent::inbox::InboundSource::SubAgent { .. }
                 ) && text.contains("run 失败，任务未完成") =>
             {
                 saw_failure_notice = true;
@@ -503,7 +503,7 @@ fn work_dir() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 fn new_session(hub: &Arc<SessionRegistry>, dir: &std::path::Path) -> String {
-    hub.create_session(wem_protocol::wire::agent::config::AgentConfig {
+    hub.create_session(wem_agent::agent::runtime::AgentConfig {
         model: "mock-1".to_string(),
         working_dir: dir.to_path_buf(),
         ..Default::default()
@@ -854,7 +854,7 @@ async fn budget_stops_the_run() {
     ]));
     let hub = build_hub(provider.clone());
     let id = hub
-        .create_session(wem_protocol::wire::agent::config::AgentConfig {
+        .create_session(wem_agent::agent::runtime::AgentConfig {
             model: "mock-1".to_string(),
             working_dir: dir.clone(),
             budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即超
@@ -892,11 +892,11 @@ async fn snapshot_carries_context_usage() {
         .await
         .expect("会话快照应可读取");
     assert!(
-        snap.usage.context_used > 0,
+        snap.usage.used > 0,
         "会话快照应携带上下文占用（0 会让重订阅把 ctx% 冲成 0）: {:?}",
         snap.usage
     );
-    assert!(snap.usage.context_max > 0, "快照应携带上下文预算");
+    assert!(snap.usage.max > 0, "快照应携带上下文预算");
 }
 
 /// 同一 request_id 投递两次只处理一次：只起一轮、上下文里只有一份。

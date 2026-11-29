@@ -9,8 +9,9 @@
 //!   → ToolCallBegin → [PermissionRequired]? → ToolCallEnd → PhaseChanged(准备) …
 //!   → Usage → RunSettled
 
-use wem_protocol::wire::agent::permission::{DecisionReason, RuleUpdate};
-use wem_protocol::wire::agent::run::{DeliveryMode, InboundSource, RunOutcome};
+use crate::agent::inbox::{DeliveryTiming, InboundSource};
+use crate::agent::permission::{DecisionReason, RuleUpdate};
+use crate::agent::sessions::history::RunOutcome;
 use wem_provider::Usage;
 
 use crate::agent::context::CompactStatus;
@@ -32,7 +33,7 @@ pub enum AgentUpdate {
         /// 来源：决定排队区的显示与「能不能撤回」
         source: InboundSource,
         /// 投递档位：说清「下一步生效」还是「本轮结束后」
-        delivery: DeliveryMode,
+        delivery: DeliveryTiming,
     },
     /// 输入出队（被消费或用户取回）：id 与 InputQueued 配对
     InputClaimed { id: String, source: InboundSource },

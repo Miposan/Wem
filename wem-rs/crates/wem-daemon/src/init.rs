@@ -37,7 +37,12 @@ pub(crate) async fn init() -> DaemonContext {
     let hub = build_runtime(&cfg, db.clone(), model_registry.clone(), tools);
     // 启动与配置热重载走同一个对齐入口：连不上的 server 记 warn 跳过
     let mcp = Arc::new(McpRegistry::new());
-    crate::mcp_align::align_once(&mcp, &cfg.agent.mcp_servers, &hub.tool_registry()).await;
+    crate::mcp_align::align_once(
+        &mcp,
+        &crate::config::kernel::mcp_servers(&cfg.agent.mcp_servers),
+        &hub.tool_registry(),
+    )
+    .await;
     mcp.clone().spawn_refresh(hub.tool_registry());
     // 热重载引起的对齐交给后台的一条循环：保存配置的人不等连接
     let mcp_align = crate::mcp_align::McpAligner::spawn(mcp, hub.tool_registry());
@@ -66,7 +71,8 @@ fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
 }
 
 fn build_model_registry(cfg: &Config) -> ModelRegistry {
-    match wem_agent::agent::endpoints::build_registry(&cfg.agent) {
+    let settings = crate::config::kernel::agent_settings(&cfg.agent);
+    match wem_agent::agent::endpoints::build_registry(&settings) {
         Ok(registry) => registry,
         Err(e) => {
             // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，
@@ -99,10 +105,11 @@ fn build_runtime(
     model_registry: ModelRegistry,
     tools: ToolRegistry,
 ) -> Arc<SessionRegistry> {
-    let hooks = HookEngine::new(cfg.agent.hooks.clone());
+    let settings = crate::config::kernel::agent_settings(&cfg.agent);
+    let hooks = HookEngine::new(settings.hooks.clone());
     Arc::new(SessionRegistry::with_db(
         db,
-        SessionRegistryConfig::from(&cfg.agent),
+        SessionRegistryConfig::from(&settings),
         model_registry,
         tools,
         hooks,

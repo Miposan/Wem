@@ -9,6 +9,7 @@ use wem_protocol::wire::agent::session::{CreateSessionRequest, CreatedSession, S
 use super::session::SessionIdParams;
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
+use crate::api::wire::inbound;
 use crate::api::wire::projection::session_summary_view;
 use crate::api::wire::reply::{decode, to_value};
 
@@ -47,7 +48,7 @@ struct ListSessionsParams {
 /// sessions.create：建一个会话，交回它的 id
 pub(crate) fn create(params: &Value, state: &WsState) -> Result<Value, AppError> {
     let r: CreateSessionRequest = decode(params)?;
-    let mut config: wem_protocol::wire::agent::config::AgentConfig = r.into();
+    let mut config = inbound::agent_config(r);
     // 会话默认值（wem.json [agent] 启动快照；会话级未显式指定时填）
     {
         let defaults = state

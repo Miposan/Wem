@@ -15,8 +15,8 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::agent::tools::layer::mcp::McpServerConfig;
 use rmcp::transport::child_process::TokioChildProcess;
-use wem_protocol::settings::McpServerConfig;
 
 use super::transport::{expand_env, process_env};
 

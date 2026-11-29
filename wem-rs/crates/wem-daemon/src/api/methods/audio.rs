@@ -7,18 +7,22 @@
 
 use serde_json::{Value, json};
 
+use wem_agent::audio::AudioError;
 use wem_protocol::wire::agent::audio::{
-    AudioConfigSummary, AudioError, AudioSection, TranscribeParams, TranscribeResponse,
+    AudioConfigSummary, AudioSection, TranscribeParams, TranscribeResponse,
 };
 
 use super::secrets::{mask_secrets, restore_api_keys};
 use crate::DaemonState;
 use crate::api::error::AppError;
+use crate::api::wire::projection::{audio_status_view, transcribe_segment_view};
 use crate::api::wire::reply::{decode, decode_base64, to_value};
 
 /// audio.status：当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
 pub(crate) fn status() -> Result<Value, AppError> {
-    to_value(wem_agent::audio::status(&crate::config::file::load().audio))
+    let cfg = crate::config::file::load();
+    let audio = crate::config::kernel::audio_config(&cfg.audio);
+    to_value(audio_status_view(&wem_agent::audio::status(&audio)))
 }
 
 /// audio.transcribe：整段音频（base64）转成分段文本
@@ -26,11 +30,14 @@ pub(crate) async fn transcribe(params: &Value) -> Result<Value, AppError> {
     let p: TranscribeParams = decode(params)?;
     let audio = decode_base64(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
-    let config = crate::config::file::load();
-    let segments = wem_agent::audio::transcribe(&config.audio, &audio)
+    let cfg = crate::config::file::load();
+    let audio_config = crate::config::kernel::audio_config(&cfg.audio);
+    let segments = wem_agent::audio::transcribe(&audio_config, &audio)
         .await
         .map_err(audio_error)?;
-    to_value(TranscribeResponse { segments })
+    to_value(TranscribeResponse {
+        segments: segments.iter().map(transcribe_segment_view).collect(),
+    })
 }
 
 /// 领域错误 → 接口错误映射（类别决定错误码，附操作指引）

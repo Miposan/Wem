@@ -46,14 +46,14 @@ use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
 use crate::agent::events::{AgentUpdate, LoopPhase};
+use crate::agent::identity::AgentKind;
 use crate::agent::ledger::MessageSender;
 use crate::agent::permission::PermissionEngine;
-use wem_protocol::wire::agent::kind::AgentKind;
-use wem_protocol::wire::agent::run::{RunEnded, RunOutcome};
+use crate::agent::sessions::history::{RunEnded, RunOutcome};
 
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
-use wem_protocol::wire::agent::event::AgentRunState;
+use crate::agent::runtime::AgentRunState;
 use wem_provider::ContentBlock;
 use wem_provider::retry::{self, RetryPolicy};
 use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
@@ -202,7 +202,7 @@ struct TurnModel {
     model: String,
     provider: Option<Arc<dyn wem_provider::Provider>>,
     context_budget: u32,
-    agent_config: wem_protocol::wire::agent::config::AgentConfig,
+    agent_config: crate::agent::runtime::config::AgentConfig,
 }
 
 /// LLM 单次响应的解析结果
@@ -339,7 +339,11 @@ impl AgentLoop {
             // 未注册名，一律落回全局默认——与成功路径同源）
             let (requested, requested_window) = registry.resolve_window(&agent_config.model);
             let requested = requested.to_string();
-            match registry.resolve_route(&requested, &agent_config) {
+            match registry.resolve_route(
+                &requested,
+                agent_config.temperature,
+                agent_config.thinking.as_deref(),
+            ) {
                 Ok((model, provider)) => {
                     let context_budget = registry.context_budget(&model);
                     (model, Some(provider), context_budget)
@@ -767,7 +771,7 @@ impl AgentLoop {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if !hooks.has_hooks_for(wem_protocol::settings::HookEvent::Stop) {
+        if !hooks.has_hooks_for(crate::agent::hooks::HookEvent::Stop) {
             return Ok(false);
         }
         let cwd = {
@@ -780,7 +784,7 @@ impl AgentLoop {
             "cwd": cwd,
         });
         let outcome = hooks
-            .run(wem_protocol::settings::HookEvent::Stop, None, &payload)
+            .run(crate::agent::hooks::HookEvent::Stop, None, &payload)
             .await;
         if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
             state.stop_denials += 1;
@@ -947,7 +951,7 @@ impl AgentLoop {
     async fn maybe_schedule_compact(
         &self,
         provider: &Option<Arc<dyn wem_provider::Provider>>,
-        agent_config: &wem_protocol::wire::agent::config::AgentConfig,
+        agent_config: &crate::agent::runtime::config::AgentConfig,
     ) {
         let Some(session_provider) = provider.clone() else {
             return;
@@ -964,7 +968,11 @@ impl AgentLoop {
             Some(m) => {
                 let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
                 registry
-                    .resolve_route(&m, agent_config)
+                    .resolve_route(
+                        &m,
+                        agent_config.temperature,
+                        agent_config.thinking.as_deref(),
+                    )
                     .map(|(_, provider)| provider)
                     .unwrap_or(session_provider)
             }
@@ -1385,7 +1393,11 @@ impl AgentLoop {
         let (model, provider) = {
             let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
             registry
-                .resolve_route(&fb_model, &turn_model.agent_config)
+                .resolve_route(
+                    &fb_model,
+                    turn_model.agent_config.temperature,
+                    turn_model.agent_config.thinking.as_deref(),
+                )
                 .ok()?
         };
         Some(StepInput {

@@ -97,8 +97,11 @@ pub(crate) fn apply(
     state: &DaemonState,
     cfg: Arc<Config>,
 ) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
-    let summary = state.session_manager.reload_config(&cfg)?;
-    state.mcp_align.request(&cfg.agent.mcp_servers);
+    let settings = crate::config::kernel::agent_settings(&cfg.agent);
+    let summary = state.session_manager.reload_config(&settings)?;
+    state
+        .mcp_align
+        .request(&crate::config::kernel::mcp_servers(&cfg.agent.mcp_servers));
     commit_config(cfg);
     Ok(summary)
 }

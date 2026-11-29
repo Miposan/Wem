@@ -4,11 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-wem-protocol = { path = "../wem-protocol" }
+# 内核不认识接口层（wem-protocol）：两端共用的形状各留一份，由 daemon 投影。
+# 依赖清单里出现 wem-protocol，说明接口对象住进了内核（tests/dependencies.rs 钉着）
+
 # 机器环境的约定（数据根、会话目录、日志、家目录）：谁都不拥有的底层
 wem-layout = { path = "../wem-layout" }
 # 模型提供方接入（内部内容块与角色、wire 协议投影、路由、重试）：内核的
-# 历史形状用它的内容块，出线形状在 wem-protocol，两者由 daemon 投影
+# 历史形状用它的内容块，出线形状在接口层，两者由 daemon 投影
 wem-provider = { path = "../wem-provider" }
 # 数据库连接、PRAGMA 与建库错误
 wem-db = { path = "../wem-db" }

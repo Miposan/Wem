@@ -11,12 +11,19 @@ use wem_protocol::wire::server_info::ServerInfo;
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
+use crate::api::wire::projection::folder_summary_view;
 use crate::api::wire::reply::{decode, to_value};
 
 /// folders.list：有会话活动的文件夹聚合（文件夹名、会话数、最近活跃）
 pub(crate) fn folders_list(state: &WsState) -> Result<Value, AppError> {
     to_value(FolderList {
-        folders: state.daemon.session_manager.list_folders(),
+        folders: state
+            .daemon
+            .session_manager
+            .list_folders()
+            .iter()
+            .map(folder_summary_view)
+            .collect(),
     })
 }
 

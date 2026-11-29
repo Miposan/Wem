@@ -291,11 +291,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use crate::agent::context::ContextPolicy;
+    use crate::agent::context::UserContext;
     use crate::agent::ledger::MessageSender;
+    use crate::agent::runtime::config::AgentConfig;
     use async_trait::async_trait;
-    use wem_protocol::settings::ContextPolicy;
-    use wem_protocol::wire::agent::config::AgentConfig;
-    use wem_protocol::wire::agent::context::UserContext;
     use wem_provider::ContentBlock;
     use wem_provider::ProviderMessage;
 

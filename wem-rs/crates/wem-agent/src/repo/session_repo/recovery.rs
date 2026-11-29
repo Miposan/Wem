@@ -137,7 +137,7 @@ pub fn claim_pending_queued_inputs(
 mod tests {
     use super::super::{effective_messages, load_messages};
     use super::*;
-    use wem_protocol::wire::agent::config::AgentConfig;
+    use crate::agent::runtime::config::AgentConfig;
 
     /// 未消费的排队输入（按入队序）——测试对账用；生产读取走
     /// claim_pending_queued_inputs 的事务内查询。
@@ -167,7 +167,7 @@ mod tests {
         let conn = crate::repo::init::lock_db(&db);
         let queued = |id: &str, text: &str| InputCommand::Enqueue {
             id: id.into(),
-            delivery: wem_protocol::wire::agent::run::DeliveryMode::FollowUp,
+            delivery: crate::agent::inbox::DeliveryTiming::NextTurn,
             message: LedgerMessage::user(text),
         };
         write_input(&conn, "s1", &queued("q1", "hello"), "t").unwrap();
@@ -209,7 +209,7 @@ mod tests {
                 "s1",
                 &InputCommand::Enqueue {
                     id: id.into(),
-                    delivery: wem_protocol::wire::agent::run::DeliveryMode::FollowUp,
+                    delivery: crate::agent::inbox::DeliveryTiming::NextTurn,
                     message: LedgerMessage::user(text),
                 },
                 "t",

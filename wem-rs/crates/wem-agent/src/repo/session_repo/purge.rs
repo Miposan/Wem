@@ -93,11 +93,11 @@ pub fn delete_session_facts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::inbox::DeliveryTiming;
     use crate::agent::ledger::LedgerMessage;
     use crate::agent::ledger::{HistoryWrite, InputCommand};
+    use crate::agent::runtime::config::AgentConfig;
     use crate::repo::agent_repo::SubAgentStart;
-    use wem_protocol::wire::agent::config::AgentConfig;
-    use wem_protocol::wire::agent::run::DeliveryMode;
 
     /// 六张表一次删净：造出会话（主 agent + 子 agent）的全部事实，删完按同一份
     /// 表清单逐张断言无残留；别的会话一行都不能少。
@@ -154,7 +154,7 @@ mod tests {
                 "room-1",
                 &InputCommand::Enqueue {
                     id: "q1".into(),
-                    delivery: DeliveryMode::FollowUp,
+                    delivery: DeliveryTiming::NextTurn,
                     message: LedgerMessage::user("queued"),
                 },
                 "t",

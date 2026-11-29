@@ -7,8 +7,7 @@
 
 use std::sync::Arc;
 
-use wem_protocol::settings::WireApi;
-
+use crate::endpoint::WireApi;
 use crate::{Provider, ProviderConfig};
 use crate::{anthropic_client, chat_client, responses_client};
 
