@@ -3,6 +3,7 @@
 use serde_json::Map;
 
 use crate::archive::{self, Entry};
+use crate::block::{Block, BlockType};
 use crate::document::Document;
 use crate::manifest::{FORMAT, MANIFEST_ENTRY, Manifest, TEXT_ENTRY};
 
@@ -71,4 +72,32 @@ pub(crate) fn body_with_paragraphs(count: usize) -> String {
         "{{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"长文\",\"children\":[\n{}\n]}}\n",
         blocks.join(",\n")
     )
+}
+
+/// 一段有 count 个章节的正文：每章一个列表，套两个列表项。改一章碰不到别的章。
+pub(crate) fn body_with_sections(count: usize) -> String {
+    let sections: Vec<String> = (0..count)
+        .map(|index| {
+            format!(
+                "  {{\"id\":\"s{index}\",\"type\":\"list\",\"children\":[\n    {{\"id\":\"a{index}\",\"type\":\"list_item\",\"content\":\"{index} 甲\"}},\n    {{\"id\":\"b{index}\",\"type\":\"list_item\",\"content\":\"{index} 乙\"}}\n  ]}}"
+            )
+        })
+        .collect();
+    format!(
+        "{{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"章节\",\"children\":[\n{}\n]}}\n",
+        sections.join(",\n")
+    )
+}
+
+/// 一个还没进文档的段落块。
+pub(crate) fn paragraph(id: &str, content: &str) -> Block {
+    Block {
+        id: id.to_string(),
+        block_type: BlockType::Paragraph,
+        content: Some(content.to_string()),
+        reference: None,
+        props: Map::new(),
+        children: Vec::new(),
+        revision: 0,
+    }
 }

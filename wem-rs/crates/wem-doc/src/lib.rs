@@ -7,7 +7,8 @@
 //! - manifest — 清单：格式版本和正文条目名
 //! - parse — 字节到文档
 //! - write — 文档到字节，写文件时原子替换
-//! - edit — 改一块
+//! - edit — 一次提交一组操作，原子生效，按提交撤销
+//! - reserve — 子树占位
 
 #![warn(unreachable_pub)]
 
@@ -17,6 +18,7 @@ mod document;
 mod edit;
 mod manifest;
 mod parse;
+mod reserve;
 mod write;
 
 #[cfg(test)]
@@ -25,6 +27,7 @@ mod tests;
 pub use archive::{ArchiveError, Entry};
 pub use block::{Block, BlockType, Blocks};
 pub use document::{Asset, AssetId, Document, Unrecognized};
-pub use edit::EditError;
+pub use edit::{Applied, ApplyError, BlockVersion, InsertAt, Op, Stale};
 pub use parse::ParseError;
+pub use reserve::{Reservation, ReserveError};
 pub use write::WriteError;

@@ -176,6 +176,7 @@ fn json_value(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Op;
     use crate::tests::{document, manifest_entry, pack, text_entry};
 
     /// 设计稿里的样例，本身就是规范形式
@@ -250,8 +251,15 @@ mod tests {
     fn changing_one_block_changes_only_its_line() {
         let mut document = document(SAMPLE);
         document
-            .set_content("20261123120005-q4r5s6t", "改过了")
-            .expect("块在文档里");
+            .apply(
+                "测试",
+                vec![Op::SetContent {
+                    id: "20261123120005-q4r5s6t".to_string(),
+                    content: "改过了".to_string(),
+                    version: 0,
+                }],
+            )
+            .expect("块在文档里，版本是刚读到的");
         let after = String::from_utf8(text_of(&document.to_bytes().expect("写到内存不会失败")))
             .expect("正文是 UTF-8");
         let before_lines: Vec<&str> = SAMPLE.lines().collect();
