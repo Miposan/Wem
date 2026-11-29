@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, broadcast};
 
 use wem_protocol::settings::main_agent_key;
 use wem_protocol::wire::agent::context::ContextTokenUsage;
-use wem_protocol::wire::agent::event::AgentRunState;
+use wem_protocol::wire::agent::event::{AgentRunState, QuestionOption, UserQuestion};
 use wem_protocol::wire::agent::kind::{AgentKind, MAIN_AGENT_ID};
 use wem_protocol::wire::agent::pending::{PendingApprovalSnapshot, PendingQuestionSnapshot};
 use wem_protocol::wire::agent::run::QueuedInput;
@@ -390,7 +390,7 @@ impl Session {
                         Some(PendingInteraction::Question(q)) => (
                             None,
                             Some(PendingQuestionSnapshot {
-                                questions: q.questions.clone(),
+                                questions: q.questions.iter().map(question_view).collect(),
                                 auto_resolution_ms: q.auto_resolution_ms,
                             }),
                         ),
@@ -613,6 +613,29 @@ impl Session {
             queued_inputs: self.queued_inputs().await,
             tools_generation: self.deps.tools.generation(),
         }
+    }
+}
+
+// ─── 提问的快照投影 ─────────────────────────────────────────
+//
+// 快照这一面还没搬进 daemon 的投影：挂起提问随成员快照出线，先在这里就地转
+// 一次。搬快照那一波，这份函数跟着进 daemon。
+
+fn question_view(question: &crate::agent::question::Question) -> UserQuestion {
+    UserQuestion {
+        id: question.id.clone(),
+        header: question.header.clone(),
+        question: question.question.clone(),
+        detail: question.detail.clone(),
+        options: question
+            .options
+            .iter()
+            .map(|option| QuestionOption {
+                label: option.label.clone(),
+                description: option.description.clone(),
+            })
+            .collect(),
+        multi_select: question.multi_select,
     }
 }
 

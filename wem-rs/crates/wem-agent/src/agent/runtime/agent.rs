@@ -20,10 +20,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::context::{ContextManager, effective_context_budget};
 use crate::agent::event_stream::AgentEventStream;
+use crate::agent::events::AgentUpdate;
 use crate::agent::hooks::HookEngine;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
+use crate::agent::question::{Question, QuestionReply};
 use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::stats::AgentStats;
@@ -31,7 +33,7 @@ use crate::agent::tools::HistoryQuerySource;
 use crate::agent::tools::ToolRegistry;
 use wem_protocol::settings::{ContextLimits, ContextPolicy};
 use wem_protocol::wire::agent::config::AgentConfig;
-use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState};
+use wem_protocol::wire::agent::event::AgentRunState;
 use wem_protocol::wire::agent::kind::AgentKind;
 use wem_provider::ModelRegistry;
 
@@ -52,8 +54,8 @@ pub struct PendingApproval {
 /// 等待用户回答的提问（ask_user；与审批并列的交互槽，同一时刻至多一个挂起）
 pub struct PendingQuestion {
     /// 回执 = 每问的答案（按 id 映射；选中索引 + 「其它」自由文本）+ 结束原因
-    pub tx: tokio::sync::oneshot::Sender<wem_protocol::wire::agent::event::QuestionReply>,
-    pub questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
+    pub tx: tokio::sync::oneshot::Sender<QuestionReply>,
+    pub questions: Vec<Question>,
     pub auto_resolution_ms: Option<u64>,
 }
 
@@ -623,7 +625,7 @@ impl AgentRuntime {
             let position = rt.enqueue(mode.into(), id.clone(), message.clone(), source.clone());
             // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达
             // （起轮分支的 claim 发生在 spawn 的任务里，仍在此之后）
-            let _ = rt.deps.event_tx.send(AgentEvent::InputQueued {
+            let _ = rt.deps.event_tx.send(AgentUpdate::InputQueued {
                 id,
                 text,
                 source,

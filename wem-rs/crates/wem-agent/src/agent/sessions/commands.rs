@@ -204,7 +204,7 @@ impl SessionRegistry {
     pub async fn resolve_question(
         &self,
         id: &str,
-        reply: wem_protocol::wire::agent::event::QuestionReply,
+        reply: crate::agent::question::QuestionReply,
     ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
         let session = self
             .commands()
@@ -257,7 +257,7 @@ impl SessionRegistry {
         &self,
         id: &str,
         agent_id: &str,
-    ) -> Option<broadcast::Receiver<wem_protocol::wire::agent::event::AgentStreamEvent>> {
+    ) -> Option<broadcast::Receiver<crate::agent::event_stream::SequencedUpdate>> {
         let stream = self
             .commands()
             .load(id)
@@ -386,7 +386,7 @@ impl SessionRegistry {
         agent_id: &str,
         epoch: &str,
         seq: u64,
-    ) -> Option<Vec<wem_protocol::wire::agent::event::AgentStreamEvent>> {
+    ) -> Option<Vec<crate::agent::event_stream::SequencedUpdate>> {
         self.get_session(id)?
             .agent_stream(agent_id)
             .await?

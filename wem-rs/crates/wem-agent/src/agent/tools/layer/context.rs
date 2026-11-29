@@ -8,10 +8,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::agent::events::AgentUpdate;
 use crate::agent::ledger::LedgerMessage;
+use crate::agent::question::{Question, QuestionReply};
 use crate::agent::tasks::{BackgroundExecutor, TaskRegistry};
 use tokio_util::sync::CancellationToken;
-use wem_protocol::wire::agent::event::AgentEvent;
 
 use super::{file_tracker::FileReadTracker, spec::SourceView};
 
@@ -44,11 +45,8 @@ pub struct ToolEnv {
 /// auto_resolution_ms = 非阻塞问题的自动解决窗口（客户端到点按推荐项/最佳判断处理）
 #[async_trait::async_trait]
 pub trait AskSink: Send + Sync {
-    async fn ask(
-        &self,
-        questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
-        auto_resolution_ms: Option<u64>,
-    ) -> wem_protocol::wire::agent::event::QuestionReply;
+    async fn ask(&self, questions: Vec<Question>, auto_resolution_ms: Option<u64>)
+    -> QuestionReply;
 }
 
 /// 快照出口（编辑工具落盘前调用）：把目标文件原文存入本轮编辑快照点
@@ -128,7 +126,7 @@ impl ToolContext {
     /// 给人看：工具执行中的进度（「编译 50%」「端口就绪」）。
     /// 不进上下文、不限次数——UI 实时显示，不占模型窗口
     pub fn emit(&self, text: impl Into<String>) {
-        let _ = self.progress.send(AgentEvent::ToolProgress {
+        let _ = self.progress.send(AgentUpdate::ToolProgress {
             call_id: self.ident.call_id.clone(),
             text: text.into(),
         });

@@ -57,8 +57,8 @@ fn sender_view(sender: &wem_agent::agent::ledger::MessageSender) -> MessageSende
 }
 
 /// 种类级投影：八档一一对应。消息本体按档分支构造（见 message_view），
-/// 分类统计走这里
-fn kind_view(kind: wem_agent::agent::ledger::MessageKind) -> MessageKind {
+/// 分类统计与用量事件的分账走这里
+pub(crate) fn kind_view(kind: wem_agent::agent::ledger::MessageKind) -> MessageKind {
     match kind {
         wem_agent::agent::ledger::MessageKind::User => MessageKind::User,
         wem_agent::agent::ledger::MessageKind::Assistant => MessageKind::Assistant,

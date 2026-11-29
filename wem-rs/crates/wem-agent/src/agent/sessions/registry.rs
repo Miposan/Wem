@@ -881,14 +881,14 @@ mod tests {
         let mut events_b = mgr.get_event_sender(&b).unwrap().subscribe();
 
         mgr.get_session(&a).unwrap().event_sender().send(
-            wem_protocol::wire::agent::event::AgentEvent::RunSettled {
+            crate::agent::events::AgentUpdate::RunSettled {
                 outcome: wem_protocol::wire::agent::run::RunOutcome::Completed,
             },
         );
         mgr.get_session(&b)
             .unwrap()
             .event_sender()
-            .send(wem_protocol::wire::agent::event::AgentEvent::TextDelta { text: "x".into() });
+            .send(crate::agent::events::AgentUpdate::TextDelta { text: "x".into() });
 
         let event_a = events_a.recv().await.unwrap();
         let event_b = events_b.recv().await.unwrap();

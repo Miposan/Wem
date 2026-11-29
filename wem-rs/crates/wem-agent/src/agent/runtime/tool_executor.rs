@@ -15,7 +15,9 @@ use tokio::sync::Mutex;
 
 use super::loop_runner::{AgentLoop, MAX_TOOL_CONCURRENCY, PendingToolCall};
 use crate::agent::event_stream::AgentEventStream;
-use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState};
+use crate::agent::events::AgentUpdate;
+use crate::agent::question::{Question, QuestionReply, QuestionResolution};
+use wem_protocol::wire::agent::event::AgentRunState;
 use wem_protocol::wire::agent::permission::{ApprovalDecision, DecisionReason};
 
 use super::agent::{PendingApproval, PendingInteraction, PendingQuestion};
@@ -214,7 +216,7 @@ impl AgentLoop {
                     ),
                 ),
                 Err(error) => {
-                    let _ = self.deps.event_tx.send(AgentEvent::ToolCallBegin {
+                    let _ = self.deps.event_tx.send(AgentUpdate::ToolCallBegin {
                         id: call.id.clone(),
                         name: call.name.clone(),
                         args: serde_json::Value::Null,
@@ -234,7 +236,7 @@ impl AgentLoop {
                 note = merge_notes(note, Some(shape));
             }
 
-            let _ = self.deps.event_tx.send(AgentEvent::ToolCallBegin {
+            let _ = self.deps.event_tx.send(AgentUpdate::ToolCallBegin {
                 id: call.id.clone(),
                 name: call.name.clone(),
                 args: args.clone(),
@@ -693,7 +695,7 @@ impl AgentLoop {
             runtime.set_state(AgentRunState::WaitingForUser);
         }
 
-        let _ = self.deps.event_tx.send(AgentEvent::PermissionRequired {
+        let _ = self.deps.event_tx.send(AgentUpdate::PermissionRequired {
             approval_id,
             tool_name: ready.call.name.clone(),
             args: ready.args.clone(),
@@ -856,10 +858,10 @@ struct LoopAskSink {
 
 /// 引擎侧放弃的回执：这些收尾都不是用户的选择，不能标成「用户作答」——
 /// 模型据此保守处理，历史上也看得出「没人答」而不是「答了空」
-fn dismissed_reply() -> wem_protocol::wire::agent::event::QuestionReply {
-    wem_protocol::wire::agent::event::QuestionReply {
+fn dismissed_reply() -> QuestionReply {
+    QuestionReply {
         answers: Vec::new(),
-        resolution: wem_protocol::wire::agent::event::QuestionResolution::Dismissed,
+        resolution: QuestionResolution::Dismissed,
     }
 }
 
@@ -867,11 +869,10 @@ fn dismissed_reply() -> wem_protocol::wire::agent::event::QuestionReply {
 impl crate::agent::tools::AskSink for LoopAskSink {
     async fn ask(
         &self,
-        questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
+        questions: Vec<Question>,
         auto_resolution_ms: Option<u64>,
-    ) -> wem_protocol::wire::agent::event::QuestionReply {
-        let (tx, rx) =
-            tokio::sync::oneshot::channel::<wem_protocol::wire::agent::event::QuestionReply>();
+    ) -> QuestionReply {
+        let (tx, rx) = tokio::sync::oneshot::channel::<QuestionReply>();
         {
             let mut rt = self.runtime.lock().await;
             // 已有挂起交互（审批或另一提问）不排队：按放弃返回，模型可稍后重试
@@ -887,7 +888,7 @@ impl crate::agent::tools::AskSink for LoopAskSink {
         }
         // auto_resolution_ms 交给客户端：非阻塞问题到点由 UI 用「推荐项 / 最佳判断」
         // 自动解决（可被用户的任何输入打断）。引擎侧只做长兜底超时
-        let _ = self.event_tx.send(AgentEvent::UserQuestionRequired {
+        let _ = self.event_tx.send(AgentUpdate::UserQuestionRequired {
             questions,
             auto_resolution_ms,
         });

@@ -4,9 +4,10 @@
 //! 是主 agent，也可能是任一子 agent——approval_id 是唯一路由键。
 
 use wem_protocol::wire::agent::context::UserContext;
-use wem_protocol::wire::agent::event::{AgentRunState, QuestionResolution};
+use wem_protocol::wire::agent::event::AgentRunState;
 use wem_protocol::wire::agent::permission::ApprovalDecision;
 
+use crate::agent::question::{QuestionReply, QuestionResolution};
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::sessions::types::{
     ResolvePermissionError, ResolveQuestionError, UpdateContextError,
@@ -70,10 +71,7 @@ impl Session {
     /// 「用户作答」「超时自动继续」「用户放弃」在工具结果里必须可分辨。
     /// 工具只给主 agent，挂起槽
     /// 只在主 runtime——不必像审批那样遍历成员表
-    pub async fn resolve_question(
-        &self,
-        reply: wem_protocol::wire::agent::event::QuestionReply,
-    ) -> Result<(), ResolveQuestionError> {
+    pub async fn resolve_question(&self, reply: QuestionReply) -> Result<(), ResolveQuestionError> {
         let _lease = self
             .work_lease()
             .await

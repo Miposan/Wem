@@ -9,12 +9,12 @@ use tokio::sync::{Mutex, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use wem_agent::agent::SessionRegistry;
+use wem_agent::agent::event_stream::SequencedUpdate;
 use wem_protocol::wire::ack::UnsubscribeAck;
-use wem_protocol::wire::agent::event::AgentStreamEvent;
 use wem_protocol::wire::jsonrpc::{Id, Response};
 use wem_protocol::wire::rpc::notifications;
 
-use super::projection::{notify_agent_error, push_metadata};
+use super::projection::{agent_stream_event, notify_agent_error, push_metadata};
 use super::sink::{SendOutcome, WsSink, notify};
 use crate::api::DEFAULT_HISTORY_LIMIT;
 use crate::api::error::{map_snapshot_error, to_response};
@@ -65,7 +65,7 @@ async fn resume_or_snapshot(
     since: Option<&Value>,
     snapshot_epoch: &str,
     snapshot_last_seq: u64,
-) -> (SnapshotWatermark, Vec<AgentStreamEvent>, Option<u64>) {
+) -> (SnapshotWatermark, Vec<SequencedUpdate>, Option<u64>) {
     let fallback = || {
         (
             SnapshotWatermark::new(snapshot_epoch.to_string(), snapshot_last_seq),
@@ -358,16 +358,16 @@ impl SnapshotWatermark {
         Self { epoch, seq }
     }
 
-    fn covers(&self, event: &AgentStreamEvent) -> bool {
+    fn covers(&self, event: &SequencedUpdate) -> bool {
         event.epoch == self.epoch && event.seq <= self.seq
     }
 }
 
 /// 单个 Agent 订阅的转发任务。
 async fn forward_agent_events(
-    mut events: broadcast::Receiver<AgentStreamEvent>,
+    mut events: broadcast::Receiver<SequencedUpdate>,
     watermark: SnapshotWatermark,
-    replay: Vec<AgentStreamEvent>,
+    replay: Vec<SequencedUpdate>,
     session_id: String,
     agent_id: String,
     sink: WsSink,
@@ -377,7 +377,12 @@ async fn forward_agent_events(
     // 补发内容之前就建立了，重叠的那部分由水位挡掉
     for event in replay {
         if matches!(
-            notify(&sink, notifications::AGENT_EVENT, &event).await,
+            notify(
+                &sink,
+                notifications::AGENT_EVENT,
+                &agent_stream_event(&event)
+            )
+            .await,
             SendOutcome::Closed
         ) {
             return;
@@ -391,7 +396,8 @@ async fn forward_agent_events(
                         continue;
                     }
                     if matches!(
-                        notify(&sink, notifications::AGENT_EVENT, &event).await,
+                        notify(&sink, notifications::AGENT_EVENT, &agent_stream_event(&event))
+                            .await,
                         SendOutcome::Closed
                     ) {
                         break;
@@ -494,15 +500,17 @@ mod tests {
     use super::{SnapshotWatermark, forward_agent_events};
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
-    use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent};
+    use wem_agent::agent::event_stream::SequencedUpdate;
+    use wem_agent::agent::events::AgentUpdate;
+    use wem_protocol::wire::agent::event::AgentStreamEvent;
 
-    fn stream_event(epoch: &str, seq: u64) -> AgentStreamEvent {
-        AgentStreamEvent {
+    fn stream_event(epoch: &str, seq: u64) -> SequencedUpdate {
+        SequencedUpdate {
             session_id: "s".into(),
             agent_id: "main".into(),
             epoch: epoch.into(),
             seq,
-            event: AgentEvent::TextDelta {
+            update: AgentUpdate::TextDelta {
                 text: format!("t{seq}"),
             },
         }

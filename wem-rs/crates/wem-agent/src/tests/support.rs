@@ -176,12 +176,12 @@ struct NoAnswer;
 impl crate::agent::tools::context::AskSink for NoAnswer {
     async fn ask(
         &self,
-        _questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,
+        _questions: Vec<crate::agent::question::Question>,
         _auto_resolution_ms: Option<u64>,
-    ) -> wem_protocol::wire::agent::event::QuestionReply {
-        wem_protocol::wire::agent::event::QuestionReply {
+    ) -> crate::agent::question::QuestionReply {
+        crate::agent::question::QuestionReply {
             answers: Vec::new(),
-            resolution: wem_protocol::wire::agent::event::QuestionResolution::Dismissed,
+            resolution: crate::agent::question::QuestionResolution::Dismissed,
         }
     }
 }

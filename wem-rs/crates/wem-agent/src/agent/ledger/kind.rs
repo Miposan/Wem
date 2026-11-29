@@ -73,21 +73,3 @@ impl std::fmt::Display for MessageKind {
         })
     }
 }
-
-impl MessageKind {
-    /// 线上那一档。种类两边各一份，而客户端读的事件由内核直接构造
-    /// （AgentEvent 就是线上形状），所以这一层映射落在内核出线的那一处；
-    /// daemon 的投影里另有一份同构的映射，给消息本体用
-    pub(crate) fn to_protocol(self) -> wem_protocol::MessageKind {
-        match self {
-            Self::User => wem_protocol::MessageKind::User,
-            Self::Assistant => wem_protocol::MessageKind::Assistant,
-            Self::ToolResult => wem_protocol::MessageKind::ToolResult,
-            Self::Environment => wem_protocol::MessageKind::Environment,
-            Self::Hook => wem_protocol::MessageKind::Hook,
-            Self::Compact => wem_protocol::MessageKind::Compact,
-            Self::SubAgent => wem_protocol::MessageKind::SubAgent,
-            Self::Notice => wem_protocol::MessageKind::Notice,
-        }
-    }
-}

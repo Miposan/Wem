@@ -20,7 +20,7 @@ const IMAGE_TOKENS: u32 = 1000;
 const USAGE_SAMPLE_CAPACITY: usize = 64;
 const RECENT_USAGE_SAMPLE_LIMIT: usize = 20;
 
-/// 用量采样（TUI ctx% 与 AgentEvent::Usage 的单一来源）：当前占用与分账，
+/// 用量采样（TUI ctx% 与 AgentUpdate::Usage 的单一来源）：当前占用与分账，
 /// 加上最近几次 provider 单次上报的采样历史
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UsageSamples {

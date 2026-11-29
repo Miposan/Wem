@@ -1,6 +1,6 @@
 //! 单个 Agent 的实时事件流。
 //!
-//! 事件只在显式订阅者之间分发；每个事件携带流 epoch 和单调序号。对话事实
+//! 事件只在显式订阅者之间分发；每条更新携带流 epoch 和单调序号。对话事实
 //! 仍由 AgentMessageLog 持久化，实时流只负责在线过程。
 
 use std::collections::VecDeque;
@@ -8,13 +8,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
-use wem_protocol::wire::agent::event::AgentEvent;
-use wem_protocol::wire::agent::event::AgentStreamEvent;
+
+use crate::agent::events::AgentUpdate;
 
 const EVENT_CAPACITY: usize = 256;
 
 /// 给断线重连的订阅者补发时，最多往回记这么多条。隔得更久的补不齐，退回拿快照
 const REPLAY_CAPACITY: usize = 512;
+
+/// 一个成员的实时流上的一条更新：它属于谁、在哪个纪元里排第几，加上内核事件
+/// 本身。序号只在同一 epoch 内单调——重装/重连后纪元换新，序号从头开始
+#[derive(Debug, Clone)]
+pub struct SequencedUpdate {
+    pub session_id: String,
+    pub agent_id: String,
+    pub epoch: String,
+    pub seq: u64,
+    pub update: AgentUpdate,
+}
 
 #[derive(Clone)]
 pub struct AgentEventStream {
@@ -26,9 +37,9 @@ struct Inner {
     agent_id: String,
     epoch: String,
     next_seq: AtomicU64,
-    tx: broadcast::Sender<AgentStreamEvent>,
-    /// 最近发过的事件，序号连续。只给重连的订阅者补发用
-    recent: Mutex<VecDeque<AgentStreamEvent>>,
+    tx: broadcast::Sender<SequencedUpdate>,
+    /// 最近发过的更新，序号连续。只给重连的订阅者补发用
+    recent: Mutex<VecDeque<SequencedUpdate>>,
 }
 
 impl AgentEventStream {
@@ -54,15 +65,15 @@ impl AgentEventStream {
         self.inner.next_seq.load(Ordering::Acquire)
     }
 
-    /// 发送一条在线事件。没有订阅者属于正常情况，调用方继续执行。
-    pub fn send(&self, event: AgentEvent) -> bool {
+    /// 发送一条更新。没有订阅者属于正常情况，调用方继续执行。
+    pub fn send(&self, update: AgentUpdate) -> bool {
         let seq = self.inner.next_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let event = AgentStreamEvent {
+        let event = SequencedUpdate {
             session_id: self.inner.session_id.clone(),
             agent_id: self.inner.agent_id.clone(),
             epoch: self.inner.epoch.clone(),
             seq,
-            event,
+            update,
         };
         self.remember(&event);
         self.inner.tx.send(event).is_ok()
@@ -70,7 +81,7 @@ impl AgentEventStream {
 
     /// 记住最近发过的几条，给断线重连的订阅者补发。先记再发：补发的内容和实时流
     /// 都以这份记录的末尾为界，刚发出的这一条不会落在两边之间
-    fn remember(&self, event: &AgentStreamEvent) {
+    fn remember(&self, event: &SequencedUpdate) {
         let mut recent = self.inner.recent.lock().unwrap_or_else(|e| e.into_inner());
         recent.push_back(event.clone());
         if recent.len() > REPLAY_CAPACITY {
@@ -78,14 +89,14 @@ impl AgentEventStream {
         }
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<AgentStreamEvent> {
+    pub fn subscribe(&self) -> broadcast::Receiver<SequencedUpdate> {
         self.inner.tx.subscribe()
     }
 
     /// 给断线重连的订阅者补发：它报上「看到第 seq 条了」，这里交回 seq 之后、到现在
-    /// 为止的全部事件。纪元对不上、它要的那一条已经被挤出去、或者它报的序号比最新的
+    /// 为止的全部更新。纪元对不上、它要的那一条已经被挤出去、或者它报的序号比最新的
     /// 还靠后，都交回 None，由调用方退回拿快照
-    pub fn replay_since(&self, epoch: &str, seq: u64) -> Option<Vec<AgentStreamEvent>> {
+    pub fn replay_since(&self, epoch: &str, seq: u64) -> Option<Vec<SequencedUpdate>> {
         if epoch != self.inner.epoch {
             return None;
         }
@@ -124,7 +135,7 @@ impl std::fmt::Debug for AgentEventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::wire::agent::event::AgentEvent;
+    use wem_protocol::wire::agent::run::RunOutcome;
 
     #[tokio::test]
     async fn stream_is_isolated_and_sequenced() {
@@ -133,10 +144,10 @@ mod tests {
         let mut first_rx = first.subscribe();
         let mut second_rx = second.subscribe();
 
-        first.send(AgentEvent::RunSettled {
-            outcome: wem_protocol::wire::agent::run::RunOutcome::Completed,
+        first.send(AgentUpdate::RunSettled {
+            outcome: RunOutcome::Completed,
         });
-        second.send(AgentEvent::TextDelta { text: "sub".into() });
+        second.send(AgentUpdate::TextDelta { text: "sub".into() });
 
         let event = first_rx.recv().await.unwrap();
         assert_eq!(event.session_id, "s1");
@@ -153,8 +164,8 @@ mod tests {
     #[test]
     fn replay_continues_after_the_cursor_and_gives_up_when_too_far_back() {
         let stream = AgentEventStream::new("s1", "main");
-        let settled = || AgentEvent::RunSettled {
-            outcome: wem_protocol::wire::agent::run::RunOutcome::Completed,
+        let settled = || AgentUpdate::RunSettled {
+            outcome: RunOutcome::Completed,
         };
         for _ in 0..5 {
             stream.send(settled());

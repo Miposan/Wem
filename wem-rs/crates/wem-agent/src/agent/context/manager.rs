@@ -383,7 +383,7 @@ impl ContextManager {
         );
     }
 
-    /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
+    /// 快照：TUI ctx% 与 AgentUpdate::Usage 的单一来源（含后台压缩状态）
     pub(crate) fn snapshot(&self) -> UsageSamples {
         self.usage.snapshot(
             self.context_budget,

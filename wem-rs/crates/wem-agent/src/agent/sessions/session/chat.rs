@@ -7,10 +7,10 @@
 
 use std::sync::Arc;
 
+use crate::agent::events::AgentUpdate;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::MessageSender;
 use wem_protocol::settings::main_agent_key;
-use wem_protocol::wire::agent::event::AgentEvent;
 use wem_protocol::wire::agent::kind::MAIN_AGENT_ID;
 use wem_protocol::wire::agent::run::QueuedInput;
 
@@ -111,7 +111,7 @@ impl Session {
                 input.source,
             )
         };
-        let _ = self.main_agent.event_tx.send(AgentEvent::InputClaimed {
+        let _ = self.main_agent.event_tx.send(AgentUpdate::InputClaimed {
             id: id.to_string(),
             source,
         });

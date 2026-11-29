@@ -255,10 +255,36 @@ pub(crate) async fn resolve_question(params: &Value, state: &WsState) -> Result<
     state
         .daemon
         .session_manager
-        .resolve_question(&p.session_id, p.reply)
+        .resolve_question(&p.session_id, question_reply(&p.reply))
         .await
         .map_err(|e| AppError::Internal(format!("{e}")))?;
     to_value(Ack::DONE)
+}
+
+/// 回执的内核形状：答案与结束原因逐档翻（内核那一份是 ask_user 的词汇）。
+/// 线上叫法不进内核——边界的参数翻译只在这一处发生
+fn question_reply(
+    reply: &wem_protocol::wire::agent::event::QuestionReply,
+) -> wem_agent::agent::question::QuestionReply {
+    use wem_agent::agent::question::QuestionResolution;
+    use wem_protocol::wire::agent::event::QuestionResolution as WireResolution;
+
+    wem_agent::agent::question::QuestionReply {
+        answers: reply
+            .answers
+            .iter()
+            .map(|answer| wem_agent::agent::question::QuestionAnswer {
+                id: answer.id.clone(),
+                selected: answer.selected.clone(),
+                custom: answer.custom.clone(),
+            })
+            .collect(),
+        resolution: match reply.resolution {
+            WireResolution::Answered => QuestionResolution::Answered,
+            WireResolution::Auto => QuestionResolution::Auto,
+            WireResolution::Dismissed => QuestionResolution::Dismissed,
+        },
+    }
 }
 
 /// session.rewind：撤销到快照点

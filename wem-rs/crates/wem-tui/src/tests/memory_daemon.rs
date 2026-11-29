@@ -81,7 +81,7 @@ impl DaemonApi for MemoryDaemon {
         reply: wem_protocol::wire::agent::event::QuestionReply,
     ) -> Result<(), String> {
         self.runtime
-            .resolve_question(session_id, reply)
+            .resolve_question(session_id, question_reply(&reply))
             .await
             .map_err(|e| format!("{e:?}"))
     }
@@ -287,5 +287,32 @@ impl DaemonApi for MemoryDaemon {
         let (tx, rx) = broadcast::channel(1);
         drop(tx);
         rx
+    }
+}
+
+/// 线上回执 → 内核形状：真实 daemon 在接入层做同一件事
+///（wem-daemon 的 api::methods::session::question_reply）。内存替身没有那一层，
+/// 就地补一次——这张契约一端说线上话，另一端认内核的提问词汇
+fn question_reply(
+    reply: &wem_protocol::wire::agent::event::QuestionReply,
+) -> wem_agent::agent::question::QuestionReply {
+    use wem_agent::agent::question::{QuestionAnswer, QuestionReply, QuestionResolution};
+    use wem_protocol::wire::agent::event::QuestionResolution as WireResolution;
+
+    QuestionReply {
+        answers: reply
+            .answers
+            .iter()
+            .map(|answer| QuestionAnswer {
+                id: answer.id.clone(),
+                selected: answer.selected.clone(),
+                custom: answer.custom.clone(),
+            })
+            .collect(),
+        resolution: match reply.resolution {
+            WireResolution::Answered => QuestionResolution::Answered,
+            WireResolution::Auto => QuestionResolution::Auto,
+            WireResolution::Dismissed => QuestionResolution::Dismissed,
+        },
     }
 }

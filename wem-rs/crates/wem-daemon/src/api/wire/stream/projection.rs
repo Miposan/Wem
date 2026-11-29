@@ -7,11 +7,19 @@ use serde_json::json;
 use tokio::sync::broadcast;
 
 use wem_agent::agent::SessionRegistry;
+use wem_agent::agent::event_stream::SequencedUpdate;
+use wem_agent::agent::events::{AgentUpdate, LoopPhase};
+use wem_agent::agent::question::Question;
+use wem_protocol::wire::agent::event::{
+    AgentEvent, AgentStreamEvent, Phase, QuestionOption, UsageReport, UserQuestion,
+};
 use wem_protocol::wire::agent::session::AgentErrorNotification;
 use wem_protocol::wire::knowledge::DocumentChangeNotification;
 use wem_protocol::wire::rpc::notifications;
+use wem_provider::Usage;
 
 use super::sink::{SendOutcome, WsSink, notify};
+use crate::api::wire::projection::kind_view;
 use crate::knowledge::{Knowledge, KnowledgeEvent};
 
 // ─── 单条通知的形状 ─────────────────────────────────────────────
@@ -49,6 +57,164 @@ pub(crate) async fn push_metadata(
         notify(sink, notifications::SESSION_METADATA, &notification).await,
         SendOutcome::Closed
     )
+}
+
+// ─── 内核事件 ───────────────────────────────────────────────────
+
+/// 流上的一条内核更新 → 线上的一帧：身份与序号原样带走，事件本体走 agent_event
+pub(crate) fn agent_stream_event(event: &SequencedUpdate) -> AgentStreamEvent {
+    AgentStreamEvent {
+        session_id: event.session_id.clone(),
+        agent_id: event.agent_id.clone(),
+        epoch: event.epoch.clone(),
+        seq: event.seq,
+        event: agent_event(&event.update),
+    }
+}
+
+/// 内核事件 → 接口事件：十六档一一对应，逐字段构造（不写 ..）。内核加一种更新、
+/// 或给某个变体加字段，这里先编译不过，逼着一起决定线上要不要跟着变
+pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
+    match update {
+        AgentUpdate::TextDelta { text } => AgentEvent::TextDelta { text: text.clone() },
+        AgentUpdate::ThinkingDelta { text } => AgentEvent::ThinkingDelta { text: text.clone() },
+        AgentUpdate::InputQueued {
+            id,
+            text,
+            source,
+            delivery,
+        } => AgentEvent::InputQueued {
+            id: id.clone(),
+            text: text.clone(),
+            source: source.clone(),
+            delivery: *delivery,
+        },
+        AgentUpdate::InputClaimed { id, source } => AgentEvent::InputClaimed {
+            id: id.clone(),
+            source: source.clone(),
+        },
+        AgentUpdate::ToolCallBegin { id, name, args } => AgentEvent::ToolCallBegin {
+            id: id.clone(),
+            name: name.clone(),
+            args: args.clone(),
+        },
+        AgentUpdate::ToolProgress { call_id, text } => AgentEvent::ToolProgress {
+            call_id: call_id.clone(),
+            text: text.clone(),
+        },
+        AgentUpdate::ToolCallEnd {
+            id,
+            result_summary,
+            summary,
+            is_error,
+        } => AgentEvent::ToolCallEnd {
+            id: id.clone(),
+            result_summary: result_summary.clone(),
+            summary: summary.clone(),
+            is_error: *is_error,
+        },
+        AgentUpdate::PermissionRequired {
+            approval_id,
+            tool_name,
+            args,
+            message,
+            reason,
+            suggestions,
+        } => AgentEvent::PermissionRequired {
+            approval_id: approval_id.clone(),
+            tool_name: tool_name.clone(),
+            args: args.clone(),
+            message: message.clone(),
+            reason: reason.clone(),
+            suggestions: suggestions.clone(),
+        },
+        // 线上用 0 表示「不限圈数」：循环不设步数上限这件事，走这个既有约定出去
+        AgentUpdate::StepProgress { step } => AgentEvent::StepProgress {
+            step: *step,
+            max_steps: 0,
+        },
+        AgentUpdate::PhaseChanged { phase } => AgentEvent::PhaseChanged {
+            phase: phase_view(*phase),
+        },
+        AgentUpdate::Usage {
+            context_used,
+            context_max,
+            compact,
+            by_kind,
+            report,
+        } => AgentEvent::Usage {
+            context_used: *context_used,
+            context_max: *context_max,
+            compact: *compact,
+            by_kind: by_kind
+                .iter()
+                .map(|(kind, tokens)| (kind_view(*kind), *tokens))
+                .collect(),
+            report: report.as_ref().map(usage_report),
+        },
+        AgentUpdate::SystemNotice { text } => AgentEvent::SystemNotice { text: text.clone() },
+        AgentUpdate::UserQuestionRequired {
+            questions,
+            auto_resolution_ms,
+        } => AgentEvent::UserQuestionRequired {
+            questions: questions.iter().map(user_question_view).collect(),
+            auto_resolution_ms: *auto_resolution_ms,
+        },
+        AgentUpdate::LoopEnd => AgentEvent::LoopEnd,
+        AgentUpdate::RunSettled { outcome } => AgentEvent::RunSettled { outcome: *outcome },
+        AgentUpdate::Error { message } => AgentEvent::Error {
+            message: message.clone(),
+        },
+    }
+}
+
+/// 循环阶段 → 线上阶段：七档一一对应
+fn phase_view(phase: LoopPhase) -> Phase {
+    match phase {
+        LoopPhase::Initializing => Phase::Initializing,
+        LoopPhase::PreparingStep => Phase::PreparingStep,
+        LoopPhase::GeneratingModel => Phase::GeneratingModel,
+        LoopPhase::ExecutingTools => Phase::ExecutingTools,
+        LoopPhase::Completed => Phase::Completed,
+        LoopPhase::Cancelled => Phase::Cancelled,
+        LoopPhase::Failed => Phase::Failed,
+    }
+}
+
+fn user_question_view(question: &Question) -> UserQuestion {
+    UserQuestion {
+        id: question.id.clone(),
+        header: question.header.clone(),
+        question: question.question.clone(),
+        detail: question.detail.clone(),
+        options: question
+            .options
+            .iter()
+            .map(|option| QuestionOption {
+                label: option.label.clone(),
+                description: option.description.clone(),
+            })
+            .collect(),
+        multi_select: question.multi_select,
+    }
+}
+
+/// 服务商上报 → 线上形状。两套类型各自独立：provider 决定报什么字段，接口层
+/// 决定线上叫什么名字，翻译只在这一处发生。穷尽解构（不带 ..）：provider 加
+/// 字段时这里编译不过，逼着一起决定线上要不要跟着加
+fn usage_report(usage: &Usage) -> UsageReport {
+    let Usage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        cache_creation_input_tokens,
+    } = *usage;
+    UsageReport {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        cache_creation_input_tokens,
+    }
 }
 
 // ─── 知识库变更广播 ─────────────────────────────────────────────
@@ -117,6 +283,96 @@ async fn broadcast<T: serde::Serialize>(
 mod tests {
     use tokio::sync::mpsc;
     use wem_agent::agent::SessionRegistry;
+
+    use super::{agent_event, usage_report};
+    use wem_agent::agent::events::{AgentUpdate, LoopPhase};
+    use wem_agent::agent::ledger::MessageKind;
+    use wem_agent::agent::question::{Question, QuestionOption};
+    use wem_protocol::wire::agent::event::AgentEvent;
+    use wem_provider::Usage;
+
+    /// 线上字段名与形状是前端约定：投影之后一个不多一个不少
+    #[test]
+    fn usage_projection_keeps_the_wire_field_names() {
+        let usage = Usage {
+            input_tokens: 1_200,
+            output_tokens: 300,
+            cached_input_tokens: 1_000,
+            cache_creation_input_tokens: 40,
+        };
+
+        assert_eq!(
+            serde_json::to_value(usage_report(&usage)).unwrap(),
+            serde_json::json!({
+                "input_tokens": 1_200,
+                "output_tokens": 300,
+                "cached_input_tokens": 1_000,
+                "cache_creation_input_tokens": 40,
+            })
+        );
+    }
+
+    /// 用量事件整帧的形状：分账的种类翻成线上那一档，回报缺省时键不出现
+    #[test]
+    fn usage_event_projects_kinds_and_omits_a_missing_report() {
+        let event = agent_event(&AgentUpdate::Usage {
+            context_used: 1_000,
+            context_max: 2_000,
+            compact: Default::default(),
+            by_kind: vec![(MessageKind::Notice, 40), (MessageKind::User, 10)],
+            report: None,
+        });
+
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "usage");
+        assert_eq!(json["context_used"], 1_000);
+        assert_eq!(
+            json["by_kind"],
+            serde_json::json!([["notice", 40], ["user", 10]])
+        );
+        assert!(json.get("report").is_none(), "{json}");
+    }
+
+    /// 提问、阶段、进度三档的线上形状：字段名与取值都照旧
+    #[test]
+    fn question_phase_and_step_keep_their_wire_shape() {
+        let question = Question {
+            id: "scope".into(),
+            header: "范围".into(),
+            question: "改哪一层？".into(),
+            detail: None,
+            options: vec![QuestionOption {
+                label: "内核".into(),
+                description: "先动内核".into(),
+            }],
+            multi_select: false,
+        };
+
+        let asked = serde_json::to_value(agent_event(&AgentUpdate::UserQuestionRequired {
+            questions: vec![question],
+            auto_resolution_ms: Some(60_000),
+        }))
+        .unwrap();
+        assert_eq!(asked["type"], "user_question_required");
+        assert_eq!(asked["questions"][0]["id"], "scope");
+        assert_eq!(asked["questions"][0]["options"][0]["label"], "内核");
+        assert_eq!(asked["auto_resolution_ms"], 60_000);
+
+        let phase = serde_json::to_value(agent_event(&AgentUpdate::PhaseChanged {
+            phase: LoopPhase::GeneratingModel,
+        }))
+        .unwrap();
+        assert_eq!(phase["phase"], "streaming_model", "线上叫法照旧");
+
+        let step =
+            serde_json::to_value(agent_event(&AgentUpdate::StepProgress { step: 3 })).unwrap();
+        assert_eq!(step["max_steps"], 0, "0 = 不限圈数");
+
+        assert!(matches!(
+            agent_event(&AgentUpdate::LoopEnd),
+            AgentEvent::LoopEnd
+        ));
+    }
 
     /// 名册落后时的补偿是「重推全量」：客户端收到的是完整投影，不是增量
     #[tokio::test]

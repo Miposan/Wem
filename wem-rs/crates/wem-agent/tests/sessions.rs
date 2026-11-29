@@ -337,15 +337,15 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
             break;
         };
         let event = event.expect("event channel open");
-        match event.event {
-            wem_protocol::wire::agent::event::AgentEvent::SystemNotice { text } => {
+        match event.update {
+            wem_agent::agent::events::AgentUpdate::SystemNotice { text } => {
                 assert!(!text.contains(&report), "汇报不应再经 SystemNotice 双显");
                 assert!(
                     !text.contains("完成，转入待机"),
                     "no synthetic completion notice"
                 );
             }
-            wem_protocol::wire::agent::event::AgentEvent::InputQueued { text, source, .. }
+            wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
                 if matches!(
                     source,
                     wem_protocol::wire::agent::run::InboundSource::SubAgent { .. }
@@ -433,8 +433,8 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
         let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
             break;
         };
-        if let wem_protocol::wire::agent::event::AgentEvent::ToolCallEnd { is_error, .. } =
-            event.expect("event channel open").event
+        if let wem_agent::agent::events::AgentUpdate::ToolCallEnd { is_error, .. } =
+            event.expect("event channel open").update
         {
             assert!(!is_error, "旧白名单下 read_file 应可执行，而不是回错误结果");
             read_ok = true;
@@ -475,8 +475,8 @@ async fn failed_sub_agent_notifies_main() {
             break;
         };
         let event = event.expect("event channel open");
-        match event.event {
-            wem_protocol::wire::agent::event::AgentEvent::InputQueued { text, source, .. }
+        match event.update {
+            wem_agent::agent::events::AgentUpdate::InputQueued { text, source, .. }
                 if matches!(
                     source,
                     wem_protocol::wire::agent::run::InboundSource::SubAgent { .. }
@@ -514,9 +514,7 @@ fn new_session(hub: &Arc<SessionRegistry>, dir: &std::path::Path) -> String {
 /// 收事件直到收口信号 RunSettled（失败路径同样发它，Error 只带原因）；
 /// 返回 (是否见工具完成, 全文, 是否见错误)
 async fn drain_until_settled(
-    events: &mut tokio::sync::broadcast::Receiver<
-        wem_protocol::wire::agent::event::AgentStreamEvent,
-    >,
+    events: &mut tokio::sync::broadcast::Receiver<wem_agent::agent::event_stream::SequencedUpdate>,
     timeout_secs: u64,
 ) -> (bool, String, Option<String>) {
     let mut tool_done = false;
@@ -527,13 +525,11 @@ async fn drain_until_settled(
             .await
             .expect("事件通道超时（应为 RunSettled 收口）")
             .expect("广播通道关闭");
-        match ev.event {
-            wem_protocol::wire::agent::event::AgentEvent::ToolCallEnd { .. } => tool_done = true,
-            wem_protocol::wire::agent::event::AgentEvent::TextDelta { text: t } => {
-                text.push_str(&t)
-            }
-            wem_protocol::wire::agent::event::AgentEvent::RunSettled { .. } => break,
-            wem_protocol::wire::agent::event::AgentEvent::Error { message } => {
+        match ev.update {
+            wem_agent::agent::events::AgentUpdate::ToolCallEnd { .. } => tool_done = true,
+            wem_agent::agent::events::AgentUpdate::TextDelta { text: t } => text.push_str(&t),
+            wem_agent::agent::events::AgentUpdate::RunSettled { .. } => break,
+            wem_agent::agent::events::AgentUpdate::Error { message } => {
                 // Error 只是原因：收口信号随后就到，继续读到 RunSettled
                 error = Some(message);
             }
@@ -547,7 +543,7 @@ async fn drain_until_settled(
 fn session_events(
     hub: &SessionRegistry,
     id: &str,
-) -> tokio::sync::broadcast::Receiver<wem_protocol::wire::agent::event::AgentStreamEvent> {
+) -> tokio::sync::broadcast::Receiver<wem_agent::agent::event_stream::SequencedUpdate> {
     hub.get_event_sender(id)
         .expect("session events")
         .subscribe()
@@ -655,12 +651,12 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
             .await
             .expect("事件通道超时")
             .expect("广播通道关闭");
-        match ev.event {
-            wem_protocol::wire::agent::event::AgentEvent::ToolCallEnd {
-                result_summary, ..
-            } => result.push_str(&result_summary),
-            wem_protocol::wire::agent::event::AgentEvent::RunSettled { .. } => break,
-            wem_protocol::wire::agent::event::AgentEvent::Error { message } => {
+        match ev.update {
+            wem_agent::agent::events::AgentUpdate::ToolCallEnd { result_summary, .. } => {
+                result.push_str(&result_summary)
+            }
+            wem_agent::agent::events::AgentUpdate::RunSettled { .. } => break,
+            wem_agent::agent::events::AgentUpdate::Error { message } => {
                 panic!("不应有错误: {message}")
             }
             _ => {}
@@ -704,12 +700,12 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
             .await
             .expect("事件通道超时")
             .expect("广播通道关闭");
-        match ev.event {
-            wem_protocol::wire::agent::event::AgentEvent::ToolCallEnd {
-                result_summary, ..
-            } => result.push_str(&result_summary),
-            wem_protocol::wire::agent::event::AgentEvent::RunSettled { .. } => break,
-            wem_protocol::wire::agent::event::AgentEvent::Error { message } => {
+        match ev.update {
+            wem_agent::agent::events::AgentUpdate::ToolCallEnd { result_summary, .. } => {
+                result.push_str(&result_summary)
+            }
+            wem_agent::agent::events::AgentUpdate::RunSettled { .. } => break,
+            wem_agent::agent::events::AgentUpdate::Error { message } => {
                 panic!("别名调用不应失败: {message}")
             }
             _ => {}

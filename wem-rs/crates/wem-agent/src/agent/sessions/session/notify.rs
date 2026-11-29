@@ -216,8 +216,8 @@ mod tests {
             };
             let event = event.expect("event channel open");
             if matches!(
-                &event.event,
-                wem_protocol::wire::agent::event::AgentEvent::InputQueued { text, .. }
+                &event.update,
+                crate::agent::events::AgentUpdate::InputQueued { text, .. }
                     if text.contains("first finished")
             ) {
                 saw_notice = true;
@@ -261,8 +261,8 @@ mod tests {
             match tokio::time::timeout(remaining, events.recv()).await {
                 Ok(Ok(event)) => assert!(
                     !matches!(
-                        event.event,
-                        wem_protocol::wire::agent::event::AgentEvent::SystemNotice { ref text }
+                        event.update,
+                        crate::agent::events::AgentUpdate::SystemNotice { ref text }
                             if text.contains("build ok")
                     ),
                     "任务完成通知不应广播到对话流"

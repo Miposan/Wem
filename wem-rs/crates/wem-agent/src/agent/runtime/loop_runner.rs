@@ -45,6 +45,7 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
+use crate::agent::events::{AgentUpdate, LoopPhase};
 use crate::agent::ledger::MessageSender;
 use crate::agent::permission::PermissionEngine;
 use wem_protocol::wire::agent::kind::AgentKind;
@@ -52,7 +53,7 @@ use wem_protocol::wire::agent::run::{RunEnded, RunOutcome};
 
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
-use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState, Phase, UsageReport};
+use wem_protocol::wire::agent::event::AgentRunState;
 use wem_provider::ContentBlock;
 use wem_provider::retry::{self, RetryPolicy};
 use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
@@ -375,35 +376,6 @@ impl AgentLoop {
         }
     }
 
-    /// 循环阶段的转换守卫：advance_phase 每次推进前检查，只允许相邻阶段
-    /// 之间的合法转移，拦截跳步。直接用协议层的 Phase 枚举（它本来就要
-    /// 广播给客户端），不另设内部枚举。
-    fn can_transition(from: Phase, to: Phase) -> bool {
-        use Phase::*;
-
-        if from == to {
-            return true;
-        }
-
-        matches!(
-            (from, to),
-            (Initializing, PreparingStep)
-                | (Initializing, Cancelled)
-                | (Initializing, Failed)
-                | (PreparingStep, GeneratingModel)
-                | (PreparingStep, Completed)
-                | (PreparingStep, Cancelled)
-                | (PreparingStep, Failed)
-                | (GeneratingModel, ExecutingTools)
-                | (GeneratingModel, Completed)
-                | (GeneratingModel, Cancelled)
-                | (GeneratingModel, Failed)
-                | (ExecutingTools, PreparingStep)
-                | (ExecutingTools, Cancelled)
-                | (ExecutingTools, Failed)
-        )
-    }
-
     /// 依赖单包直传（RuntimeDeps 与 AgentRuntime 的 deps 同源）。本实例
     /// 特有的是身份（session_id/agent_id）、轮级令牌、agent 级的权限与
     /// 上下文管理器、runtime 句柄
@@ -430,17 +402,17 @@ impl AgentLoop {
     }
 
     /// 阶段推进器：把循环从当前阶段推进到下一个阶段。
-    /// 过守卫（can_transition 查合法转移图，拦跳步）→ 广播 PhaseChanged
+    /// 过守卫（LoopPhase::can_advance_to 查合法转移图，拦跳步）→ 广播 PhaseChanged
     /// 给客户端（UI 的过程显示）→ 更新 current。非法转移返回错误，
     /// 调用点的 ? 会打断整个 run。
     /// phase 是 run() 的局部变量（不是 self 字段）：生命周期跟着一次 run 走。
     /// send 的返回值故意丢弃——没有订阅者时广播失败，事件尽力送达即可。
-    fn advance_phase(&self, current: &mut Phase, next: Phase) -> Result<(), AgentError> {
-        if Self::can_transition(*current, next) {
+    fn advance_phase(&self, current: &mut LoopPhase, next: LoopPhase) -> Result<(), AgentError> {
+        if current.can_advance_to(next) {
             let _ = self
                 .deps
                 .event_tx
-                .send(AgentEvent::PhaseChanged { phase: next });
+                .send(AgentUpdate::PhaseChanged { phase: next });
             *current = next;
             Ok(())
         } else {
@@ -490,9 +462,9 @@ impl AgentLoop {
             agent = %self.agent_id.as_deref().unwrap_or("main"),
             "loop start"
         );
-        let mut phase = Phase::Initializing;
+        let mut phase = LoopPhase::Initializing;
         if let Err(error) = self.run_steps(&mut phase).await {
-            self.advance_phase(&mut phase, Phase::Failed)?;
+            self.advance_phase(&mut phase, LoopPhase::Failed)?;
             return Err(self.settle_failed(error).await);
         }
         Ok(())
@@ -500,7 +472,7 @@ impl AgentLoop {
 
     /// 起步，然后一步一步推进到这一轮结束。正常结束（完成、取消）在循环里落定后
     /// 返回 Ok，出错抛给 run_inner
-    async fn run_steps(&self, phase: &mut Phase) -> Result<(), AgentError> {
+    async fn run_steps(&self, phase: &mut LoopPhase) -> Result<(), AgentError> {
         // 先取走排队里的输入（空闲起轮时积压的、竞态窗口里入队的），先于任何新输入
         // 落位，保持「排队的在前、新说的在后」。用户输入只有队列这一条入口：
         // deliver 入队，这里与每个 step 边界取走、落账、进上下文
@@ -508,13 +480,17 @@ impl AgentLoop {
         self.persist_queued_inputs(drained).await?;
         self.runtime.lock().await.set_state(AgentRunState::Running);
         let mut turn = self.resolve_turn_model().await;
-        self.advance_phase(phase, Phase::PreparingStep)?;
+        self.advance_phase(phase, LoopPhase::PreparingStep)?;
         self.step_loop(phase, &mut turn).await
     }
 
     /// 每一步：取走运行中新到的输入，组装上下文，让模型输出，再按输出执行工具或
     /// 收尾。不限步数，靠「模型不再调用工具」结束；几条连续出错的保护记在 LoopState
-    async fn step_loop(&self, phase: &mut Phase, turn: &mut TurnModel) -> Result<(), AgentError> {
+    async fn step_loop(
+        &self,
+        phase: &mut LoopPhase,
+        turn: &mut TurnModel,
+    ) -> Result<(), AgentError> {
         let mut state = LoopState::new(self.runtime.lock().await.config.budget_tokens);
         loop {
             if self.cancel.is_cancelled() {
@@ -529,15 +505,15 @@ impl AgentLoop {
             // 请求发出前先广播一次占用估算：发消息后头栏立刻反映本步组装后的占用，
             // 不必等整步完成
             self.broadcast_usage(None).await;
-            // max_steps 为 0 表示不限，界面只显示当前步
-            let _ = self.deps.event_tx.send(AgentEvent::StepProgress {
-                step: state.step,
-                max_steps: 0,
-            });
+            // 圈数不设上限（上限只来自 token 预算），界面只显示当前第几圈
+            let _ = self
+                .deps
+                .event_tx
+                .send(AgentUpdate::StepProgress { step: state.step });
             state.step += 1;
             self.deps.stats.record_step();
 
-            self.advance_phase(phase, Phase::GeneratingModel)?;
+            self.advance_phase(phase, LoopPhase::GeneratingModel)?;
             let mut output = self
                 .generate_with_recovery(&input, turn, &mut state)
                 .await?;
@@ -577,17 +553,17 @@ impl AgentLoop {
                 continue;
             }
 
-            self.advance_phase(phase, Phase::ExecutingTools)?;
+            self.advance_phase(phase, LoopPhase::ExecutingTools)?;
             self.run_tool_calls(&output, &input, &mut state).await?;
             // 循环边界信号，hook 与扩展消费，界面忽略
-            let _ = self.deps.event_tx.send(AgentEvent::LoopEnd);
-            self.advance_phase(phase, Phase::PreparingStep)?;
+            let _ = self.deps.event_tx.send(AgentUpdate::LoopEnd);
+            self.advance_phase(phase, LoopPhase::PreparingStep)?;
         }
     }
 
     /// 取消收尾
-    async fn finish_cancelled(&self, phase: &mut Phase) -> Result<(), AgentError> {
-        self.advance_phase(phase, Phase::Cancelled)?;
+    async fn finish_cancelled(&self, phase: &mut LoopPhase) -> Result<(), AgentError> {
+        self.advance_phase(phase, LoopPhase::Cancelled)?;
         self.finish_completed(RunOutcome::Cancelled).await;
         Ok(())
     }
@@ -627,7 +603,7 @@ impl AgentLoop {
                 Some(retry_input) => {
                     state.fallback_tried = true;
                     tracing::warn!(error = %error, fallback = %retry_input.model, "主模型失败，切备选模型重试");
-                    let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
+                    let _ = self.deps.event_tx.send(AgentUpdate::SystemNotice {
                         text: format!(
                             "主模型调用失败（{error}），已切换备选模型 {} 重试",
                             retry_input.model
@@ -718,7 +694,7 @@ impl AgentLoop {
             ),
         );
         self.persist_message(notice).await?;
-        let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
+        let _ = self.deps.event_tx.send(AgentUpdate::SystemNotice {
             text: "工具参数不完整，已丢弃本批调用并请求模型重试".to_string(),
         });
         Ok(())
@@ -728,7 +704,7 @@ impl AgentLoop {
     /// 回报、Stop hook 不让停、结束前又排进了新输入。返回 true 表示已经按「完成」落定
     async fn try_to_finish(
         &self,
-        phase: &mut Phase,
+        phase: &mut LoopPhase,
         turn: &mut TurnModel,
         state: &mut LoopState,
     ) -> Result<bool, AgentError> {
@@ -755,7 +731,7 @@ impl AgentLoop {
             state.fallback_tried = false;
             return Ok(false);
         }
-        self.advance_phase(phase, Phase::Completed)?;
+        self.advance_phase(phase, LoopPhase::Completed)?;
         self.finish_completed(RunOutcome::Completed).await;
         Ok(true)
     }
@@ -813,7 +789,7 @@ impl AgentLoop {
                     .await?;
                 return Ok(true);
             }
-            let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
+            let _ = self.deps.event_tx.send(AgentUpdate::SystemNotice {
                 text: format!("Stop hook 连续拒绝 {MAX_STOP_DENIALS} 次，强制结束"),
             });
         }
@@ -916,7 +892,7 @@ impl AgentLoop {
         // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发。
         // 标记住在 ContextManager（组装末尾置位），这里取走广播
         if self.context_manager.lock().await.take_compact_stalled() {
-            let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
+            let _ = self.deps.event_tx.send(AgentUpdate::SystemNotice {
                 text:
                     "上下文压缩收益不足：多次压缩后仍接近窗口上限，建议切换更大窗口的模型或清理会话"
                         .to_string(),
@@ -934,22 +910,18 @@ impl AgentLoop {
         })
     }
 
-    /// 广播上下文占用（估算值，口径只有一处）。两个调用点：请求发出前（让
-    /// 占用立刻跟上本步组装后的样子）与本步完成后。reported 是服务商对刚完成
-    /// 那次请求的回报：请求发出前没有回报；服务商没给用量的也不算回报——
-    /// 一份全 0 的「回报」会把界面上一次的真实数字冲掉
+    /// 广播上下文占用（估算 + 校准后的唯一真数，口径只有一处）。两个调用点：
+    /// 请求发出前（让占用立刻跟上本步组装后的样子）与本步完成后。reported 是
+    /// 服务商对刚完成那次请求的回报：请求发出前没有回报；服务商没给用量的也
+    /// 不算回报——一份全 0 的「回报」会把界面上一次的真实数字冲掉
     async fn broadcast_usage(&self, reported: Option<Usage>) {
         let snap = self.context_manager.lock().await.snapshot();
-        let _ = self.deps.event_tx.send(AgentEvent::Usage {
+        let _ = self.deps.event_tx.send(AgentUpdate::Usage {
             context_used: snap.used,
             context_max: snap.max,
             compact: snap.compact,
-            by_kind: snap
-                .by_kind
-                .into_iter()
-                .map(|(kind, tokens)| (kind.to_protocol(), tokens))
-                .collect(),
-            report: reported.as_ref().map(usage_report),
+            by_kind: snap.by_kind,
+            report: reported,
         });
     }
 
@@ -1083,7 +1055,8 @@ impl AgentLoop {
                             GenerationEvent::TextDelta { text } => {
                                 if !text.is_empty() {
                                     text_response.push_str(&text);
-                                    let _ = self.deps.event_tx.send(AgentEvent::TextDelta { text });
+                                    let _ =
+                                        self.deps.event_tx.send(AgentUpdate::TextDelta { text });
                                 }
                             }
                             GenerationEvent::ToolCallBegin { id, name } => {
@@ -1121,7 +1094,10 @@ impl AgentLoop {
                                 // 思考链：全文累积落历史（工具步必须回传，见
                                 // wem-primitives 的 content.rs），同时实时广播给 UI 渲染思考块
                                 thinking_response.push_str(&text);
-                                let _ = self.deps.event_tx.send(AgentEvent::ThinkingDelta { text });
+                                let _ = self
+                                    .deps
+                                    .event_tx
+                                    .send(AgentUpdate::ThinkingDelta { text });
                             }
                             GenerationEvent::ThinkingSignature { signature } => {
                                 // 思考签名（Anthropic 系）：累积到本步的思考块上，
@@ -1266,7 +1242,7 @@ impl AgentLoop {
         // result_summary 是截断的内容（16KB 上限覆盖 apply_patch 的完整 diff；
         // 恢复会话时 UI 侧另从持久化消息取全量）
         for o in results {
-            let _ = self.deps.event_tx.send(AgentEvent::ToolCallEnd {
+            let _ = self.deps.event_tx.send(AgentUpdate::ToolCallEnd {
                 id: o.id,
                 result_summary: tool_result_event_summary(&o.result),
                 summary: o.summary,
@@ -1300,7 +1276,7 @@ impl AgentLoop {
             rt.finish_request();
             rt.set_state(state);
         }
-        let _ = self.deps.event_tx.send(AgentEvent::RunSettled { outcome });
+        let _ = self.deps.event_tx.send(AgentUpdate::RunSettled { outcome });
         record(&self.deps.stats);
     }
 
@@ -1394,7 +1370,7 @@ impl AgentLoop {
             let _ = self
                 .deps
                 .event_tx
-                .send(AgentEvent::InputClaimed { id, source });
+                .send(AgentUpdate::InputClaimed { id, source });
         }
         Ok(())
     }
@@ -1454,7 +1430,7 @@ impl AgentLoop {
     /// 成功、取消一样只有一个收口出口，客户端不必再判断「Error 算不算结束」
     async fn settle_failed(&self, err: AgentError) -> AgentError {
         let message = err.to_string();
-        let _ = self.deps.event_tx.send(AgentEvent::Error {
+        let _ = self.deps.event_tx.send(AgentUpdate::Error {
             message: message.clone(),
         });
         self.settle_run(
@@ -1471,48 +1447,9 @@ impl AgentLoop {
     }
 }
 
-/// 服务商回报 → 线上形状。两套类型各自独立：provider 决定报什么字段，接口层
-/// 决定线上叫什么名字，翻译只在这一处发生。穷尽解构（不带 ..）：provider 加
-/// 字段时这里编译不过，逼着一起决定线上要不要跟着加
-fn usage_report(usage: &Usage) -> UsageReport {
-    let Usage {
-        input_tokens,
-        output_tokens,
-        cached_input_tokens,
-        cache_creation_input_tokens,
-    } = *usage;
-    UsageReport {
-        input_tokens,
-        output_tokens,
-        cached_input_tokens,
-        cache_creation_input_tokens,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 线上字段名与形状是前端约定：投影之后一个不多一个不少
-    #[test]
-    fn usage_projection_keeps_the_wire_field_names() {
-        let usage = Usage {
-            input_tokens: 1_200,
-            output_tokens: 300,
-            cached_input_tokens: 1_000,
-            cache_creation_input_tokens: 40,
-        };
-
-        assert_eq!(
-            serde_json::to_value(usage_report(&usage)).unwrap(),
-            serde_json::json!({
-                "input_tokens": 1_200,
-                "output_tokens": 300,
-                "cached_input_tokens": 1_000,
-                "cache_creation_input_tokens": 40,
-            })
-        );
-    }
 
     /// panic 隔离的提取器：&str 与 String 两种 payload 都还原为可读文案
     #[test]

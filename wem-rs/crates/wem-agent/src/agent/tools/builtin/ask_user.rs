@@ -14,10 +14,8 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::agent::question::{Question, QuestionOption, QuestionReply, QuestionResolution};
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
-use wem_protocol::wire::agent::event::{
-    QuestionOption, QuestionReply, QuestionResolution, UserQuestion,
-};
 
 /// auto_resolution_ms 的合法区间（与 Codex 对齐：1-4 分钟）
 const AUTO_RESOLUTION_MIN_MS: u64 = 60_000;
@@ -139,10 +137,10 @@ impl Tool for AskUser {
             .auto_resolution_ms
             .map(|ms| ms.clamp(AUTO_RESOLUTION_MIN_MS, AUTO_RESOLUTION_MAX_MS));
 
-        let questions: Vec<UserQuestion> = args
+        let questions: Vec<Question> = args
             .questions
             .into_iter()
-            .map(|q| UserQuestion {
+            .map(|q| Question {
                 id: q.id,
                 header: q.header,
                 question: q.question,
@@ -172,7 +170,7 @@ impl Tool for AskUser {
 /// 与「其它」自由文本。按 id 映射；找不到对应答案的题标「未答」。
 /// 结尾按结束原因补一句：自动继续与用户放弃都不是「用户选了推荐项」，
 /// 不标出来模型会把兜底填的推荐项当成用户的决定
-fn encode_answers(questions: &[UserQuestion], reply: &QuestionReply) -> String {
+fn encode_answers(questions: &[Question], reply: &QuestionReply) -> String {
     let mut out = String::from("User answers:\n");
     for q in questions {
         let Some(a) = reply.answers.iter().find(|a| a.id == q.id) else {
@@ -218,9 +216,10 @@ pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::agent::question::QuestionAnswer;
     use crate::tests;
-    use wem_protocol::wire::agent::event::QuestionAnswer;
+
+    use super::*;
 
     /// 校验：问题数 / 选项数 / id 越界被拒；合法提问走到 sink 并回填答案文案
     #[tokio::test]
@@ -228,7 +227,7 @@ mod tests {
         struct Fixed(QuestionReply);
         #[async_trait::async_trait]
         impl crate::agent::tools::AskSink for Fixed {
-            async fn ask(&self, _q: Vec<UserQuestion>, _auto: Option<u64>) -> QuestionReply {
+            async fn ask(&self, _q: Vec<Question>, _auto: Option<u64>) -> QuestionReply {
                 self.0.clone()
             }
         }
@@ -311,7 +310,7 @@ mod tests {
     /// 模型不能把「按推荐项自动继续」当成用户选的
     #[test]
     fn encode_answers_marks_resolution() {
-        let questions = vec![UserQuestion {
+        let questions = vec![Question {
             id: "scope".into(),
             header: "Scope".into(),
             question: "which layer?".into(),

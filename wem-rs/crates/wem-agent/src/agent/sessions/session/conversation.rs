@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
+use crate::agent::events::AgentUpdate;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::MessageSender;
 use wem_protocol::settings::main_agent_key;
-use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState};
+use wem_protocol::wire::agent::event::AgentRunState;
 use wem_protocol::wire::agent::files::FileEntry;
 use wem_protocol::wire::agent::rewind::{RewindPoint, RewindPointKind};
 
@@ -232,7 +233,7 @@ impl Session {
         let _ = self
             .main_agent
             .event_tx
-            .send(AgentEvent::SystemNotice { text: notice });
+            .send(AgentUpdate::SystemNotice { text: notice });
         Ok(restored)
     }
 
@@ -348,7 +349,7 @@ impl Session {
         cm.clear_conversation();
         cm.set_messages(new_view);
 
-        let _ = self.main_agent.event_tx.send(AgentEvent::SystemNotice {
+        let _ = self.main_agent.event_tx.send(AgentUpdate::SystemNotice {
             text: if restored_files == 0 {
                 "已回退对话，被回退的内容不再进入后续上下文".to_string()
             } else {
