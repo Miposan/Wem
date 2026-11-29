@@ -146,7 +146,7 @@ fn stale_text(blocks: &[Stale]) -> String {
     let mut text = String::new();
     for (index, block) in blocks.iter().enumerate() {
         if index > 0 {
-            text.push_str("；");
+            text.push('；');
         }
         // 写进内存字符串不会出错
         let _ = write!(
