@@ -8,9 +8,6 @@
 
 use sha2::{Digest, Sha256};
 
-/// 资源在包里的目录
-pub(super) const DIR: &str = "assets/";
-
 // ─── 资源 ID ──────────────────────────────────────────────────────
 
 /// 资源的 ID：内容 SHA-256 的前 128 位。
@@ -47,22 +44,16 @@ impl AssetId {
 
     /// 条目名：assets/<id>.<扩展名>
     pub fn entry_name(&self, extension: &str) -> String {
-        format!("{DIR}{}.{extension}", self.hex())
+        format!("assets/{}.{extension}", self.hex())
     }
-}
-
-/// 从条目名取出资源 ID 和扩展名。传入的名字不带 assets/ 前缀。
-pub(super) fn parse_entry_name(name: &str) -> Option<(AssetId, String)> {
-    let (id, extension) = name.split_once('.')?;
-    if extension.is_empty() || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some((AssetId::from_hex(id)?, extension.to_string()))
 }
 
 // ─── 资源 ────────────────────────────────────────────────────────
 
 /// 一份资源的内容和扩展名。条目名由两者定出来。
+///
+/// 文件里的那份资源（wem-doc 的 Asset）只有字节和扩展名；这一份多出前后两个方向上的类型
+/// 判断：放进来时由 MIME 或内容定扩展名，交出去时由扩展名定 MIME。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asset {
     pub bytes: Vec<u8>,
@@ -209,20 +200,9 @@ mod tests {
     }
 
     #[test]
-    fn entry_names_round_trip() {
+    fn entry_names_are_the_id_then_the_extension() {
         let id = AssetId::of(PNG);
-        let name = id.entry_name("png");
-        assert_eq!(name, format!("assets/{}.png", id.hex()));
-        assert_eq!(
-            parse_entry_name(&name[DIR.len()..]),
-            Some((id, "png".to_string()))
-        );
-        assert_eq!(
-            parse_entry_name("readme.txt"),
-            None,
-            "不是资源 ID 的名字不认"
-        );
-        assert_eq!(parse_entry_name(&id.hex()), None, "没有扩展名不认");
+        assert_eq!(id.entry_name("png"), format!("assets/{}.png", id.hex()));
     }
 
     #[test]

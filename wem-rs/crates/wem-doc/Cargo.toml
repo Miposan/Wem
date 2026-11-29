@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 # 文档内核：一篇 wemd 文档的对象模型、读写与查询。只认识文档与字节——不认识知识库、
-# agent、界面，也不做搜索。知识库将来依赖它，反过来不行。
+# agent、界面，也不做搜索。知识库依赖它，反过来不行。
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

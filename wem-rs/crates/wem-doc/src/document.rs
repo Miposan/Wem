@@ -114,8 +114,11 @@ impl PartialEq for Document {
 }
 
 impl Document {
-    /// 只由 parse 调用：树和位置表必须一起建起来。
-    pub(super) fn new(
+    /// 用零件拼一篇文档：写路径用，读路径走 parse。
+    ///
+    /// 位置表在这里建，所以树只能从这里进、由 edit 改。调用方保证每个块的 ID 非空且互不
+    /// 相同——拼坏的树写出去，别人读不回来。
+    pub fn new(
         id: String,
         title: String,
         props: Map<String, Value>,

@@ -6,6 +6,8 @@ edition = "2024"
 [dependencies]
 # 数据库连接、PRAGMA 与建库错误
 wem-db = { path = "../wem-db" }
+# 文档包的格式：清单、正文、资源条目、认不出的条目，读写都原样存取
+wem-doc = { path = "../wem-doc" }
 
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -15,8 +17,6 @@ tracing = "0.1"
 
 # 文档包的资源 ID：内容 SHA-256 的前 128 位
 sha2 = "0.10"
-# 文档包的外壳是标准的 zip。只开 deflate，其余压缩后端用不上
-zip = { version = "2", default-features = false, features = ["deflate"] }
 # 索引从行内 Markdown 里抽链接，和 TUI 用同一个解析器
 pulldown-cmark = "0.11"
 
@@ -30,3 +30,5 @@ dunce = "1"
 [dev-dependencies]
 # 测试里用临时目录验证存盘和改名
 tempfile = "3"
+# 测试里手打一个包：造出别的工具写进来的条目
+zip = { version = "2", default-features = false, features = ["deflate"] }

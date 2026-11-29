@@ -1,25 +1,14 @@
-//! 文档包的正文：一棵块树的规范 JSON。
+//! 正文：两种块树表示之间的换算，和一棵树合法不合法。
 //!
-//! 块树本身在 crate::tree，这里只有三件事：把正文读成树、把树写成规范形式、
-//! 检查一棵树是否合法。
-//!
-//! 文件里属性平铺在块上，一个块才能只占一行。读的时候把平铺的收拢进 props，写的时候
-//! 再摊开，都在这里做。
-//!
-//! 读是宽容的。输入不必是规范形式，多余的白、另一种键序、认不出的键都能读，
-//! 认不出的键进属性，内容不丢。
-//! 写是严格的。先校验，同一棵树永远写出同一串字节：一个块占一行，键先写 id 和 type，
-//! 其余按键名排序，children 永远在最后。
-//!
-//! 这里只管结构：ID 是否唯一、正文字段有没有被写进属性。某个块类型该有哪些必填属性，
-//! 是另一把尺子（rules）的事，写的时候才用。
-//!
-//! 同一个对象里写了两个相同的键，按 JSON 的惯例后一个生效。
+//! 文件里的那份块树（JSON 文本、属性平铺、规范形式）由 wem-doc 负责，这里不解析第二遍。
+//! 只剩两件事：把文件里的块树换成知识库的 DocTree（以及反向），和在落盘之前量一棵树——
+//! wem-doc 读的时候也查 id，但树是知识库改出来的，写之前得用自己的尺子再查一遍。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Map, Value};
+use wem_doc::Unrecognized;
 
+use super::assets::{Asset, AssetId};
 use crate::tree::{BlockNode, BlockProps, DocTree};
 
 // ─── 错误 ────────────────────────────────────────────────────────
@@ -47,77 +36,107 @@ pub enum BodyError {
     },
 }
 
-// ─── 读 ──────────────────────────────────────────────────────────
+// ─── 读写 ────────────────────────────────────────────────────────
 
 /// 把正文读成块树。读完就校验，不合法的树读不出来。
 pub fn parse(text: &str) -> Result<DocTree, BodyError> {
-    let mut value: Value =
-        serde_json::from_str(text).map_err(|error| BodyError::Json(error.to_string()))?;
-    nest_props(&mut value, true);
-    check_root_type(&value)?;
-    let tree: DocTree =
-        serde_json::from_value(value).map_err(|error| BodyError::Json(error.to_string()))?;
-    validate(&tree)?;
-    Ok(tree)
+    let document = wem_doc::Document::from_text(text).map_err(read_error)?;
+    Ok(tree_of(&document))
 }
 
-/// 文件里根块的类型必须写出来，且只能是 doc。树里不存这个字段，所以在这里核对。
-fn check_root_type(value: &Value) -> Result<(), BodyError> {
-    // 不是对象的值由解析器报，这里没有根块可看
-    let Some(root) = value.as_object() else {
-        return Ok(());
-    };
-    match root.get("type") {
-        Some(Value::String(found)) if found == DocTree::KIND => Ok(()),
-        Some(Value::String(found)) => Err(BodyError::RootType {
-            found: found.clone(),
-        }),
-        // 类型写成了数字之类：当成写了别的类型报，值是它的 JSON 写法
-        Some(other) => Err(BodyError::RootType {
-            found: other.to_string(),
-        }),
-        None => Err(BodyError::MissingRootType),
+/// 正文的规范形式。写进包里的就是这段文本，索引里的版本号也按它算。
+pub fn canonical(tree: &DocTree) -> Result<String, BodyError> {
+    let document = document_of(tree, &BTreeMap::new(), &Unrecognized::default())?;
+    Ok(document.text())
+}
+
+/// wem-doc 报的正文错误，换成知识库的。
+pub(super) fn read_error(error: wem_doc::BodyError) -> BodyError {
+    match error {
+        wem_doc::BodyError::Json(reason) => BodyError::Json(reason),
+        wem_doc::BodyError::MissingRootType => BodyError::MissingRootType,
+        wem_doc::BodyError::RootType { found } => BodyError::RootType { found },
+        // wem-doc 不说是哪一块空了，根块空了更是没有 id 可说
+        wem_doc::BodyError::EmptyId => BodyError::EmptyId { id: String::new() },
+        wem_doc::BodyError::EmptyType { id } => BodyError::EmptyType { id },
+        wem_doc::BodyError::DuplicateId { id } => BodyError::DuplicateId { id },
     }
 }
 
-/// 把一个块上平铺的属性收进 props。根和其余块认得的正文字段不同，由 root 区分。
-/// 不是对象的值原样留着，由解析器去报错。
+// ─── 两种表示 ────────────────────────────────────────────────────
+
+/// 文件里的块树换成知识库的。认不出的类型按名字带过来，认不出的属性一个不少。
+pub(super) fn tree_of(document: &wem_doc::Document) -> DocTree {
+    DocTree {
+        id: document.id().to_string(),
+        title: document.title().to_string(),
+        props: document.props().clone(),
+        children: document.blocks().iter().map(node_of).collect(),
+    }
+}
+
+fn node_of(block: &wem_doc::Block) -> BlockNode {
+    BlockNode {
+        id: block.id.clone(),
+        block_type: block.block_type.as_str().to_string(),
+        content: block.content.clone(),
+        reference: block.reference.clone(),
+        props: block.props.clone(),
+        children: block.children.iter().map(node_of).collect(),
+    }
+}
+
+/// 知识库的块树换成文件里的：块、资源和认不出的部分一起。写盘和算正文哈希都从这里走。
 ///
-/// 文件里已经写成嵌套 props 的也认：读的时候两种写法都收，照着另一种写法手写文件的人
-/// 不该因此丢属性。
-/// 两处都写了同一个属性时，平铺的在后，以它为准。
-fn nest_props(value: &mut Value, root: bool) {
-    let Some(object) = value.as_object_mut() else {
-        return;
-    };
-    let reserved = if root {
-        ROOT_RESERVED.as_slice()
-    } else {
-        RESERVED.as_slice()
-    };
-    let mut props: Map<String, Value> = match object.remove("props") {
-        Some(Value::Object(map)) => map,
-        Some(other) => Map::from_iter([("props".to_string(), other)]),
-        None => Map::new(),
-    };
-    let loose: Vec<String> = object
-        .keys()
-        .filter(|key| !reserved.contains(&key.as_str()))
-        .cloned()
-        .collect();
-    for key in loose {
-        if let Some(value) = object.remove(&key) {
-            props.insert(key, value);
-        }
+/// 写之前先校验：不合法的树不写出去，wem-doc 那边收到的树一定是能读回来的。
+pub(super) fn document_of(
+    tree: &DocTree,
+    assets: &BTreeMap<AssetId, Asset>,
+    unrecognized: &Unrecognized,
+) -> Result<wem_doc::Document, BodyError> {
+    validate(tree)?;
+    Ok(wem_doc::Document::new(
+        tree.id.clone(),
+        tree.title.clone(),
+        tree.props.clone(),
+        tree.children.iter().map(block_of).collect(),
+        assets
+            .iter()
+            .map(|(id, asset)| {
+                (
+                    file_id(id),
+                    wem_doc::Asset {
+                        extension: asset.extension.clone(),
+                        bytes: asset.bytes.clone(),
+                    },
+                )
+            })
+            .collect(),
+        unrecognized.clone(),
+    ))
+}
+
+fn block_of(node: &BlockNode) -> wem_doc::Block {
+    wem_doc::Block {
+        id: node.id.clone(),
+        block_type: wem_doc::BlockType::from_name(&node.block_type),
+        content: node.content.clone(),
+        reference: node.reference.clone(),
+        props: node.props.clone(),
+        children: node.children.iter().map(block_of).collect(),
+        revision: 0,
     }
-    if !props.is_empty() {
-        object.insert("props".to_string(), Value::Object(props));
-    }
-    if let Some(Value::Array(children)) = object.get_mut("children") {
-        for child in children {
-            nest_props(child, false);
-        }
-    }
+}
+
+/// 资源的 ID 在文件里的写法。
+fn file_id(id: &AssetId) -> wem_doc::AssetId {
+    // 16 个字节写成十六进制正好是 32 个小写字符，wem-doc 认的就是这个形状
+    wem_doc::AssetId::from_hex(&id.hex()).expect("资源 ID 的十六进制写法一定是 32 个小写字符")
+}
+
+/// 文件里的资源 ID 读成知识库的。
+pub(super) fn asset_id(id: &wem_doc::AssetId) -> AssetId {
+    AssetId::from_hex(id.as_str()).expect("wem-doc 的资源 ID 只能由 32 个小写十六进制字符建出来")
 }
 
 // ─── 校验 ────────────────────────────────────────────────────────
@@ -129,7 +148,7 @@ const ROOT_RESERVED: [&str; 4] = ["id", "type", "title", "children"];
 const RESERVED: [&str; 5] = ["id", "type", "content", "ref", "children"];
 
 /// 校验一棵树：id 和类型名不为空，id 在一篇里唯一，正文字段没有出现在属性里。
-/// 根必须是文档由读文件那一侧核对（见 parse）。
+/// 根必须是文档，由读文件那一侧核对（见 parse）。
 pub fn validate(tree: &DocTree) -> Result<(), BodyError> {
     if tree.id.trim().is_empty() {
         return Err(BodyError::EmptyId { id: String::new() });
@@ -175,98 +194,6 @@ fn check_props(
         }
     }
     Ok(())
-}
-
-// ─── 规范打印 ────────────────────────────────────────────────────
-
-/// 一个块上除 id、type 之外的字段。文本直接给字符串，属性给 JSON 值。
-enum Field<'a> {
-    Text(&'a str),
-    Value(&'a Value),
-}
-
-/// 按规范形式打印正文。打印前先校验，不合法的树不打印。
-pub fn canonical(tree: &DocTree) -> Result<String, BodyError> {
-    validate(tree)?;
-    let mut out = String::new();
-    let mut fields: Vec<(&str, Field)> = vec![("title", Field::Text(&tree.title))];
-    fields.extend(
-        tree.props
-            .iter()
-            .map(|(key, value)| (key.as_str(), Field::Value(value))),
-    );
-    write_head(&mut out, &tree.id, DocTree::KIND, fields);
-    write_children(&mut out, &tree.children, 0);
-    out.push('\n');
-    Ok(out)
-}
-
-fn write_head(out: &mut String, id: &str, block_type: &str, mut fields: Vec<(&str, Field)>) {
-    out.push_str("{\"id\":");
-    out.push_str(&json_string(id));
-    out.push_str(",\"type\":");
-    out.push_str(&json_string(block_type));
-    fields.sort_by(|a, b| a.0.cmp(b.0));
-    for (key, field) in fields {
-        out.push(',');
-        out.push_str(&json_string(key));
-        out.push(':');
-        match field {
-            Field::Text(text) => out.push_str(&json_string(text)),
-            Field::Value(value) => out.push_str(&json_value(value)),
-        }
-    }
-}
-
-fn write_children(out: &mut String, children: &[BlockNode], depth: usize) {
-    if children.is_empty() {
-        out.push('}');
-        return;
-    }
-    out.push_str(",\"children\":[\n");
-    for (index, child) in children.iter().enumerate() {
-        write_node(out, child, depth + 1);
-        out.push_str(if index + 1 == children.len() {
-            "\n"
-        } else {
-            ",\n"
-        });
-    }
-    for _ in 0..depth {
-        out.push_str("  ");
-    }
-    out.push_str("]}");
-}
-
-fn write_node(out: &mut String, node: &BlockNode, depth: usize) {
-    for _ in 0..depth {
-        out.push_str("  ");
-    }
-    let mut fields: Vec<(&str, Field)> = Vec::new();
-    if let Some(content) = node.content.as_deref() {
-        fields.push(("content", Field::Text(content)));
-    }
-    if let Some(reference) = node.reference.as_deref() {
-        fields.push(("ref", Field::Text(reference)));
-    }
-    fields.extend(
-        node.props
-            .iter()
-            .map(|(key, value)| (key.as_str(), Field::Value(value))),
-    );
-    write_head(out, &node.id, &node.block_type, fields);
-    write_children(out, &node.children, depth);
-}
-
-/// 字符串只转义 JSON 必须转义的字符，中文原样输出。
-fn json_string(text: &str) -> String {
-    // 写进内存字符串不会出错
-    serde_json::to_string(text).expect("序列化字符串不会失败")
-}
-
-fn json_value(value: &Value) -> String {
-    // 写进内存字符串不会出错
-    serde_json::to_string(value).expect("序列化 JSON 值不会失败")
 }
 
 #[cfg(test)]
@@ -318,14 +245,15 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_props_object_in_a_file_is_understood() {
+    fn a_nested_props_object_stays_one_property() {
         let tree = parse(
             "{\"id\":\"d1\",\"type\":\"doc\",\"title\":\"\",\"children\":[\n  {\"id\":\"h1\",\"type\":\"heading\",\"props\":{\"level\":2},\"width\":3}\n]}\n",
         )
         .unwrap();
         assert_eq!(
-            tree.children[0].props.get("level"),
-            Some(&serde_json::json!(2))
+            tree.children[0].props.get("props"),
+            Some(&serde_json::json!({"level": 2})),
+            "嵌套的 props 是一个普通属性，不摊平进别的属性"
         );
         assert_eq!(
             tree.children[0].props.get("width"),
@@ -334,7 +262,7 @@ mod tests {
         assert!(
             canonical(&tree)
                 .unwrap()
-                .contains("\"level\":2,\"width\":3")
+                .contains("\"props\":{\"level\":2},\"width\":3")
         );
     }
 
