@@ -36,6 +36,12 @@ fn main() {
     dirs.extend(args.map(PathBuf::from));
 
     for dir in dirs {
+        // 先清空再生成：类型改名或废弃后，上一轮的 .ts 会成为尸体，
+        // 而 -Check 只比 git diff，尸体反而让检查通过
+        if let Err(error) = clear_generated(&dir) {
+            eprintln!("clear {} failed: {error}", dir.display());
+            std::process::exit(1);
+        }
         export::<SessionSnapshot>(&dir);
         export::<AgentStreamEvent>(&dir);
         export::<wem_protocol::wire::agent::snapshot::EventCursor>(&dir);
@@ -146,6 +152,30 @@ fn trim_trailing_whitespace(dir: &std::path::Path) -> std::io::Result<()> {
         Ok(())
     }
     visit(dir)
+}
+
+/// 删掉生成目录里所有的 .ts（含子目录），并把清空的子目录一并删掉。
+/// 这些文件全部由本程序产出，手改本就违反文件头「不要手动编辑」的约定。
+fn clear_generated(dir: &Path) -> std::io::Result<()> {
+    fn visit(dir: &Path) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                visit(&path)?;
+                // 子目录空了就删；ts-rs 会按需重建（如 serde_json/JsonValue.ts）
+                let _ = std::fs::remove_dir(&path);
+                continue;
+            }
+            if path.extension().and_then(|value| value.to_str()) == Some("ts") {
+                std::fs::remove_file(&path)?;
+            }
+        }
+        Ok(())
+    }
+    if dir.exists() {
+        visit(dir)?;
+    }
+    Ok(())
 }
 
 fn ts_ident(value: &str) -> String {

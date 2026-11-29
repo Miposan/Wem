@@ -63,7 +63,7 @@ export interface ChatUsage {
   used: number
   max: number
   /** 服务商最近一次回报的用量；还没有回报过就是 null，不显示成 0 */
-  request: {
+  report: {
     input: number
     output: number
     cached: number

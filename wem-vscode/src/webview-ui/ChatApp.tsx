@@ -770,10 +770,10 @@ function formatSessionTime(value: string): string {
 function usageTitle(usage: ChatUsage): string {
   const ratio = usage.max > 0 ? Math.round((usage.used / usage.max) * 100) : 0
   const lines = [`上下文 ${usage.used} / ${usage.max}（${ratio}%）`]
-  const request = usage.request
-  if (request) {
+  const report = usage.report
+  if (report) {
     lines.push(
-      `输入 ${request.input} · 缓存命中 ${request.cached} · 新建缓存 ${request.cacheCreation} · 输出 ${request.output}`,
+      `输入 ${report.input} · 缓存命中 ${report.cached} · 新建缓存 ${report.cacheCreation} · 输出 ${report.output}`,
     )
   }
   return lines.join('\n')

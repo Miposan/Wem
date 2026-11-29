@@ -35,7 +35,7 @@ export function usageFromSnapshot(usage: AgentUsageSnapshot): ChatUsage {
   return {
     used: usage.context_used,
     max: usage.context_max,
-    request: reported
+    report: reported
       ? {
           input: usage.input_tokens,
           output: usage.output_tokens,
@@ -277,14 +277,14 @@ export function applyChatEvent(
           used: event.context_used,
           max: event.context_max,
           // 请求发出前的那条只带占用：沿用上一次的回报，不拿「没有」冲成 0
-          request: event.request
+          report: event.report
             ? {
-                input: event.request.input_tokens,
-                output: event.request.output_tokens,
-                cached: event.request.cached_input_tokens,
-                cacheCreation: event.request.cache_creation_input_tokens,
+                input: event.report.input_tokens,
+                output: event.report.output_tokens,
+                cached: event.report.cached_input_tokens,
+                cacheCreation: event.report.cache_creation_input_tokens,
               }
-            : (state.usage?.request ?? null),
+            : (state.usage?.report ?? null),
           compact: event.compact,
         },
       }

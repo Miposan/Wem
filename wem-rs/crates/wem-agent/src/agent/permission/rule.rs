@@ -247,6 +247,9 @@ mod tests {
 
     #[test]
     fn tilde_paths_expand_to_home() {
+        // 先钉住家目录：别的用例初始化测试根时才会改 USERPROFILE/HOME，
+        // 这里读两次（断言用一次、展开时一次），中间被改掉就会前后不一致
+        crate::tests::init_test_data_root();
         let Some(home) = super::super::config::home_dir() else {
             return;
         };

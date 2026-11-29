@@ -13,8 +13,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 服务商对一次请求的回报：这次请求的输入输出，以及输入里命中和新建缓存的部分。
-/// 各协议的原始分量在这里归一成这个口径（input 含命中与写入缓存）
+/// 服务商对一次模型调用的回报（单次上报）：这次调用的输入输出，以及输入里命中
+/// 和新建缓存的部分。各协议的原始分量在这里归一成这个口径（input 含命中与写入
+/// 缓存）。与内核那份采样历史（wem_agent 的 UsageSamples）区分：这里只描述一次调用
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u32,

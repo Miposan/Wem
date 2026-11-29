@@ -216,7 +216,7 @@ impl App {
             // 自己」的事实，主对话的 env 用量不能顶替（否则看到的永远是主
             // agent 的数字）
             if let AgentEvent::Usage {
-                request,
+                report,
                 context_used,
                 context_max,
                 ..
@@ -227,11 +227,11 @@ impl App {
                 let usage = self.units.usage.entry(agent_id.clone()).or_default();
                 usage.context_used = *context_used;
                 usage.context_max = *context_max;
-                if let Some(request) = request {
-                    usage.total_input_tokens += request.input_tokens as u64;
-                    usage.total_cached_input_tokens += request.cached_input_tokens as u64;
-                    usage.last_input_tokens = request.input_tokens;
-                    usage.last_cached_input_tokens = request.cached_input_tokens;
+                if let Some(report) = report {
+                    usage.total_input_tokens += report.input_tokens as u64;
+                    usage.total_cached_input_tokens += report.cached_input_tokens as u64;
+                    usage.last_input_tokens = report.input_tokens;
+                    usage.last_cached_input_tokens = report.cached_input_tokens;
                 }
             }
             if settled {
@@ -422,7 +422,7 @@ impl App {
                 context_max,
                 compact,
                 by_kind,
-                request,
+                report,
             } => {
                 self.env.context_used = context_used;
                 self.env.context_max = context_max;
@@ -430,15 +430,15 @@ impl App {
                 self.env.by_kind = by_kind;
                 // 服务商回报了才记 token：请求发出前的那条只带占用，没有回报。
                 // 记了就把上一次的真实数字冲成零，cache 芯片在整个生成期间消失
-                if let Some(request) = request {
-                    self.env.total_input_tokens += request.input_tokens as u64;
-                    self.env.total_output_tokens += request.output_tokens as u64;
-                    self.env.total_cached_input_tokens += request.cached_input_tokens as u64;
+                if let Some(report) = report {
+                    self.env.total_input_tokens += report.input_tokens as u64;
+                    self.env.total_output_tokens += report.output_tokens as u64;
+                    self.env.total_cached_input_tokens += report.cached_input_tokens as u64;
                     // 单次请求的账（降本看的是这一行：这一轮花了多少、缓存省了多少）
                     self.env.record_request(
-                        request.input_tokens,
-                        request.cached_input_tokens,
-                        request.output_tokens,
+                        report.input_tokens,
+                        report.cached_input_tokens,
+                        report.output_tokens,
                     );
                 }
             }
@@ -701,7 +701,7 @@ mod tests {
             context_max: 10_000,
             compact: Default::default(),
             by_kind: Vec::new(),
-            request: Some(wem_protocol::RequestUsage {
+            report: Some(wem_protocol::UsageReport {
                 input_tokens: 8_000,
                 output_tokens: 100,
                 cached_input_tokens: 7_000,
@@ -715,7 +715,7 @@ mod tests {
             context_max: 10_000,
             compact: Default::default(),
             by_kind: Vec::new(),
-            request: None,
+            report: None,
         });
         assert_eq!(
             app.env.last_cache_hit_percent(),

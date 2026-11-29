@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use crate::api::methods::{blocks, documents};
 use crate::knowledge::Knowledge;
 
-/// 本进程的 WEM_DATA_ROOT 指到独占临时目录：用例不再读写真实的开发数据根
-///（exe 往上找 .git 得到的那份 .wem_develop）。
+/// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：
+/// 用例不再读写真实的开发数据根（exe 往上找 .git 得到的那份 .wem_develop），也不在
+/// 真实家目录里建 ~/.wem。家目录必须一起搬：WEM_DATA_ROOT 管不到它，全局助手的
+/// 工作区（~/.wem/workspace）与全局权限配置直接读家目录。
 ///
 /// 触碰数据根之前必须调用：环境变量是进程级的，晚一步就已经读进去了。目录
 /// 不删——静态量在进程退出时不跑析构，能覆盖整个测试进程生命周期的只有不删；
@@ -22,7 +24,12 @@ pub(crate) fn init_test_data_root() {
             .tempdir()
             .expect("系统临时目录不可用，测试无法隔离数据根");
         // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
-        unsafe { std::env::set_var("WEM_DATA_ROOT", dir.path()) };
+        unsafe {
+            std::env::set_var("WEM_DATA_ROOT", dir.path());
+            // ~ 只认这两个变量（Windows 优先 USERPROFILE），家目录跟着搬
+            std::env::set_var("USERPROFILE", dir.path());
+            std::env::set_var("HOME", dir.path());
+        }
         dir
     });
 }

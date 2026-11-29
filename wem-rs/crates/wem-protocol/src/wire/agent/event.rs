@@ -59,11 +59,11 @@ impl AgentRunState {
     }
 }
 
-/// 服务商对一次请求的回报：这次请求的输入输出，以及输入里命中和新建缓存的部分。
+/// 一次模型调用上报的用量：这次调用的输入输出，以及输入里命中和新建缓存的部分。
 /// 各协议的原始分量在 wem-provider 归一成这个口径（input 含命中与写入缓存），
 /// 解析器构造它，界面读它出线
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, TS)]
-pub struct RequestUsage {
+pub struct UsageReport {
     pub input_tokens: u32,
     pub output_tokens: u32,
     #[serde(default)]
@@ -113,7 +113,7 @@ pub struct AgentStreamEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentEvent, Phase, RequestUsage};
+    use super::{AgentEvent, Phase, UsageReport};
 
     #[test]
     fn generating_model_keeps_wire_name() {
@@ -128,34 +128,34 @@ mod tests {
         assert_eq!(Phase::GeneratingModel.to_string(), "streaming_model");
     }
 
-    fn usage_json(request: Option<RequestUsage>) -> serde_json::Value {
+    fn usage_json(report: Option<UsageReport>) -> serde_json::Value {
         serde_json::to_value(AgentEvent::Usage {
             context_used: 1_000,
             context_max: 2_000,
             compact: Default::default(),
             by_kind: Vec::new(),
-            request,
+            report,
         })
         .expect("serialize")
     }
 
-    /// 没有回报时 request 这个键不出现：「没有」不能在线上写成 0
+    /// 没有回报时 report 这个键不出现：「没有」不能在线上写成 0
     #[test]
-    fn usage_without_a_report_has_no_request_field() {
+    fn usage_without_a_report_omits_the_field() {
         let json = usage_json(None);
-        assert!(json.get("request").is_none(), "{json}");
+        assert!(json.get("report").is_none(), "{json}");
     }
 
     #[test]
     fn usage_carries_the_report_when_there_is_one() {
-        let json = usage_json(Some(RequestUsage {
+        let json = usage_json(Some(UsageReport {
             input_tokens: 1_200,
             output_tokens: 300,
             cached_input_tokens: 1_000,
             cache_creation_input_tokens: 0,
         }));
-        assert_eq!(json["request"]["input_tokens"], 1_200);
-        assert_eq!(json["request"]["cached_input_tokens"], 1_000);
+        assert_eq!(json["report"]["input_tokens"], 1_200);
+        assert_eq!(json["report"]["cached_input_tokens"], 1_000);
     }
 }
 
@@ -300,7 +300,7 @@ pub enum AgentEvent {
     /// 上下文占用：现在用了多少、窗口多大、后台压缩的状态（状态栏轻量标记：
     /// Running=后台摘要中，Pending=待应用）、按来源的分账（「上下文被什么吃掉了」，
     /// 降序）。请求发出前发一次（估算，让占用立刻跟上），本步完成后再发一次。
-    /// request 是服务商对刚完成那次请求的回报，只有本步完成后才有。服务商
+    /// report 是服务商对刚完成那次模型调用上报的用量，只有本步完成后才有。服务商
     /// 没给用量时这一项不出现：「没有」不能写成 0，否则界面分不清「这次命中
     /// 为零」和「还没有回报」
     Usage {
@@ -312,7 +312,7 @@ pub enum AgentEvent {
         by_kind: Vec<(crate::wire::agent::message::MessageKind, u32)>,
         #[ts(optional)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        request: Option<RequestUsage>,
+        report: Option<UsageReport>,
     },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice {

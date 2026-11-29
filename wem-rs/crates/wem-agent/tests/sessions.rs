@@ -20,8 +20,10 @@ use wem_provider::{
 
 // ─── 测试隔离 ─────────────────────────────────────────────────
 
-/// 本进程的 WEM_DATA_ROOT 指到独占临时目录：这些用例真的会跑工具、存快照，
-/// 产物不该落进开发者那份真实数据根（仓库旁的 .wem_develop）。
+/// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：
+/// 这些用例真的会跑工具、存快照，产物不该落进开发者那份真实数据根（仓库旁的
+/// .wem_develop）。家目录必须一起搬：WEM_DATA_ROOT 管不到它，全局助手的工作区
+/// （~/.wem/workspace）直接读家目录。
 ///
 /// 集成测试拿不到 lib 的 #[cfg(test)] 模块，所以这里自备一份；环境变量是
 /// 进程级的，必须在建第一个会话之前设置。目录不删：静态量在进程退出时不跑
@@ -34,7 +36,12 @@ fn isolate_data_root() {
             .tempdir()
             .expect("系统临时目录不可用，测试无法隔离数据根");
         // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
-        unsafe { std::env::set_var("WEM_DATA_ROOT", dir.path()) };
+        unsafe {
+            std::env::set_var("WEM_DATA_ROOT", dir.path());
+            // ~ 只认这两个变量（Windows 优先 USERPROFILE），家目录跟着搬
+            std::env::set_var("USERPROFILE", dir.path());
+            std::env::set_var("HOME", dir.path());
+        }
         dir
     });
 }

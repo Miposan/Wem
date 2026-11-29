@@ -227,7 +227,7 @@ wem-rs/crates/wem-provider/src/
 └── retry.rs            指数退避重试（建立阶段与流内重试共用同一口径）
 ```
 
-`Usage` 是这一层内部的单次上报，只有它认得三家 wire 的原始字段。要出线时由 `wem-agent` 的 `loop_runner` 投影成接口对象的 `RequestUsage`，两边不互相依赖。
+`Usage` 是这一层内部的单次上报，只有它认得三家 wire 的原始字段。要出线时由 `wem-agent` 的 `loop_runner` 投影成接口对象的 `UsageReport`，两边不互相依赖。
 
 #### agent：wem-agent
 

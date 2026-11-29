@@ -111,7 +111,7 @@ pub struct ContextEntryStats {
 /// 每轮组装前按「模型声明 > 此默认」解析，会话不保存固定预算。
 pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 
-/// 后台压缩的状态（UsageSnapshot 携带 → Usage 事件 → 状态栏轻量标记）
+/// 后台压缩的状态（UsageSamples 携带 → Usage 事件 → 状态栏轻量标记）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactStatus {

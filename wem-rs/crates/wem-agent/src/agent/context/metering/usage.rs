@@ -18,11 +18,12 @@ use crate::agent::estimate::{estimate_text_tokens, estimate_tools};
 /// tile 制，典型截图 1000+ token）
 const IMAGE_TOKENS: u32 = 1000;
 const USAGE_SAMPLE_CAPACITY: usize = 64;
-const RECENT_USAGE_SNAPSHOT_LIMIT: usize = 20;
+const RECENT_USAGE_SAMPLE_LIMIT: usize = 20;
 
-/// 用量快照（TUI ctx% 与 AgentEvent::Usage 的单一来源）
+/// 用量采样（TUI ctx% 与 AgentEvent::Usage 的单一来源）：当前占用与分账，
+/// 加上最近几次 provider 单次上报的采样历史
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UsageSnapshot {
+pub(crate) struct UsageSamples {
     /// 上下文已用（估算 + 校准后的值）
     pub(crate) used: u32,
     /// 上下文预算
@@ -168,9 +169,9 @@ impl ContextUsage {
         max: u32,
         compact: CompactStatus,
         tools_over_budget: bool,
-    ) -> UsageSnapshot {
+    ) -> UsageSamples {
         let used = self.used();
-        UsageSnapshot {
+        UsageSamples {
             used,
             max,
             remaining: max.saturating_sub(used),
@@ -187,7 +188,7 @@ impl ContextUsage {
                 .recent_samples
                 .iter()
                 .rev()
-                .take(RECENT_USAGE_SNAPSHOT_LIMIT)
+                .take(RECENT_USAGE_SAMPLE_LIMIT)
                 .copied()
                 .collect::<Vec<_>>()
                 .into_iter()
@@ -291,7 +292,7 @@ pub(crate) fn estimate_tokens(messages: &[LedgerMessage]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContextEntry, ContextUsage, LedgerMessage, RECENT_USAGE_SNAPSHOT_LIMIT};
+    use super::{ContextEntry, ContextUsage, LedgerMessage, RECENT_USAGE_SAMPLE_LIMIT};
     use crate::agent::estimate::estimate_tools;
     use wem_protocol::wire::agent::context::CompactStatus;
     use wem_provider::ToolDef;
@@ -397,7 +398,7 @@ mod tests {
 
         let snapshot = usage.snapshot(1_000, CompactStatus::Idle, false);
 
-        assert_eq!(snapshot.recent_usage.len(), RECENT_USAGE_SNAPSHOT_LIMIT);
+        assert_eq!(snapshot.recent_usage.len(), RECENT_USAGE_SAMPLE_LIMIT);
         assert_eq!(snapshot.last_usage.input_tokens, 25);
         assert_eq!(snapshot.recent_usage.first().unwrap().input_tokens, 6);
     }

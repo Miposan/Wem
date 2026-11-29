@@ -22,7 +22,7 @@ use super::assembly::{folder_doc, pipeline};
 use super::compaction::{compact, decide};
 use super::entry::ContextEntry;
 use super::message_view::{MessageFold, MessageView};
-use super::metering::usage::{ContextUsage, UsageSnapshot};
+use super::metering::usage::{ContextUsage, UsageSamples};
 use super::metering::validate;
 use super::projection;
 
@@ -55,7 +55,7 @@ pub(crate) struct PreviewRequest {
 
 pub(crate) struct ContextPreview {
     pub(crate) context: ModelContext,
-    pub(crate) usage: UsageSnapshot,
+    pub(crate) usage: UsageSamples,
 }
 
 /// 一次模型调用的完整上下文。有序环境项与消息在构造后不再变化；占用（含本地
@@ -384,7 +384,7 @@ impl ContextManager {
     }
 
     /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
-    pub(crate) fn snapshot(&self) -> UsageSnapshot {
+    pub(crate) fn snapshot(&self) -> UsageSamples {
         self.usage.snapshot(
             self.context_budget,
             self.compact_status(),
@@ -652,7 +652,7 @@ impl ContextManager {
         entries: &[ContextEntry],
         context_budget: u32,
         tool_schema_budget: u32,
-    ) -> UsageSnapshot {
+    ) -> UsageSamples {
         // 同一出口的克隆：预览问的是「下一步会占多少」，不能改真实状态
         let mut state = self.usage.clone();
         state.reset_anchor();

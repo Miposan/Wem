@@ -12,7 +12,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 数据根的位置：`WEM_DATA_ROOT` 设了就用它。否则开发模式取仓库根下的 `.wem_develop/`（仓库根是从可执行文件向上找到的含 `.git` 的目录，找不到就退回启动目录），生产模式取用户主目录下的 `.wem/`。开发与生产的判定在 `wem-layout/src/paths.rs` 的 `is_dev`：`WEM_ENV` 显式指定优先，没设时按编译类型，debug 编译算开发。
 
-测试进程不走这条链：每个测试二进制在碰数据根之前把 `WEM_DATA_ROOT` 指到自己那份临时目录（系统临时目录下以 `wem-test-` 开头），跑测试不碰开发者的 `.wem_develop/`。那份临时目录进程退出后不删（静态量不跑析构），前缀就是给它留的记号。
+测试进程不走这条链：每个测试二进制在碰数据根之前把 `WEM_DATA_ROOT` 指到自己那份临时目录（系统临时目录下以 `wem-test-` 开头），跑测试不碰开发者的 `.wem_develop/`。同一处还把 `USERPROFILE` / `HOME` 指到这份临时目录——`WEM_DATA_ROOT` 管不到家目录，全局助手的工作区（`~/.wem/workspace`）与全局权限配置直接读它，不一起搬就会写进用户家里。那份临时目录进程退出后不删（静态量不跑析构），前缀就是给它留的记号。
 
 读进来之后还会套一层环境变量覆盖（`config/file.rs` 的 `apply_env_overrides`）：`WEM_DB_PATH`、`WEM_DEFAULT_MODEL`。所以值的优先级是**环境变量 > 文件 > 代码默认**。daemon 的监听地址不来自配置文件：它走命令行（`wem daemon --host/--port`），客户端连哪个端口走 `WEM_PORT` 或按构建模式的默认。
 

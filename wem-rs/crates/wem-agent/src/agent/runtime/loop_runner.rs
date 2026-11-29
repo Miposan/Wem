@@ -52,7 +52,7 @@ use wem_protocol::wire::agent::run::{RunEnded, RunOutcome};
 
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
-use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState, Phase, RequestUsage};
+use wem_protocol::wire::agent::event::{AgentEvent, AgentRunState, Phase, UsageReport};
 use wem_provider::ContentBlock;
 use wem_provider::retry::{self, RetryPolicy};
 use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
@@ -949,7 +949,7 @@ impl AgentLoop {
                 .into_iter()
                 .map(|(kind, tokens)| (kind.to_protocol(), tokens))
                 .collect(),
-            request: reported.as_ref().map(request_usage),
+            report: reported.as_ref().map(usage_report),
         });
     }
 
@@ -1474,14 +1474,14 @@ impl AgentLoop {
 /// 服务商回报 → 线上形状。两套类型各自独立：provider 决定报什么字段，接口层
 /// 决定线上叫什么名字，翻译只在这一处发生。穷尽解构（不带 ..）：provider 加
 /// 字段时这里编译不过，逼着一起决定线上要不要跟着加
-fn request_usage(usage: &Usage) -> RequestUsage {
+fn usage_report(usage: &Usage) -> UsageReport {
     let Usage {
         input_tokens,
         output_tokens,
         cached_input_tokens,
         cache_creation_input_tokens,
     } = *usage;
-    RequestUsage {
+    UsageReport {
         input_tokens,
         output_tokens,
         cached_input_tokens,
@@ -1504,7 +1504,7 @@ mod tests {
         };
 
         assert_eq!(
-            serde_json::to_value(request_usage(&usage)).unwrap(),
+            serde_json::to_value(usage_report(&usage)).unwrap(),
             serde_json::json!({
                 "input_tokens": 1_200,
                 "output_tokens": 300,

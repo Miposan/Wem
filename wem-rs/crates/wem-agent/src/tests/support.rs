@@ -10,9 +10,12 @@ use crate::agent::tools::context::{ToolContext, ToolEnv, ToolIdent, ToolResource
 
 // ─── 数据根隔离 ──────────────────────────────────────────────
 
-/// 本进程的 WEM_DATA_ROOT 指到独占临时目录：测试不再读写真实的开发数据根
-///（exe 往上找 .git 得到的那份 .wem_develop——开发者的会话、tui-state.json
-/// 都在里面）。
+/// 本进程的 WEM_DATA_ROOT 与家目录（USERPROFILE / HOME）指到同一个独占临时目录：
+/// 测试不再读写真实的开发数据根（exe 往上找 .git 得到的那份 .wem_develop——
+/// 开发者的会话、tui-state.json 都在里面），也不在真实家目录里建 ~/.wem。
+///
+/// 家目录必须一起搬：WEM_DATA_ROOT 管不到它，assistant_working_dir()（全局助手的
+/// 工作区）与全局权限配置直接读家目录，漏一个就写进用户家里。
 ///
 /// 触碰数据根之前必须调用：环境变量是进程级的，晚一步就已经写进去了，而
 /// 已经建好的目录没法事后收回。目录刻意留到进程退出后不删——Rust 的静态量
@@ -26,7 +29,12 @@ pub(crate) fn init_test_data_root() {
             .tempdir()
             .expect("系统临时目录不可用，测试无法隔离数据根");
         // SAFETY: 只在第一次进入时写一次，此后不再修改；进程内并发读安全
-        unsafe { std::env::set_var("WEM_DATA_ROOT", dir.path()) };
+        unsafe {
+            std::env::set_var("WEM_DATA_ROOT", dir.path());
+            // ~ 只认这两个变量（Windows 优先 USERPROFILE），家目录跟着搬
+            std::env::set_var("USERPROFILE", dir.path());
+            std::env::set_var("HOME", dir.path());
+        }
         dir
     });
 }

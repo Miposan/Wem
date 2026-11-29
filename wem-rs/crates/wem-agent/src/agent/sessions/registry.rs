@@ -745,6 +745,8 @@ mod tests {
     /// 文件夹会话维持 folder 派生不变
     #[tokio::test]
     async fn global_session_branches_folder_and_anchor() {
+        // 这个用例会建 ~/.wem/workspace，先把家目录与数据根指到临时目录
+        crate::tests::init_test_data_root();
         let mgr = SessionRegistry::new();
 
         // 助手：请求方 even 带了 working_dir 也被忽略（锚点由 daemon 统一决定）
