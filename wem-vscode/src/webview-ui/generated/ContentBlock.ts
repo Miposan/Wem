@@ -5,20 +5,19 @@ import type { ToolArtifactRef } from "./ToolArtifactRef";
 /**
  * 消息内容块（文本 / 思考 / 工具调用 / 工具结果 / 图片）
  *
- * Thinking 只出现在 Assistant 消息里（模型回答前的思考链），
- * 回传规矩见文件头「思考链回传规矩」；Image 的投影规矩见文件头「多模态规矩」。
+ * Thinking 只出现在 Assistant 消息里，且必须随块原样回传，否则下一轮报错。
  */
 export type ContentBlock = { "type": "text", text: string, } | { "type": "thinking", text: string,
 /**
  * Anthropic 系端点的思考签名：收到时随流捕获、原样落盘，回传时随块
- * 带回（见文件头「思考链回传规矩」）；其他协议恒 None
+ * 带回；其他协议恒 None
  */
 signature: string | null, } | { "type": "tool_use", id: string, name: string, input: JsonValue, } | { "type": "tool_result", tool_use_id: string,
 /**
- * 结果块列表（合法子块：Text / Image，与 Anthropic tool_result.content 同构）
+ * 结果块列表。合法子块只有 Text 与 Image，与 Anthropic tool_result.content 同构
  */
 content: Array<ContentBlock>, is_error: boolean,
 /**
- * 完整结果已落盘时的结构化引用；provider 投影时转成模型可读文本。
+ * 完整结果已落盘时的结构化引用；投影给模型时转成一句可读文本
  */
 artifact: ToolArtifactRef | null, } | { "type": "image", path: string, };

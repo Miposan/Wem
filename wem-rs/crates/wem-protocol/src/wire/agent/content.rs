@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// 消息内容块（文本 / 思考 / 工具调用 / 工具结果 / 图片）
+///
+/// Thinking 只出现在 Assistant 消息里，且必须随块原样回传，否则下一轮报错。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
@@ -32,11 +34,11 @@ pub enum ContentBlock {
     },
     ToolResult {
         tool_use_id: String,
-        /// 结果块列表（与 Anthropic tool_result.content 同构）
+        /// 结果块列表。合法子块只有 Text 与 Image，与 Anthropic tool_result.content 同构
         content: Vec<ContentBlock>,
         #[serde(default)]
         is_error: bool,
-        /// 完整结果已落盘时的结构化引用
+        /// 完整结果已落盘时的结构化引用；投影给模型时转成一句可读文本
         #[serde(default, skip_serializing_if = "Option::is_none")]
         artifact: Option<ToolArtifactRef>,
     },
