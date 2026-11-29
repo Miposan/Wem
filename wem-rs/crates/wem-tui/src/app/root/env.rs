@@ -18,7 +18,7 @@ pub fn context_percent(used: u32, max: u32) -> Option<u32> {
 }
 
 /// 输入缓存命中率（唯一算式：主视图与子 agent 芯片共用它）。还没观测到
-/// 任何请求（total == 0）回 None——不显示 0%；异常数据（命中 > 输入）钳到 100%
+/// 任何上报（total == 0）回 None——不显示 0%；异常数据（命中 > 输入）钳到 100%
 pub fn cache_hit_percent(total_input: u64, total_cached: u64) -> Option<u32> {
     if total_input == 0 {
         return None;
@@ -27,10 +27,10 @@ pub fn cache_hit_percent(total_input: u64, total_cached: u64) -> Option<u32> {
     Some((hits * 100 / total_input) as u32)
 }
 
-/// 单次请求的用量（Usage 事件每请求一条）。累计值回答「这个会话花了多少」，
-/// 单次值回答「这一轮花了多少、缓存省了多少」——降本优化看的是后者
+/// 一次上报的用量（Usage 事件里服务商回报的那一份）。累计值回答「这个会话花了
+/// 多少」，单次值回答「这一轮花了多少、缓存省了多少」——降本优化看的是后者
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LastRequestUsage {
+pub struct LastUsageReport {
     pub input: u32,
     pub cached: u32,
     pub output: u32,
@@ -54,8 +54,8 @@ pub struct EnvInfo {
     pub compact: wem_protocol::wire::agent::context::CompactStatus,
     /// 按来源分账（Usage 事件携带；/status 展示「上下文被什么吃掉了」）
     pub by_kind: Vec<(wem_protocol::wire::agent::message::MessageKind, u32)>,
-    /// 最近一次请求的用量（/status「上一轮请求」行）
-    pub last_request: Option<LastRequestUsage>,
+    /// 最近一次上报的用量（/status「上一轮上报」行）
+    pub last_usage_report: Option<LastUsageReport>,
     /// 界面主题名（tui-state.json 持久；空 = 默认）
     pub theme_name: String,
 }
@@ -81,7 +81,7 @@ impl EnvInfo {
             context_used: 0,
             compact: wem_protocol::wire::agent::context::CompactStatus::Idle,
             by_kind: Vec::new(),
-            last_request: None,
+            last_usage_report: None,
             theme_name,
             // 初始用全局默认窗口：新会话首帧就能显示 ctx%（后续 Usage 事件
             // 校准为模型真实窗口——loop_runner 每轮按模型声明重算后广播）
@@ -99,30 +99,30 @@ impl EnvInfo {
         self.context_max = wem_protocol::wire::agent::context::DEFAULT_MAX_CONTEXT_TOKENS;
         self.compact = wem_protocol::wire::agent::context::CompactStatus::Idle;
         self.by_kind.clear();
-        self.last_request = None;
+        self.last_usage_report = None;
     }
 
-    /// 记录一次请求的用量（每轮 Usage 事件更新；累计与单次分开存）
-    pub fn record_request(&mut self, input: u32, cached: u32, output: u32) {
-        self.last_request = Some(LastRequestUsage {
+    /// 记录一次上报的用量（每条带回报的 Usage 事件更新；累计与单次分开存）
+    pub fn record_usage_report(&mut self, input: u32, cached: u32, output: u32) {
+        self.last_usage_report = Some(LastUsageReport {
             input,
             cached,
             output,
         });
     }
 
-    /// 输入缓存命中率：累计命中 token / 累计输入 token。还没观测到任何请求
+    /// 输入缓存命中率：累计命中 token / 累计输入 token。还没观测到任何上报
     /// 时回 None（状态栏不显示，而不是显示 0%）
     pub fn cache_hit_percent(&self) -> Option<u32> {
         cache_hit_percent(self.total_input_tokens, self.total_cached_input_tokens)
     }
 
-    /// 最近一次请求的缓存命中率。header 的 cache 芯片用它。
+    /// 最近一次上报的缓存命中率。header 的 cache 芯片用它。
     ///
     /// 累计平均一收敛就不再动，压缩、改前缀造成的回退会被平均掉——芯片要回答的是
-    /// 「现在这一轮缓得住吗」，所以取最近一次请求；累计值留给 /status。
+    /// 「现在这一轮缓得住吗」，所以取最近一次上报；累计值留给 /status。
     pub fn last_cache_hit_percent(&self) -> Option<u32> {
-        let last = self.last_request?;
+        let last = self.last_usage_report?;
         cache_hit_percent(last.input as u64, last.cached as u64)
     }
 
@@ -163,7 +163,7 @@ mod tests {
             context_max: 1,
             compact: wem_protocol::wire::agent::context::CompactStatus::Idle,
             by_kind: Vec::new(),
-            last_request: None,
+            last_usage_report: None,
             theme_name: String::new(),
         }
     }
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn cache_hit_percent_from_cumulative_tokens() {
         let mut info = env();
-        assert_eq!(info.cache_hit_percent(), None, "没有请求时不显示");
+        assert_eq!(info.cache_hit_percent(), None, "没有上报时不显示");
 
         info.total_input_tokens = 10_000;
         info.total_cached_input_tokens = 7_500;
@@ -195,19 +195,19 @@ mod tests {
         assert_eq!(info.cache_hit_percent(), None);
     }
 
-    /// 最近一次请求的命中率：跟着最新一条走，累计值不动
+    /// 最近一次上报的命中率：跟着最新一条走，累计值不动
     #[test]
-    fn last_cache_hit_percent_follows_the_latest_request() {
+    fn last_cache_hit_percent_follows_the_latest_report() {
         let mut info = env();
-        assert_eq!(info.last_cache_hit_percent(), None, "没有请求时不显示");
+        assert_eq!(info.last_cache_hit_percent(), None, "没有上报时不显示");
 
-        info.record_request(10_000, 9_000, 100);
+        info.record_usage_report(10_000, 9_000, 100);
         assert_eq!(info.last_cache_hit_percent(), Some(90));
 
         info.total_input_tokens = 10_000;
         info.total_cached_input_tokens = 9_000;
         // 压缩之后前缀变了：这一次一个都没命中
-        info.record_request(1_000, 0, 100);
+        info.record_usage_report(1_000, 0, 100);
         assert_eq!(info.last_cache_hit_percent(), Some(0), "芯片跟着最近一次");
         assert_eq!(info.cache_hit_percent(), Some(90), "累计值保持原样");
     }

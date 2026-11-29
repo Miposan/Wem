@@ -78,7 +78,7 @@ pub(crate) async fn config_write(params: &Value, state: &DaemonState) -> Result<
     let p: WriteParams = decode(params)?;
     // 与 agent.config.write 共用同一提交顺序（构建并应用 → 落盘 → 失败回滚）；
     // apply 已同步 state.audio，这里不再自己写一遍
-    let (cfg, _) = crate::config::file::edit_section(state, "audio", |old, new| {
+    let (cfg, _) = crate::config::commit::edit_section(state, "audio", |old, new| {
         if let Some(providers) = p.audio.get("providers").cloned() {
             let mut providers = providers;
             if let Some(arr) = providers.as_array_mut() {

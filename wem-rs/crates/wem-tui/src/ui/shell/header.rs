@@ -104,9 +104,9 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         };
         chips.push((prio, format!("ctx {pct}%"), Style::default().fg(color)));
     }
-    // 输入缓存命中率，取最近一次请求：命中高是省钱信号，给绿色。累计平均一收敛
+    // 输入缓存命中率，取最近一次上报：命中高是省钱信号，给绿色。累计平均一收敛
     // 就不动了，压缩、改前缀造成的回退也看不出来，所以芯片用单次值（/status 给累计）。
-    // 还没观测到请求时回 None，不显示（而不是显示 0%）
+    // 还没观测到上报时回 None，不显示（而不是显示 0%）
     if let Some(hit) = cache_pct {
         let color = if hit >= CACHE_HIT_GOOD_PCT {
             theme::success()
@@ -183,7 +183,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
 mod tests {
     use super::*;
 
-    /// 观测到请求后状态栏出现缓存命中率芯片（没有请求时不显示）
+    /// 观测到上报后状态栏出现缓存命中率芯片（没有上报时不显示）
     #[tokio::test]
     async fn cache_hit_chip_shows_after_usage() {
         let mut app = crate::tests::test_app().await;
@@ -195,12 +195,12 @@ mod tests {
             let buf = term.backend().buffer();
             (0..100).map(|x| buf[(x, 0)].symbol()).collect()
         };
-        assert!(!render_text(&app).contains("cache"), "无请求时不显示命中率");
+        assert!(!render_text(&app).contains("cache"), "无上报时不显示命中率");
 
         app.env.total_input_tokens = 10_000;
         app.env.total_cached_input_tokens = 7_500;
-        // 芯片取最近一次请求：光有累计值不够
-        app.env.record_request(10_000, 7_500, 10);
+        // 芯片取最近一次上报：光有累计值不够
+        app.env.record_usage_report(10_000, 7_500, 10);
         let text = render_text(&app);
         assert!(text.contains("cache 75%"), "应显示缓存命中率: {text:?}");
     }
@@ -269,7 +269,7 @@ mod tests {
         app.env.context_max = 100_000;
         app.env.total_input_tokens = 10_000;
         app.env.total_cached_input_tokens = 7_500;
-        app.env.record_request(10_000, 7_500, 10);
+        app.env.record_usage_report(10_000, 7_500, 10);
         app.units.apply_roster(roster_with_sub("sub-model"));
         app.units
             .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
@@ -309,7 +309,7 @@ mod tests {
         );
         assert!(
             text.contains("cache 75%"),
-            "cache% 应是该 agent 自己最近一次请求的命中率（6000/8000）: {text:?}"
+            "cache% 应是该 agent 自己最近一次上报的命中率（6000/8000）: {text:?}"
         );
 
         // 回主视图：口径回到会话环境

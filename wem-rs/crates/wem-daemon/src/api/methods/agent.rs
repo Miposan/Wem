@@ -149,7 +149,7 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
         agent: Value,
     }
     let p: WriteParams = decode(params)?;
-    let (_, summary) = crate::config::file::edit_section(&state.daemon, "agent", |old, new| {
+    let (_, summary) = crate::config::commit::edit_section(&state.daemon, "agent", |old, new| {
         if let Some(providers) = p.agent.get("providers").cloned() {
             let mut providers = providers;
             if let Some(arr) = providers.as_array_mut() {
@@ -166,7 +166,7 @@ pub(crate) async fn config_write(params: &Value, state: &WsState) -> Result<Valu
         if let Some(servers) = p.agent.get("mcp_servers") {
             let mut servers = servers.clone();
             restore_mcp_secrets(&mut servers, old)?;
-            crate::config::file::set_mcp_servers(new, &servers)?;
+            crate::config::commit::set_mcp_servers(new, &servers)?;
         }
         Ok(())
     })

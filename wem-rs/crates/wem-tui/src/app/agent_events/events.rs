@@ -428,14 +428,14 @@ impl App {
                 self.env.context_max = context_max;
                 self.env.compact = compact;
                 self.env.by_kind = by_kind;
-                // 服务商回报了才记 token：请求发出前的那条只带占用，没有回报。
+                // 服务商回报了才记 token：调用发出前的那条只带占用，没有回报。
                 // 记了就把上一次的真实数字冲成零，cache 芯片在整个生成期间消失
                 if let Some(report) = report {
                     self.env.total_input_tokens += report.input_tokens as u64;
                     self.env.total_output_tokens += report.output_tokens as u64;
                     self.env.total_cached_input_tokens += report.cached_input_tokens as u64;
-                    // 单次请求的账（降本看的是这一行：这一轮花了多少、缓存省了多少）
-                    self.env.record_request(
+                    // 单次上报的账（降本看的是这一行：这一轮花了多少、缓存省了多少）
+                    self.env.record_usage_report(
                         report.input_tokens,
                         report.cached_input_tokens,
                         report.output_tokens,
@@ -691,10 +691,10 @@ mod tests {
         app.handle_agent_event(AgentEvent::TextDelta { text: "字".into() });
         assert!(app.stall_reason().is_none(), "增量到达即重新计时");
     }
-    /// 请求发出前的那条用量只带占用估算，没有服务商的回报。它不能把上一次
-    /// 真实的请求冲掉：否则 cache 芯片在整个生成期间是空的
+    /// 调用发出前的那条用量只带占用估算，没有服务商的回报。它不能把上一次
+    /// 真实的上报冲掉：否则 cache 芯片在整个生成期间是空的
     #[tokio::test]
-    async fn usage_without_a_report_keeps_the_last_request() {
+    async fn usage_without_a_report_keeps_the_last_report() {
         let mut app = test_app().await;
         app.handle_agent_event(AgentEvent::Usage {
             context_used: 9_000,
@@ -720,7 +720,7 @@ mod tests {
         assert_eq!(
             app.env.last_cache_hit_percent(),
             Some(87),
-            "估算那一条不该冲掉上一次请求"
+            "估算那一条不该冲掉上一次上报"
         );
         assert_eq!(app.env.context_percent(), Some(95), "占用照常更新");
         assert_eq!(app.env.total_input_tokens, 8_000, "没有回报就不记 token");

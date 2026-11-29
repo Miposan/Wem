@@ -87,7 +87,7 @@ pub(crate) fn spawn(state: Arc<DaemonState>) {
             // 一次两阶段提交，构建全成后才一起换，失败时都保留旧态。MCP 对齐在
             // 这一步只是投递，不等它连上
             let reload_result = match super::file::read_config() {
-                Ok(cfg) => super::file::apply(&state, cfg),
+                Ok(cfg) => super::commit::apply(&state, cfg),
                 Err(e) => Err(e),
             };
             match reload_result {
