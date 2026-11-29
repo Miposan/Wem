@@ -46,7 +46,7 @@ daemon 的生命周期由客户端驱动，它不脱离客户端独立存在。�
 
 ### 怎么判定该退休
 
-关键代码在 `retirement.rs` 的 `retirement_watchdog`。几个设计点：
+关键代码在 `process/retirement.rs` 的 `retirement_watchdog`。几个设计点：
 
 - **每 2 秒检查一轮，连接和真实工作都看。** 判据是连接为空，且 `SessionRegistry::has_active_work` 为假：没有运行中的 Run、排队输入、待确认事项和运行中的后台任务（`can_unload` 一并判这些）。后台任务和子 agent 活着时 daemon 继续运行。
 - **不依赖客户端「退出时打个招呼」。** 客户端可能崩溃、被杀、断电，这些情况没人会通知你；而「连接断了」在操作系统层面一定看得见，是唯一覆盖所有情况的信号。
@@ -90,15 +90,15 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 
 ## 改了配置不重启也生效：热重载
 
-配置文件（`wem.json`）一改，daemon 会**自动重载**，不用重启。实现在 `config_watcher.rs`。
+配置文件（`wem.json`）一改，daemon 会**自动重载**，不用重启。实现在 `config/watch.rs`。
 
-**300 毫秒防抖。** 保存一个文件时，操作系统往往会连着发好几个「文件变了」事件，防抖把这一串归并成一次重载。写到一半保存也很常见，这时配置还不完整，重载会失败：**保留旧配置、下次保存再试**，只在日志里记一条 warn（`config_watcher.rs` 的 `DEBOUNCE_MS`）。
+**300 毫秒防抖。** 保存一个文件时，操作系统往往会连着发好几个「文件变了」事件，防抖把这一串归并成一次重载。写到一半保存也很常见，这时配置还不完整，重载会失败：**保留旧配置、下次保存再试**，只在日志里记一条 warn（`config/watch.rs` 的 `DEBOUNCE_MS`）。
 
 **重载哪些东西：** providers（模型服务商）、模型注册表、hook 引擎。
 
 **什么时候生效：下一轮对话。** 正在跑的那一轮对话不会被打断，跑完自然切到新配置。
 
-**两阶段提交，保证不会「换一半」。** 顺序是：`config_watcher` 先读好新配置（`config_file::read_config`），再交给 `config_file::apply`；里面的 `SessionRegistry::reload_config` 把 providers 建成新的模型注册表、重建 hook 引擎，**全部构建成功，才**替换运行时共享句柄和配置快照。任何一步失败都保留旧状态，不会出现「配置已经是新的、运行时还是旧的一半」这种分裂。MCP 连接不在这一步等：新的 server 列表只投给后台的对齐循环，保存立刻返回。
+**两阶段提交，保证不会「换一半」。** 顺序是：`config/watch` 先读好新配置（`config::file::read_config`），再交给 `config::file::apply`；里面的 `SessionRegistry::reload_config` 把 providers 建成新的模型注册表、重建 hook 引擎，**全部构建成功，才**替换运行时共享句柄和配置快照。任何一步失败都保留旧状态，不会出现「配置已经是新的、运行时还是旧的一半」这种分裂。MCP 连接不在这一步等：新的 server 列表只投给后台的对齐循环，保存立刻返回。
 
 这里还有一条界线：**内核（core）不碰文件系统**。读哪个文件、什么时候读，由 daemon 决定，读好了再把结果交给内核。
 
@@ -108,7 +108,7 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 
 ## 对外只有两样接口
 
-**HTTP 只剩一个**：`GET /api/v1/health`，返回服务状态和 git 版本号（`server.rs` 的 `health`）。它不需要鉴权：只回状态，没有敏感数据，鉴权已经整链移除。桌面端 main 进程用它探活，也用它比对版本。
+**HTTP 只剩一个**：`GET /api/v1/health`，返回服务状态和 git 版本号（`api/server.rs` 的 `health`）。它不需要鉴权：只回状态，没有敏感数据，鉴权已经整链移除。桌面端 main 进程用它探活，也用它比对版本。
 
 用户设置（`settings.json`）不走 HTTP，走 WebSocket 的 `settings.get` / `settings.set` 两个 RPC，三个界面各自在自己的连接上读写它。所以 HTTP 面只剩 health 一个，没有 CORS 配置。
 
@@ -121,18 +121,17 @@ daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于
 | `daemon_main` | `wem daemon` 子命令的入口（日志、初始化、启动服务） |
 | `init` | 初始化序列：配置 → 数据库 → 模型 → 工具 → 运行时 → 知识库（建各部件的唯一入口） |
 | `knowledge` | 知识库服务：所有打开着的工作空间，每个工作空间一把锁、一个盯着它文件夹的监听。打开过的记在数据目录的 `workspaces.json`。文档只从这里改 |
-| `server` | axum 应用：health 与资源两个 HTTP 路由，加 `/ws` |
-| `retirement` | 退休监控（`retirement_watchdog`）：连接归零又没有活干时退出 |
+| `api/server` | axum 应用：health 与资源两个 HTTP 路由，加 `/ws` |
+| `process/retirement` | 退休监控（`retirement_watchdog`）：连接归零又没有活干时退出 |
 | `state` | `DaemonState`：一个持有 `SessionRegistry` 的薄容器，`api` 和 `init` 共用 |
 | `api` | 对外接口层：`mod.rs` 是唯一的路由表（方法名 → 处理函数），`error.rs` 把领域错误翻成 JSON-RPC 错误码 |
 | `api/wire` | 连接的生命周期（握手、回环绑定、Origin 校验）、回包形状、订阅与 `epoch+seq` 续传、每连接的发送队列 |
 | `api/methods` | 一个协议命名空间一个文件：`session`、`sessions`、`agent`、`info`（`folders.list` / `server.info`）、`workspaces`、`documents`、`blocks`、`assets`、`audio`、`settings`。每个函数只解参数、调应用层、翻错误 |
-| `api/wire/stream` | 知识库变更 → `document.changed` / `document.deleted` / `workspaces.changed`，广播给所有连接 |
-| `settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
-| `config_file` | `wem.json` 的查找、解析、快照、原子写，缺省值的补齐 |
-| `config_watcher` | 文件监视、防抖、读新配置交给 `config_file::apply` |
-| `config_validate` | 落盘前的取值校验（`validate_mcp_servers`）：非法输入退回表单，不写进文件 |
-| `config_secrets` | 判定「这是不是打码值」（`is_masked_key`），前缀来自协议层的 `MASKED_KEY_PREFIX` |
+| `api/wire/stream` | 每连接的发送队列（sink）、订阅与续传（subscription）、事件投影与知识库变更广播（projection） |
+| `config/settings` | `settings.json` 读写（后端不管 schema，前端负责校验） |
+| `config/file` | `wem.json` 的查找、解析、快照、原子写，缺省值的补齐 |
+| `config/watch` | 文件监视、防抖、读新配置交给 `config::file::apply` |
+| `config/validate` | 落盘前的取值校验（`validate_mcp_servers`）与判定「这是不是打码值」（`is_masked_key`，前缀来自协议层的 `MASKED_KEY_PREFIX`）：非法输入退回表单，不写进文件 |
 | `mcp_align` | MCP 对齐的后台循环：保存与热重载只投递最新的 server 列表，连续改动合并成首轮加收尾一轮 |
-| `process_lifetime` | 进程生命周期兜底（`install`）：Windows 上把 daemon 放进 `KILL_ON_JOB_CLOSE` 的 Job Object，daemon 退出或被杀时它派生的 shell / hook / MCP 进程一起清理 |
-| `logging` | 文件日志（按天滚动）加开发模式的控制台输出 |
+| `process/process_lifetime` | 进程生命周期兜底（`install`）：Windows 上把 daemon 放进 `KILL_ON_JOB_CLOSE` 的 Job Object，daemon 退出或被杀时它派生的 shell / hook / MCP 进程一起清理 |
+| `process/logging` | 文件日志（按天滚动）加开发模式的控制台输出 |

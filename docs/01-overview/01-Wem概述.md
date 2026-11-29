@@ -24,7 +24,7 @@ Wem是一个注重于与AI一起工作、学习、记录的应用软件。其特
 | 部分 | 是什么                             | 管什么                             | 不管什么       |
 | ---- | ---------------------------------- | ---------------------------------- | -------------- |
 | 内核 | 一个常驻进程（daemon）             | 对话的执行、文档的存取、权限、配置 | 怎么画         |
-| 契约 | 一份类型表和方法名（wem-protocol） | 两端说什么话                       | 任何一端的实现 |
+| 接口 | 一份类型表和方法名（wem-protocol） | 两端说什么话                       | 任何一端的实现 |
 | 界面 | 终端、桌面端、VSCode 插件          | 展示和交互、自己的界面状态         | 业务判断       |
 | 插件 | 装进来的包                         | 加面板、页面、命令、内容块的画法   | 改内核         |
 | 数据 | 文件夹和两个库                     | 对话、文档、索引、配置             | 计算逻辑       |
@@ -118,15 +118,15 @@ flowchart TB
 
 | crate             | 里面是什么                                                               | 为什么单独成一块                                  | 里面不该出现                 |
 | ----------------- | ------------------------------------------------------------------------ | ------------------------------------------------- | ---------------------------- |
-| `wem-primitives` | 内容块、角色、发送者、工具产出引用这几样原子类型                         | 契约和内核都要用，谁也不拥有这一份形状            | 任何一方的形状               |
+| `wem-primitives` | 内容块、角色、发送者、工具产出引用这几样原子类型                         | 接口和内核都要用，谁也不拥有这一份形状            | 任何一方的形状               |
 | `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态               | 这台机器上的约定，agent、daemon、tui 三家同一份   | 任何依赖                     |
-| `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）                 | 它是两边的契约，在最底下                          | 任何一端的实现与规则         |
+| `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）                 | 它是两边的接口，在最底下                          | 任何一端的实现与规则         |
 | `wem-db`        | SQLite 的连接和公共设置                                                  | 会话库和知识库的索引库都要它，不在两边各写一份    | 表和表里的业务               |
 | `wem-provider`  | 三家 wire 的投影与解析、用量归一、模型路由、重试退避                     | 它是唯一和外面发请求的地方，换协议不动内核        | agent 内核、产品配置、数据库 |
 | `wem-agent`     | 会话、循环、上下文、工具、权限、钩子、后台任务，以及会话库的表           | 内核里最大的一块，自成体系                        | 知识库、daemon、界面         |
 | `wem-knowledge` | 文档包的格式、索引、工作空间、块操作                                     | 知识库是另一条能力，不依赖 agent                  | agent、daemon、界面          |
 | `wem-daemon`    | 把上面各部分装配起来，对外开 WebSocket 和 HTTP。配置和热重载也在这里     | 它认识所有人，别人不认识它                        | 对话怎么跑、文档怎么存的细节 |
-| `wem-tui`       | 终端界面                                                                 | 界面只依赖契约。测试时借 agent 在内存里起一个内核 | 内核的实现                   |
+| `wem-tui`       | 终端界面                                                                 | 界面只依赖接口。测试时借 agent 在内存里起一个内核 | 内核的实现                   |
 | `wem`           | 可执行文件                                                               | 只做启动、初始化和命令分发                        | 除启动和分发以外的任何事     |
 
 在下层的文件里搜上层类型名，搜到就是越界。
@@ -144,25 +144,25 @@ flowchart TB
 | 层       | 家                                                                                                                | 里面怎么分                                                                                                                    |
 | -------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | 界面     | `wem-tui`、`wem-web`、`wem-vscode`                                                                          | 终端：`run.rs` 是循环，`app/` 是状态，`ui/` 是画面。桌面端：`api/` 连内核，`stores/` 是状态，`components/` 是画面 |
-| 接入     | `wem-daemon/src/server.rs` 和 `api/`                                                                           | 收请求、解参数、翻译结果和错误                                                                                                |
-| 应用     | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`settings.rs`、`config_file.rs`、`config_validate.rs`、`config_secrets.rs` | 一个用例一个入口                                                                                                              |
+| 接入     | `wem-daemon/src/api/`（`server.rs` 也在里面）                                                                   | 收请求、解参数、翻译结果和错误                                                                                                 |
+| 应用     | `wem-agent/src/agent/sessions/`；`wem-daemon/src/` 里的 `knowledge/`、`config/`（file、validate、settings）     | 一个用例一个入口                                                                                                               |
 | 执行     | `wem-agent/src/agent/runtime/`                                                                                  | 一轮怎么跑                                                                                                                    |
 | 领域     | `wem-agent/src/agent/` 下 permission、hooks、context、tasks、tools；`wem-knowledge/src/editing/`        | 规则和状态，一个能力一个目录                                                                                                  |
 | 基础设施 | `wem-provider`；`wem-agent/src/agent/` 下 shell；`wem-agent/src/repo/`；`wem-knowledge/src/wemd/` 和 `index/`   | 存、取、发请求、起进程                                                                                                        |
 | 共用     | `wem-agent/src/agent/` 顶层的几个文件                                                                           | 一个概念一个文件，谁也不认识。现在还散在各处，见第十二节                                                                      |
-| 契约     | `wem-protocol`、`wem-db`                                                                                      | 协议两面：`wire/` 是报文形状（域里按概念分文件，不属于任何一域的放顶层），`settings/` 是整份 wem.json 的形状                  |
+| 接口     | `wem-protocol`、`wem-db`                                                                                      | 协议两面：`wire/` 是报文形状（域里按概念分文件，不属于任何一域的放顶层），`settings/` 是整份 wem.json 的形状                  |
 
 一个请求从接入进来，穿过应用、领域，到基础设施再回去。接入只解参数、调应用层、翻译结果；一个用例只有一个入口，在应用层；领域要用外面的东西走接口，实现留在基础设施。
 
-`wem-layout` 和 `wem-primitives` 不在上面这八层里。`wem-layout` 装的是「这台机器上 wem 的目录怎么摆」：数据根、日志、配置路径、家目录、端口、文件夹的规范形态。谁都不拥有它（agent、daemon、tui 三家同一份），所以依赖为零。`wem-primitives` 装契约和内核都要用的最小原子：内容块、角色、发送者、工具产出引用。它不叫「核心类型」，因为它不属于任何一层的形状。
+`wem-layout` 和 `wem-primitives` 不在上面这八层里。`wem-layout` 装的是「这台机器上 wem 的目录怎么摆」：数据根、日志、配置路径、家目录、端口、文件夹的规范形态。谁都不拥有它（agent、daemon、tui 三家同一份），所以依赖为零。`wem-primitives` 装接口层和内核都要用的最小原子：内容块、角色、发送者、工具产出引用。它不叫「核心类型」，因为它不属于任何一层的形状。
 
 #### 顶层
 
 ```
 Wem/
-├── wem-rs/          内核、契约、终端界面：一个 Rust 工作区
+├── wem-rs/          内核、接口、终端界面：一个 Rust 工作区
 │   ├── crates/       十个 crate
-│   └── scripts/      从契约生成两个前端的类型，并检查有没有落后
+│   └── scripts/      从接口生成两个前端的类型，并检查有没有落后
 ├── wem-web/         桌面端
 ├── wem-vscode/      VSCode 插件
 ├── docs/            这套文档
@@ -171,7 +171,7 @@ Wem/
 
 `.wem_develop/` 是开发构建的数据目录，都不进版本库。
 
-#### 契约：wem-protocol
+#### 接口：wem-protocol
 
 两个面，各按一件事划分：这个形状出不出线，谁能单方面改它。
 
@@ -197,7 +197,7 @@ wem-rs/crates/wem-protocol/src/
 
 #### 机器环境：wem-layout
 
-数据根、日志、会话目录、配置路径、家目录与助手的默认工作区、端口，以及文件夹的规范形态。它们不是两端之间的契约，是这台机器上的约定：agent、daemon、tui 三家共用同一份，所以谁都不拥有，依赖为零（只用标准库）。
+数据根、日志、会话目录、配置路径、家目录与助手的默认工作区、端口，以及文件夹的规范形态。它们不是两端之间的接口约定，是这台机器上的约定：agent、daemon、tui 三家共用同一份，所以谁都不拥有，依赖为零（只用标准库）。
 
 ```
 wem-rs/crates/wem-layout/src/
@@ -206,11 +206,11 @@ wem-rs/crates/wem-layout/src/
 └── normalize.rs    文件夹的规范形态：同一个目录只认一个字符串
 ```
 
-跑 git、向上找仓库根这类采集动作不在这里，在 `wem-agent` 的 `folder.rs`（采集一次，模型与客户端共用同一份结果）；两端传的形状（`FolderInfo`、`FolderSummary`）在契约里。
+跑 git、向上找仓库根这类采集动作不在这里，在 `wem-agent` 的 `folder.rs`（采集一次，模型与客户端共用同一份结果）；两端传的形状（`FolderInfo`、`FolderSummary`）在接口层里。
 
 #### 模型接入：wem-provider
 
-和模型提供方打交道的那一层：三家协议的投影与解析、模型路由、重试退避。它依赖契约（`wem-protocol`）、共用原子（`wem-primitives`）和 HTTP，不认识 agent 内核、产品配置与数据库。依赖清单里出现 `wem-agent` 就说明层被穿破了。
+和模型提供方打交道的那一层：三家协议的投影与解析、模型路由、重试退避。它依赖接口层（`wem-protocol`）、共用原子（`wem-primitives`）和 HTTP，不认识 agent 内核、产品配置与数据库。依赖清单里出现 `wem-agent` 就说明层被穿破了。
 
 ```
 wem-rs/crates/wem-provider/src/
@@ -227,7 +227,7 @@ wem-rs/crates/wem-provider/src/
 └── retry.rs            指数退避重试（建立阶段与流内重试共用同一口径）
 ```
 
-`Usage` 是这一层内部的单次上报，只有它认得三家 wire 的原始字段。要出线时由 `wem-agent` 的 `loop_runner` 投影成契约里的 `RequestUsage`，两边不互相依赖。
+`Usage` 是这一层内部的单次上报，只有它认得三家 wire 的原始字段。要出线时由 `wem-agent` 的 `loop_runner` 投影成接口对象的 `RequestUsage`，两边不互相依赖。
 
 #### agent：wem-agent
 
@@ -279,19 +279,23 @@ wem-rs/crates/wem-knowledge/src/
 ```
 wem-rs/crates/wem-daemon/src/
 ├── init.rs、state.rs          启动时装配，拿着各部分的句柄
-├── server.rs                  WebSocket 的入口，加两个 HTTP 地址
 ├── api/                       对外接口层：解参数、调应用层、翻结果与错误
 │   ├── mod.rs                 唯一的路由表：方法名 → 处理函数
 │   ├── error.rs               领域错误 → JSON-RPC 错误码（只此一处）
+│   ├── server.rs              WebSocket 的入口，加两个 HTTP 地址
 │   ├── wire/                  连接、回包、订阅与续传（不属于任何一组方法）
 │   └── methods/               一个协议命名空间一个文件（session、documents、blocks…）
+├── config/                    配置这条链：读、验、打码、原子写、热重载
+│   ├── file.rs                wem.json 的查找、解析、快照、原子写，缺省值的补齐
+│   ├── validate.rs            落盘前的取值校验，打码值的判定
+│   ├── settings.rs            settings.json 的读写
+│   └── watch.rs               文件监视、防抖、热重载
 ├── knowledge/                 打开着的工作空间、各自的锁、文件夹监听，和用例入口
-├── config_file.rs、config_watcher.rs、settings.rs   配置的读写、热重载
-├── config_validate.rs、config_secrets.rs           写盘前的取值校验、打码值的判定
 ├── mcp_align.rs               MCP 对齐的后台调度：保存只投递最新期望，不等连接完成
-├── retirement.rs              没有连接、也没有活干时退休（retirement_watchdog）
-├── process_lifetime.rs        退出时把它拉起的子进程一起收走
-├── logging.rs                 日志
+├── process/                   进程层面的兜底
+│   ├── retirement.rs          没有连接、也没有活干时退休（retirement_watchdog）
+│   ├── process_lifetime.rs    退出时把它拉起的子进程一起收走
+│   └── logging.rs             日志
 └── daemon_main.rs             wem daemon 这个子命令
 ```
 
@@ -349,7 +353,7 @@ wem-web/src/
     ├── hooks/、lib/  可复用的行为和函数
     ├── pages/        整页
     ├── plugins/      加载和运行插件
-    └── types/        手写的类型，其余都从契约生成
+    └── types/        手写的类型，其余都从接口生成
 wem-web/e2e/          自测台：起一个隔离的内核，用浏览器驱动界面
 ```
 
@@ -414,12 +418,12 @@ flowchart TB
 | api/mod.rs 的路由表                                  | 请求按方法名逐个分给 api/methods/ 里的处理函数     |
 | api/wire/stream                                      | 把内核的事件变成通知，推给订阅了的连接             |
 | knowledge                                            | 打开着的工作空间，每个一把锁、一个盯着文件夹的监听 |
-| config_file、config_watcher、settings                | 配置的读写、改了自动生效                           |
-| config_validate、config_secrets                      | 落盘前的取值校验，打码值的判定                     |
+| config/file、config/watch、config/settings           | 配置的读写、改了自动生效                           |
+| config/validate                                      | 落盘前的取值校验，打码值的判定                     |
 | mcp_align                                            | MCP 连接与配置对齐的后台循环                       |
-| retirement                                           | 没有连接又没有活干时退出                           |
-| process_lifetime                                     | 内核退出时，把它拉起的子进程一起收走               |
-| server                                               | 对外的两个 HTTP 地址：探活，取资源；另外挂着 `/ws` |
+| process/retirement                                   | 没有连接又没有活干时退出                           |
+| process/process_lifetime                             | 内核退出时，把它拉起的子进程一起收走               |
+| api/server                                           | 对外的两个 HTTP 地址：探活，取资源；另外挂着 `/ws` |
 
 ### 八、四条主线怎么走
 
@@ -501,11 +505,11 @@ sequenceDiagram
 
 | 要加什么             | 动哪里                                         | 不用动     |
 | -------------------- | ---------------------------------------------- | ---------- |
-| 一个内置工具         | tools 里登记一个条目，写清名字、参数、怎么执行 | 契约、界面 |
+| 一个内置工具         | tools 里登记一个条目，写清名字、参数、怎么执行 | 接口、界面 |
 | 一个外部工具来源     | 配置里加一个 MCP server                        | 代码       |
 | 一种能画的内容块     | 块类型用 render，插件登记一个渲染器            | 内核       |
 | 一个面板、页面或命令 | 插件里注册                                     | 宿主       |
-| 一个新界面           | 实现契约，类型从契约生成                       | 内核       |
+| 一个新界面           | 实现接口，类型从接口生成                       | 内核       |
 
 共同点是：扩展只实现已有的口，不改已有的东西。
 
@@ -535,7 +539,7 @@ sequenceDiagram
 | VSCode 插件断线时不攒请求、不补事件                                    | 第三节的断线规矩             | 照终端的做法接上                                                               |
 | 知识库没有历史的撤销，行内格式保存时还不规范化                         | 文档是事实，就得有版本可回   | 先做保存时规范化，再做按块的版本快照                                           |
 
-后端四层的边界原来漏了四条，其中两条已经收口：接入层不再直接拿领域和索引的类型（改走应用层的用例入口），也不再一手管连接、订阅和断线补发（订阅与续传归 `api/wire/stream.rs`）。还剩两条：
+后端四层的边界原来漏了四条，其中两条已经收口：接入层不再直接拿领域和索引的类型（改走应用层的用例入口），也不再一手管连接、订阅和断线补发（订阅与续传归 `api/wire/stream/`）。还剩两条：
 
 - 后台任务直接写库（`tasks/background/`）。由任务这一层声明它要存的形状，repo 实现，装配时交进来。
 - 工作空间自己扫目录、改文件名（`workspace/`）。扫描和改名挪到包存取那一层，工作空间只定规则。
@@ -557,4 +561,4 @@ sequenceDiagram
 
 路径都相对于 `wem-rs`。
 
-回到开头的四条。前三条在代码里各有一块：Coding Agent 是 wem-agent，wemd 文档是 wem-knowledge，桌面工作台是三个界面加上插件。第四条是这条路上每一环都要守的。你敲的那一下回车，从终端界面出发，经过协议到内核，由 agent 跑完一轮，事件原路回来，三个界面同时看到，内容落在会话库里。目录是照着这条路摆的：契约在最底下，两块能力并排，内核在上面装配，三个界面各在一处。
+回到开头的四条。前三条在代码里各有一块：Coding Agent 是 wem-agent，wemd 文档是 wem-knowledge，桌面工作台是三个界面加上插件。第四条是这条路上每一环都要守的。你敲的那一下回车，从终端界面出发，经过协议到内核，由 agent 跑完一轮，事件原路回来，三个界面同时看到，内容落在会话库里。目录是照着这条路摆的：接口在最底下，两块能力并排，内核在上面装配，三个界面各在一处。

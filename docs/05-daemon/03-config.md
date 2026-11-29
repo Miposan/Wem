@@ -14,7 +14,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 测试进程不走这条链：每个测试二进制在碰数据根之前把 `WEM_DATA_ROOT` 指到自己那份临时目录（系统临时目录下以 `wem-test-` 开头），跑测试不碰开发者的 `.wem_develop/`。那份临时目录进程退出后不删（静态量不跑析构），前缀就是给它留的记号。
 
-读进来之后还会套一层环境变量覆盖（`config_file.rs` 的 `apply_env_overrides`）：`WEM_DB_PATH`、`WEM_DEFAULT_MODEL`。所以值的优先级是**环境变量 > 文件 > 代码默认**。daemon 的监听地址不来自配置文件：它走命令行（`wem daemon --host/--port`），客户端连哪个端口走 `WEM_PORT` 或按构建模式的默认。
+读进来之后还会套一层环境变量覆盖（`config/file.rs` 的 `apply_env_overrides`）：`WEM_DB_PATH`、`WEM_DEFAULT_MODEL`。所以值的优先级是**环境变量 > 文件 > 代码默认**。daemon 的监听地址不来自配置文件：它走命令行（`wem daemon --host/--port`），客户端连哪个端口走 `WEM_PORT` 或按构建模式的默认。
 
 两个要知道的边界：
 
@@ -141,7 +141,7 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 
 生效时机是**下一步**：正在跑的一轮不打断，`prepare_step` 每一步都从共享句柄重新解析，所以重载完成后，下一次模型调用就用新配置。
 
-配置界面保存走 `config_file::edit_section`：先构建并应用，成功才落盘；落盘失败就把运行时回滚回旧配置。写盘和热重载共用同一条提交路径，语义不会各写一遍而漂移。
+配置界面保存走 `config::file::edit_section`：先构建并应用，成功才落盘；落盘失败就把运行时回滚回旧配置。写盘和热重载共用同一条提交路径，语义不会各写一遍而漂移。
 
 **MCP 对齐不在提交链上。** 换运行时成功后，新的 `mcp_servers` 只投给后台的一条对齐循环（`mcp_align` 的 `McpAligner`），保存与热重载立刻返回，不等连接握手和 `tools/list` 发现——配置里躺着几个挂死的端点，保存也不会卡住。同一时刻至多一路对齐在跑；跑的过程中又保存了一次，就等这一轮结束后用最新那份再对齐一次，中间的版本直接丢弃。
 
@@ -154,11 +154,11 @@ TUI 的 `/config`、桌面端的「设置 → Agent」和插件端的设置页�
 ```mermaid
 flowchart TB
     f["wem.json（文本）"]
-    cfg["Config 结构（协议 settings 面的类型契约）"]
+    cfg["Config 结构（settings 面的接口对象）"]
     reg["ModelRegistry（模型名 → 客户端实例）"]
     share["放进运行时共享句柄"]
     use["每一步组装上下文前解析路由（模型名 → 端点）"]
-    f -- "daemon：查找、解析、环境变量覆盖（config_file）" --> cfg
+    f -- "daemon：查找、解析、环境变量覆盖（config/file）" --> cfg
     cfg -- "core：合流 + 构造（agent::endpoints::build_registry）<br/>每个 provider 的局域字段覆盖 agent 段全局值" --> reg
     reg --> share --> use
 ```

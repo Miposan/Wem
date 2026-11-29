@@ -1,4 +1,4 @@
-# protocol：客户端和内核共用的那份契约（wem-protocol）
+# protocol：客户端和内核共用的那份接口（wem-protocol）
 
 ## 这一层解决什么问题
 
@@ -16,9 +16,9 @@
 
 ## 为什么单独成一个 crate
 
-客户端要跟 daemon 通信，但没有必要把内核的代码也编译进来。分开之后有两个好处：内核怎么改，客户端不用重编；契约一改，daemon 和客户端在编译时就报错，不会等跑起来才发现对不上。
+客户端要跟 daemon 通信，但没有必要把内核的代码也编译进来。分开之后有两个好处：内核怎么改，客户端不用重编；接口一改，daemon 和客户端在编译时就报错，不会等跑起来才发现对不上。
 
-客户端因此只依赖这一层。终端界面库的依赖表里只有 wem-protocol，外加 wem-primitives（内容块、角色这类原子，契约和内核都要用）与零依赖的 wem-layout（机器环境的约定，不是契约）；把界面和服务装成同一个 exe，是入口包（`crates/wem`）的事。
+客户端因此只依赖这一层。终端界面库的依赖表里只有 wem-protocol，外加 wem-primitives（内容块、角色这类原子，接口层和内核都要用）与零依赖的 wem-layout（机器环境的约定，不是接口）；把界面和服务装成同一个 exe，是入口包（`crates/wem`）的事。
 
 ## RPC：编解码和版本
 
@@ -79,7 +79,7 @@
 
 ### 返回体也在这里
 
-一个方法收下什么是契约，交回什么也是。`{"ok": true}`、`{"snapshots": [...]}`、`{"failures": {...}}` 这些形状如果写在 daemon 的处理函数里，它们就活在类型系统之外：可达性测试看不见，改协议时编译器不提醒，前端那边还得再手抄一份 TS interface。所以每个方法的返回体在这里都有一个类型，daemon 用 `to_value` 把它交出去，前端从生成的 TS 里取。
+一个方法收下什么、交回什么，都是接口对象。`{"ok": true}`、`{"snapshots": [...]}`、`{"failures": {...}}` 这些形状如果写在 daemon 的处理函数里，它们就活在类型系统之外：可达性测试看不见，改协议时编译器不提醒，前端那边还得再手抄一份 TS interface。所以每个方法的返回体在这里都有一个类型，daemon 用 `to_value` 把它交出去，前端从生成的 TS 里取。
 
 返回体按内容取名，不按方法取名：`SessionFiles`、`SessionSnapshots`、`McpStatus`、`ModelList`。同一份形状被两个方法交回时（`{ok, cancelled}` 之于两个退订，`{ok, ...}` 之于二十来个没有别的话要说的方法）只有一个类型——形状相同就是同一个东西。
 
@@ -91,6 +91,6 @@
 
 清单之外没有第三类。一个新概念要么是两边传的形状（wire），要么是前端表单读写的那份文件里的形状（settings），要么它根本不该在这一层。
 
-规则不放这一层：取值合法性（`config_validate`）、打码与还原（`config_secrets`）、缺省值的计算与落盘（`config_file`）都在写文件的那一端，即 `wem-daemon`。前缀本身是两端约定，`***` 开头的值原样传回表示没改，所以 `MASKED_KEY_PREFIX` 常量留在这里的 `settings/secrets.rs`，判定的那一处留 `wem-daemon/src/config_secrets.rs` 的 `is_masked_key`。
+规则不放这一层：取值合法性（`config/validate`）、打码与还原（判定在 `config/validate` 的 `is_masked_key`，还原在 `api/methods/secrets`）、缺省值的计算与落盘（`config/file`）都在写文件的那一端，即 `wem-daemon`。前缀本身是两端约定，`***` 开头的值原样传回表示没改，所以 `MASKED_KEY_PREFIX` 常量留在这里的 `settings/secrets.rs`，判定的那一处留 `wem-daemon/src/config/validate.rs` 的 `is_masked_key`。
 
 数据根、日志、会话目录、配置路径、端口、家目录与文件夹的规范形态也不在这里：它们是「这台机器上的约定」，住 `wem-layout`。跑 git 取分支与变更数同样不在这里：那是内核的采集动作，住 `wem-agent` 的 `folder.rs`。

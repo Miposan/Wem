@@ -148,7 +148,7 @@ TUI、网页桌面端和 VSCode 插件不直接读 `wem.json`。它们通过 dae
 
 端点的思考参数、额外请求头、`vision`、`ctx` 等高级设置直接维护在 `wem.json`。无论是 RPC 写入还是手工编辑文件，daemon 最终都从同一份 `Config` 构建运行时对象。
 
-手工保存文件后，`config_watcher` 等待 `300ms` 防抖窗口，然后读取并装配新配置。配置有效时替换共享 registry；解析或装配失败时保留旧配置，等待下一次保存。当前 Turn 继续使用已经构造好的 Provider，下一个 Turn 从新的 `ModelRegistry` 取配置模板。
+手工保存文件后，`config/watch` 等待 `300ms` 防抖窗口，然后读取并装配新配置。配置有效时替换共享 registry；解析或装配失败时保留旧配置，等待下一次保存。当前 Turn 继续使用已经构造好的 Provider，下一个 Turn 从新的 `ModelRegistry` 取配置模板。
 
 ### 从配置到可调用对象
 

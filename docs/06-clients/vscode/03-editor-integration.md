@@ -76,7 +76,7 @@ flowchart TB
 
 ## 依赖清单（daemon 侧）
 
-这一节列 daemon 那边与本链路相关的契约，插件侧的设计依赖它们。
+这一节列 daemon 那边与本链路相关的接口对象，插件侧的设计依赖它们。
 
 1. **环境段渲染 ide_context**：`wem-agent` 的 `context/assembly/environment.rs` 里，`initial_section` 与 `update_section` 会把 `UserContext.ide_context` 原样放进 `<environment>` 段。渲染成 `<wem_context source="ide">` 标签的活儿在客户端：TUI 由 `ide_context.rs` 实现 `ContextFragment` 完成，插件由 `ChatApp.tsx` 的 `renderIdeContext` 完成。
 2. **update_context RPC 的字段**：`session.update_context` 的 `UserContext` 里已经含 `ide_context`（TUI 在用），插件不需要新协议。

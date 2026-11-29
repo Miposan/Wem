@@ -242,7 +242,7 @@ struct PendingToolCall {
 
 `args_json` 保持 JSON 字符串，因为模型也是逐字生成参数文本。调用结束后再统一解析。并行工具调用的增量可能交错到达，按 id 分槽可以避免参数写进错误的调用。
 
-Provider 返回真实 usage 后，ContextManager 用实际 token 校准本地估算。`Usage` 事件同时携带真实用量和当前上下文快照，供界面显示。用量在 provider 里是内部对象 `Usage`，出线之前由 `loop_runner` 投影成契约里的 `RequestUsage`，事件本身仍是协议层的 wire 形状。
+Provider 返回真实 usage 后，ContextManager 用实际 token 校准本地估算。`Usage` 事件同时携带真实用量和当前上下文快照，供界面显示。用量在 provider 里是内部对象 `Usage`，出线之前由 `loop_runner` 投影成接口对象的 `RequestUsage`，事件本身仍是协议层的 wire 形状。
 
 用量观测还包括 cache read 和 cache creation。ContextManager 在内存中保留最近 64 个样本，`ContextSnapshot` 展示最近 20 条，用于判断上下文组成、工具 schema 和缓存命中随时间的变化。
 

@@ -36,7 +36,7 @@ usage 与 last_run
 
 `AgentStreamEvent` 在线事件带 `session_id`、`agent_id`、`epoch`、`seq`。序号只用于判断新鲜程度和断线后的缺口；过程 token 不做补发。
 
-快照和事件流之间不留缝：订阅时先挂上转发任务，再取快照，取完把「同一 `epoch` 且 `seq` 不超过快照水位」的事件丢掉（`api/wire/stream.rs` 的 `SnapshotWatermark`）。顺序是先接住、再按水位去重，不是先丢一段再补。
+快照和事件流之间不留缝：订阅时先挂上转发任务，再取快照，取完把「同一 `epoch` 且 `seq` 不超过快照水位」的事件丢掉（`api/wire/stream/subscription.rs` 的 `SnapshotWatermark`）。顺序是先接住、再按水位去重，不是先丢一段再补。
 
 客户端打开或重连时的顺序：
 
@@ -51,7 +51,7 @@ usage 与 last_run
 
 ## 每条连接只有一个写者
 
-每条连接只有一个 writer 任务。RPC 应答、Agent 事件、Session 元数据和知识库通知都写入该连接的有界队列（`api/wire/stream.rs` 的 `CONNECTION_OUTBOX`）。队列满时 `notify` 等待而不是丢帧，慢客户端只让它自己这条连接滞后，别的连接照常。socket 写失败说明连接已经没了，转发任务随之退出，客户端重连后靠快照恢复。真正会丢数据只有一种情况：广播被这条连接追不上（`Lagged`），这时经 `agent.error` 通知客户端重取状态。
+每条连接只有一个 writer 任务。RPC 应答、Agent 事件、Session 元数据和知识库通知都写入该连接的有界队列（`api/wire/stream/sink.rs` 的 `CONNECTION_OUTBOX`）。队列满时 `notify` 等待而不是丢帧，慢客户端只让它自己这条连接滞后，别的连接照常。socket 写失败说明连接已经没了，转发任务随之退出，客户端重连后靠快照恢复。真正会丢数据只有一种情况：广播被这条连接追不上（`Lagged`），这时经 `agent.error` 通知客户端重取状态。
 
 ## 通知分工
 
