@@ -704,7 +704,7 @@ mod tests {
     use super::{HistoryWindow, is_user_turn_start};
     use crate::app::ObserveTarget;
     use crate::app::async_ops::BackendCommand;
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
     use wem_protocol::wire::agent::message::Message;
     use wem_protocol::wire::agent::session::CreateSessionRequest;
 

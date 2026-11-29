@@ -178,7 +178,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let target = dir.path().join("a.txt");
         std::fs::write(&target, "alpha\nbeta\n").unwrap();
-        let ctx = crate::agent::tools::test_support::test_ctx(dir.path());
+        let ctx = crate::tests::test_ctx(dir.path());
 
         // 模拟 read_file 记过指纹
         let bytes = std::fs::read(&target).unwrap();
@@ -226,7 +226,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let target = dir.path().join("old.txt");
         std::fs::write(&target, "bye\n").unwrap();
-        let ctx = crate::agent::tools::test_support::test_ctx(dir.path());
+        let ctx = crate::tests::test_ctx(dir.path());
         let patch = "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch";
 
         // 未读过：拒绝删除，文件原样保留

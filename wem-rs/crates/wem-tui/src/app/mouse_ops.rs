@@ -257,7 +257,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
 
     /// 拖选回归：真实整屏渲染后在对话区按下并拖动 → 应产生选区（抬键即复制）。
     /// 实拍「鼠标选不了内容」的判据就落在这里：任一闸（模态 / 可编辑性 /
@@ -354,7 +354,7 @@ mod tests {
     /// 且命中后不透传——此前命中判定写死主视图，点击漏给后面的折叠行处理器
     #[tokio::test]
     async fn click_jump_to_bottom_works_in_sub_view() {
-        use crate::test_support::roster_with;
+        use crate::tests::roster_with;
 
         let mut app = test_app().await;
         app.units.apply_roster(roster_with(&["s1"], &[]));

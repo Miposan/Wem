@@ -834,7 +834,7 @@ mod tests {
 
     use super::{content_summary, format_tokens};
     use crate::app::App;
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
     use wem_primitives::{ContentBlock, MessageSender};
     use wem_protocol::wire::agent::context::{
         CompactStatus, ContextEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,

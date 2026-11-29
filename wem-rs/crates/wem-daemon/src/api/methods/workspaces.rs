@@ -57,7 +57,7 @@ mod tests {
     use super::super::documents;
     use super::*;
 
-    /// 在指定的工作空间里建一篇文档。测多个工作空间时用，平时用 test_support::create
+    /// 在指定的工作空间里建一篇文档。测多个工作空间时用，平时用 crate::tests::new_document
     fn create_in(knowledge: &Knowledge, workspace: &str, title: &str) -> Value {
         documents::create(
             &json!({ "workspace": workspace, "title": title }),

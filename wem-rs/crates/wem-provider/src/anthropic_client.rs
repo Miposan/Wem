@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn image_block_vision_on_off() {
-        let (_dir, path) = crate::test_support::write_test_png("wem_test_anthropic.png");
+        let (_dir, path) = crate::tests::write_test_png("wem_test_anthropic.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
@@ -734,7 +734,7 @@ mod tests {
     fn tool_result_sub_blocks_stay_in_same_message() {
         // 工具结果子块：Text 直通 + Image 物化，全部留在同一条 user 消息的
         // tool_result.content 数组里（Anthropic 原生支持，无需拆消息）
-        let (_dir, path) = crate::test_support::write_test_png("wem_test_anthropic_tool.png");
+        let (_dir, path) = crate::tests::write_test_png("wem_test_anthropic_tool.png");
         let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {

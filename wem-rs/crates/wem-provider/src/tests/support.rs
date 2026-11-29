@@ -7,7 +7,7 @@ const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUl
 ///
 /// 调用方必须把目录绑到变量上并活到测试结尾，否则图片会在投影读取之前被删掉。
 /// 用独占目录而不是固定文件名：并行跑测试时固定名字会互相覆盖，还留下永不清理的垃圾。
-pub fn write_test_png(name: &str) -> (tempfile::TempDir, String) {
+pub(crate) fn write_test_png(name: &str) -> (tempfile::TempDir, String) {
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(ONE_PIXEL_PNG)

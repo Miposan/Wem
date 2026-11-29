@@ -340,7 +340,7 @@ mod tests {
     /// 没给 command：说清楚该怎么调，不要静默。
     #[tokio::test]
     async fn call_without_command_is_explained() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let out = ShellExec.execute(serde_json::json!({}), &ctx).await;
         let text = format!("{out:?}");
         assert!(text.contains("command"), "错误要指明缺的参数: {text}");
@@ -348,7 +348,7 @@ mod tests {
 
     #[tokio::test]
     async fn new_command_requires_description() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let out = ShellExec
             .execute(serde_json::json!({"command": "echo ok"}), &ctx)
             .await;
@@ -371,7 +371,7 @@ mod tests {
     /// 完成通知，也不留下长任务登记行。
     #[tokio::test]
     async fn quick_foreground_command_returns_without_duplicate_notice() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let mut notices = ctx.resources.tasks.take_receiver().await.unwrap();
         let command = if cfg!(target_os = "windows") {
             "Write-Output ok"
@@ -400,7 +400,7 @@ mod tests {
     /// 复现用户实拍：后台任务结束了，模型却一直没收到通知（只能靠轮询）
     #[tokio::test]
     async fn backgrounded_command_notifies_after_waiter_gave_up() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let mut notices = ctx
             .resources
             .tasks
@@ -439,7 +439,7 @@ mod tests {
     /// 超过前台等待期时不杀命令、不重启命令，而是把同一任务转成后台句柄。
     #[tokio::test]
     async fn slow_foreground_command_moves_to_background() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         // 纯 Start-Sleep 会被「纯等待检查」拒掉（那是反面用法），
         // 这里用循环表达「真在跑的长命令」
         let command = if cfg!(target_os = "windows") {
@@ -479,7 +479,7 @@ mod tests {
     /// 「已运行时长 + 输出尾部」送回，模型不必轮询 task_output、也不必设 timer
     #[tokio::test]
     async fn background_task_reports_progress_on_its_own() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let mut notices = ctx
             .resources
             .tasks
@@ -553,7 +553,7 @@ mod tests {
     /// 纯等待命令直接拒绝，并说清正确做法：等任务靠完成通知，定时靠 timer
     #[tokio::test]
     async fn pure_sleep_command_is_rejected() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let out = ShellExec
             .execute(
                 serde_json::json!({
@@ -580,7 +580,7 @@ mod tests {
     /// 超时断言不看命令成败，只看没有被当成纯等待拒掉
     #[tokio::test]
     async fn sleep_with_real_work_is_allowed() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let out = ShellExec
             .execute(
                 serde_json::json!({
@@ -611,7 +611,7 @@ mod tests {
     /// 普通命令不受影响（判定放宽，不能误杀）
     #[tokio::test]
     async fn ordinary_command_still_runs() {
-        let (_dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         let out = ShellExec
             .execute(
                 serde_json::json!({

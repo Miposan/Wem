@@ -1644,7 +1644,7 @@ mod tests {
 
     use super::*;
     use crate::app::OverlayKind;
-    use crate::test_support::{key, test_app};
+    use crate::tests::{key, test_app};
 
     /// 保存不能抹掉表单没展示的字段：打开一次 /config 按 s，wem.json 里手配的
     /// reasoning_effort / thinking_* / max_tokens / temperature / http_headers
@@ -2313,7 +2313,7 @@ mod tests {
     #[tokio::test]
     async fn ctrl_s_saves_from_the_edit_page_and_commits_the_buffer() {
         use crate::app::async_ops::BackendCommand;
-        use crate::test_support::ctrl;
+        use crate::tests::ctrl;
 
         let mut app = mcp_app().await;
         app.config_form.mcp_servers = vec![stdio_server("s")];

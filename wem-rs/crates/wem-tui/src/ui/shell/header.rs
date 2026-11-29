@@ -186,7 +186,7 @@ mod tests {
     /// 观测到请求后状态栏出现缓存命中率芯片（没有请求时不显示）
     #[tokio::test]
     async fn cache_hit_chip_shows_after_usage() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         let render_text = |app: &App| -> String {
             let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 1))
                 .expect("test backend");
@@ -209,7 +209,7 @@ mod tests {
     /// 同源）；窗口未知时不出现芯片
     #[tokio::test]
     async fn context_chip_uses_the_single_percent() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         let render_text = |app: &App| -> String {
             let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 1))
                 .expect("test backend");
@@ -263,7 +263,7 @@ mod tests {
     ///（这正是「header 显示的是主 agent 数据」的修法）
     #[tokio::test]
     async fn observing_a_sub_agent_shows_its_own_model_and_context() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.env.model = "main-model".into();
         app.env.context_used = 90_000;
         app.env.context_max = 100_000;
@@ -324,7 +324,7 @@ mod tests {
     /// 模型名出来
     #[tokio::test]
     async fn unknown_sub_agent_model_shows_a_placeholder() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.env.model = "main-model".into();
         app.units.apply_roster(roster_with_sub(""));
         app.units
@@ -342,7 +342,7 @@ mod tests {
     /// 它此前挂在输入框上边框，长起来把边框挤成消息条
     #[tokio::test]
     async fn running_state_lives_in_header() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         // 缓冲区里宽字符占两格、第二格是空的，比较前去掉所有空白
         let plain = |app: &App| -> String {
             render_once(app)

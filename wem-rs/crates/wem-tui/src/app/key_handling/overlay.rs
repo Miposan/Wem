@@ -239,7 +239,7 @@ mod tests {
     use crossterm::event::KeyCode;
 
     use crate::app::Modal;
-    use crate::test_support::{ctrl, key, test_app};
+    use crate::tests::{ctrl, key, test_app};
 
     fn context_snapshot() -> wem_protocol::wire::agent::context::ContextSnapshot {
         wem_protocol::wire::agent::context::ContextSnapshot {

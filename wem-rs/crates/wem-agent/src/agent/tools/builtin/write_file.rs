@@ -126,7 +126,7 @@ mod tests {
         let target = dir.path().join("a.txt");
         std::fs::write(&target, "old\n").unwrap();
 
-        let ctx = crate::agent::tools::test_support::test_ctx(dir.path());
+        let ctx = crate::tests::test_ctx(dir.path());
 
         // 未读过：拒绝，提示先读
         let r = FileWrite

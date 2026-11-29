@@ -10,3 +10,6 @@ pub mod folder;
 pub mod repo;
 pub mod text;
 pub mod time;
+
+#[cfg(test)]
+mod tests;

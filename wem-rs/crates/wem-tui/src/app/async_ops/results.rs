@@ -673,7 +673,7 @@ mod tests {
     /// 保留本地用量；只有切会话才清空。快照缺用量（全 0）时一律不回填
     #[tokio::test]
     async fn resync_keeps_usage_while_session_switch_resets() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.env.context_used = 50_000;
         app.env.context_max = 200_000;
 
@@ -702,7 +702,7 @@ mod tests {
     /// 观察目标都是本地现场，按「重建 = 换会话」处理会把它们一起抹掉
     #[tokio::test]
     async fn resync_keeps_queue_and_observed_unit() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         let session_id = app.agent.session_id.clone();
         app.agent
             .queued_inputs
@@ -754,7 +754,7 @@ mod tests {
     /// 无处可送；已收尾的轮次也不该继续显示「在跑」或留着上一轮的起点
     #[tokio::test]
     async fn rebuild_restores_pending_interaction_and_phase() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         let session_id = app.agent.session_id.clone();
 
         let mut waiting = snapshot_fixture(&session_id, AgentRunState::WaitingForUser);
@@ -797,7 +797,7 @@ mod tests {
 
     #[tokio::test]
     async fn offline_session_load_keeps_the_current_view() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         let session_id = app.agent.session_id.clone();
 
         app.apply_loaded_session(
@@ -817,7 +817,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_session_returns_to_landing() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
 
         app.apply_loaded_session(
             app.agent.session_id.clone(),
@@ -832,7 +832,7 @@ mod tests {
     /// 旧消息就是「按了回退没反应」（此前成功分支什么都不做）
     #[tokio::test]
     async fn rewind_success_reloads_the_session() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         let session_id = app.agent.session_id.clone();
 
         // 造一条与 enqueue 配对的结果，才能通过 AsyncState::finish 的代次校验

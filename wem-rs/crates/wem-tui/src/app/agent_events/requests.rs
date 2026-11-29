@@ -236,7 +236,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::root::agent_comm::QueuedInput;
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
     use std::time::Duration;
 
     /// 排队条目夹具：用户输入（最常用的一条来源）
@@ -326,7 +326,7 @@ mod tests {
         use crate::app::root::agent_comm::QuestionAnswer;
 
         let mut app = test_app().await;
-        let mut ctx = crate::test_support::question_ctx();
+        let mut ctx = crate::tests::question_ctx();
         // 截止时刻已过且用户没有任何交互 → 到点自动解决
         ctx.auto_resolve_at = Some(Instant::now() - Duration::from_secs(1));
         app.phase = AppPhase::WaitingQuestion;

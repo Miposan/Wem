@@ -637,7 +637,7 @@ fn stream_needs_pad(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
     use crate::ui::markdown;
 
     /// 全链路宽度不变量：任意终端宽度下，整份对话（用户消息 / 助手正文 / 标题 /
@@ -1058,7 +1058,7 @@ let a = 1;
         let mut app = test_app().await;
         // 先把装配用例塞进来的条目「渲染一帧」（取走改动单），从干净状态起算
         app.main.chat.revs.take();
-        app.handle_key(crate::test_support::key(KeyCode::Char('中')));
+        app.handle_key(crate::tests::key(KeyCode::Char('中')));
         assert!(!app.main.chat.revs.pending(), "打字不该让块缓存失效");
 
         // 内容变了才失效（这条同时守住「新加写入路径必须登记进 revs」）

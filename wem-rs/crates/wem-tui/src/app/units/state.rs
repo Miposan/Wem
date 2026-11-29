@@ -567,7 +567,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_task_output_does_not_advance_offset() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.units.set_observe(ObserveTarget::Task("t1".into()));
 
         app.apply_task_output(
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(app.units.task_offset, 5);
     }
 
-    use crate::test_support::{roster_entry as entry, roster_with};
+    use crate::tests::{roster_entry as entry, roster_with};
 
     /// 任务输出缓存键：内容一变键就变（缓存据此重建）。此前是手写的 dirty
     /// 布尔——漏置一次就永远显示旧内容，这类「手写失效」正是 Revs 要消掉的东西
@@ -736,7 +736,7 @@ mod tests {
     /// 作用于主 agent（任务不跑模型）
     #[tokio::test]
     async fn model_command_targets_the_observed_agent() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.units.apply_roster(roster_with(&["s1"], &["t1"]));
 
         app.units.set_observe(ObserveTarget::Sub("s1".into()));
@@ -766,7 +766,7 @@ mod tests {
     /// 内容倒退到落库水位——用户看到的就是闪一下回到旧内容
     #[tokio::test]
     async fn archive_fills_empty_view_only() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.units.apply_roster(roster_with(&["s1", "s2"], &[]));
 
         // 视图已有 live 内容 → 存档不覆盖
@@ -811,7 +811,7 @@ mod tests {
     async fn task_view_input_is_read_only() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.units.apply_roster(roster_with(&["s1"], &["t1"]));
         app.units.set_observe(ObserveTarget::Task("t1".into()));
         assert!(!app.input_editable(), "任务视图不可编辑");

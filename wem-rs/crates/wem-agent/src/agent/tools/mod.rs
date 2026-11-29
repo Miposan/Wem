@@ -29,6 +29,3 @@ pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
 pub use result::{Outcome, ToolResult, plain_summary};
 pub use spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec};
 pub use tool_surface::{AgentToolSet, ToolRole, is_core_source};
-
-#[cfg(test)]
-pub(crate) use layer::test_support;

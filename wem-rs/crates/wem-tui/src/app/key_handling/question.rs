@@ -220,7 +220,7 @@ mod tests {
 
     use crate::app::AppPhase;
     use crate::app::root::agent_comm::QuestionAnswer;
-    use crate::test_support::{key, question_ctx, test_app};
+    use crate::tests::{key, question_ctx, test_app};
 
     // ─── ask_user 升级：单选 / 多选 / 「其它」自由文本 / id 映射 ───
 

@@ -108,7 +108,7 @@ fn user_inputs(app: &App) -> Vec<&crate::app::root::agent_comm::QueuedInput> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
     use ratatui::backend::TestBackend;
 
     fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {

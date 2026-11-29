@@ -186,7 +186,7 @@ impl FsTool for FileRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tools::test_support;
+    use crate::tests;
 
     /// 落盘产物读回来要标成「已经是落盘内容」（执行器据此不再落盘），普通文件
     /// 不标；一个调用里混着普通文件时也不算——那段正文不是某份落盘内容的副本
@@ -194,7 +194,7 @@ mod tests {
     async fn reading_a_session_artifact_is_marked_and_a_plain_file_is_not() {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         std::fs::write(dir.path().join("plain.txt"), "hello\n").unwrap();
-        let ctx = test_support::test_ctx(dir.path());
+        let ctx = tests::test_ctx(dir.path());
         // 与生产同一条路落一份 artifact：路径落在本会话的 session_dir/tools 下
         let mut spilled = ToolResult::ok("x".repeat(100));
         spilled.spill(&ctx.ident.session_id).await;
@@ -239,7 +239,7 @@ mod tests {
         let body: String = (1..=total).map(|line| format!("line {line}\n")).collect();
         std::fs::write(dir.path().join("big.txt"), body).unwrap();
 
-        let ctx = test_support::test_ctx(dir.path());
+        let ctx = tests::test_ctx(dir.path());
         let result = FileRead
             .execute(serde_json::json!({"files": [{"path": "big.txt"}]}), &ctx)
             .await;
@@ -264,7 +264,7 @@ mod tests {
     /// 通道，不能被按字符范围当正文读成一坨乱码
     #[tokio::test]
     async fn binary_artifact_still_goes_through_the_image_channel() {
-        let (_work_dir, mut ctx) = test_support::test_ctx_in_temp_dir();
+        let (_work_dir, mut ctx) = tests::test_ctx_in_temp_dir();
         ctx.ident.session_id = format!("artifact-image-{}", uuid::Uuid::new_v4().simple());
         let tools_dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
         std::fs::create_dir_all(&tools_dir).unwrap();

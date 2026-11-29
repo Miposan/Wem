@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use crate::app::ChatEntry;
-use crate::test_support::test_app;
+use crate::tests::test_app;
 
 #[tokio::test]
 #[ignore]
@@ -52,7 +52,7 @@ async fn frame_render_cost_probe() {
     let started = Instant::now();
     let n = 1000;
     for i in 0..n {
-        app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Char(
+        app.handle_key(crate::tests::key(crossterm::event::KeyCode::Char(
             char::from(b'a' + (i % 26) as u8),
         )));
     }

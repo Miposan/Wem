@@ -621,7 +621,7 @@ fn format_time(iso: &str) -> String {
 #[cfg(test)]
 mod startup_tests {
     use crate::app::LandingScope;
-    use crate::test_support::test_app_with_session_picker;
+    use crate::tests::test_app_with_session_picker;
 
     #[tokio::test]
     async fn startup_opens_current_folder_session_picker() {

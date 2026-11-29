@@ -27,7 +27,7 @@ pub mod memory_daemon;
 pub mod run;
 pub mod terminal;
 #[cfg(test)]
-pub(crate) mod test_support;
+mod tests;
 pub mod ui;
 pub mod ws_client;
 

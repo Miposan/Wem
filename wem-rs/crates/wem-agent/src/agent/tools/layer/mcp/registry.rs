@@ -451,7 +451,7 @@ mod tests {
     }
 
     fn ctx() -> ToolContext {
-        crate::agent::tools::test_support::test_ctx(std::path::Path::new("."))
+        crate::tests::test_ctx(std::path::Path::new("."))
     }
 
     /// 接受连接却不应答的 server：对齐在界内返回，它进失败表，其余 server 照常

@@ -279,7 +279,7 @@ mod tests {
 
     #[tokio::test]
     async fn load_session_navigation_survives_generation_bump() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         let session_id = app.agent.session_id.clone();
         app.request_resume_session(session_id.clone());
         let envelope = app

@@ -82,13 +82,13 @@ fn char_boundary(content: &str, n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tools::test_support;
+    use crate::tests;
 
     /// 在会话落盘目录里造一份 artifact，返回（工作目录，上下文，路径）。
     /// 工作目录由调用方绑到变量上活到用例结尾
     fn artifact_file(body: &str) -> (tempfile::TempDir, ToolContext, std::path::PathBuf) {
         let work_dir = tempfile::tempdir().expect("系统临时目录不可用");
-        let mut ctx = test_support::test_ctx(work_dir.path());
+        let mut ctx = tests::test_ctx(work_dir.path());
         // 独占一个会话号：同一进程里别的用例也用 test_ctx（它们会清理自己的会话目录）
         ctx.ident.session_id = format!("artifact-range-{}", uuid::Uuid::new_v4().simple());
         let tools_dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");

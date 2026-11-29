@@ -257,7 +257,7 @@ mod tests {
     use super::*;
 
     use super::super::view::{LogicalLines, build_entries_lines, render_in_area};
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
 
     /// 把缓冲区整屏取成文本（换行分段）：断言渲染结果用
     fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {

@@ -184,7 +184,7 @@ mod tests {
 
     use super::render;
     use crate::app::AppPhase;
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
 
     /// 顶行（上线左角的状态标签）文本。宽字符在缓冲区里占两格、第二格留着
     /// 边框的 ─（标题是画在边框上的），比较前把边框与空格去掉

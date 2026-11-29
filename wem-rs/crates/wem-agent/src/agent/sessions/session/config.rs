@@ -292,11 +292,7 @@ mod tests {
     #[tokio::test]
     async fn source_set_enabled_updates_the_next_tool_surface() {
         let mgr = SessionRegistry::new();
-        crate::agent::tools::test_support::install_optional_source(
-            &mgr.tool_registry(),
-            "demo",
-            "mcp__demo__probe",
-        );
+        crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
         let id = mgr.create_session(AgentConfig::default()).unwrap();
         let session = mgr.get_session(&id).unwrap();
 
@@ -340,11 +336,7 @@ mod tests {
     #[tokio::test]
     async fn source_set_enabled_rejects_core_and_schema_overflow() {
         let mgr = SessionRegistry::new();
-        crate::agent::tools::test_support::install_optional_source(
-            &mgr.tool_registry(),
-            "demo",
-            "mcp__demo__probe",
-        );
+        crate::tests::install_optional_source(&mgr.tool_registry(), "demo", "mcp__demo__probe");
         let policy = wem_protocol::settings::ContextPolicy {
             tool_schema_budget: 1,
             ..Default::default()

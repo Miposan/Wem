@@ -535,7 +535,7 @@ mod tests {
     /// 才订，接续 / 重启后的待审批、收尾、系统通知、用量整段都收不到
     #[tokio::test]
     async fn event_streams_subscribed_at_startup() {
-        let app = crate::test_support::test_app().await;
+        let app = crate::tests::test_app().await;
         assert!(app.agent.rx.is_some(), "主事件流启动即就绪");
         assert!(app.agent.sub_rx.is_some(), "子 agent 流启动即就绪");
         assert!(app.agent.roster_rx.is_some(), "roster 推送启动即就绪");

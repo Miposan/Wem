@@ -61,11 +61,7 @@ mod tests {
     fn tool_set_with_optional_source(
         registry: &crate::agent::tools::ToolRegistry,
     ) -> crate::agent::tools::AgentToolSet {
-        crate::agent::tools::test_support::install_optional_source(
-            registry,
-            "demo",
-            "mcp__demo__probe",
-        );
+        crate::tests::install_optional_source(registry, "demo", "mcp__demo__probe");
         crate::agent::tools::AgentToolSet::resolve(
             registry,
             crate::agent::tools::ToolRole::Main,

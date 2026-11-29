@@ -530,7 +530,7 @@ mod tests {
     #[tokio::test]
     async fn option_rows_use_check_marks_and_quiet_numbers() {
         use crate::app::root::agent_comm::PendingQuestionCtx;
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.agent.pending_question = Some(PendingQuestionCtx {
             questions: vec![wem_protocol::wire::agent::event::UserQuestion {
                 id: "q1".into(),
@@ -588,8 +588,8 @@ mod tests {
     /// 按下去的就是全部答案
     #[tokio::test]
     async fn unanswered_count_shows_in_title_and_submit_hint() {
-        let mut app = crate::test_support::test_app().await;
-        let mut ctx = crate::test_support::question_ctx(); // 两题都还没答
+        let mut app = crate::tests::test_app().await;
+        let mut ctx = crate::tests::question_ctx(); // 两题都还没答
         ctx.current = 1;
         ctx.confirm_armed = true; // 最后一题按过一次 Enter → 键位行给「再次提交」
         app.agent.pending_question = Some(ctx);

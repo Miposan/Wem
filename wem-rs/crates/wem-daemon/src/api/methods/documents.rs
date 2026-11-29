@@ -111,7 +111,7 @@ mod tests {
     use super::*;
     use crate::api::methods::blocks;
     use crate::knowledge::KnowledgeEvent;
-    use crate::test_support::{Fixture, insert_block, new_document, paragraph};
+    use crate::tests::{Fixture, insert_block, new_document, paragraph};
 
     #[tokio::test]
     async fn a_new_document_can_be_opened_and_listed() {

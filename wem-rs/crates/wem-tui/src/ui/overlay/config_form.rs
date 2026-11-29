@@ -695,7 +695,7 @@ mod tests {
     use crate::app::overlay::config_form::{
         ListRow, McpField, McpList, McpServerForm, McpShape, from_json,
     };
-    use crate::test_support::{key, test_app};
+    use crate::tests::{key, test_app};
 
     /// 画一帧整屏，把内容按行拼起来（与其它浮层的渲染断言同一套办法）
     fn draw(app: &mut App, width: u16, height: u16) -> String {

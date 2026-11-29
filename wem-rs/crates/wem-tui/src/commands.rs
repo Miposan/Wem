@@ -489,7 +489,7 @@ mod tests {
     /// 候选缺席就成了「看不见菜单的盲执行」
     #[tokio::test]
     async fn completion_lists_commands_while_running() {
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.phase = crate::app::AppPhase::Streaming;
         app.input.text = "/mo".into();
         app.input.cursor = app.input.text.len();
@@ -539,7 +539,7 @@ mod tests {
     async fn model_command_routes_session_vs_global() {
         use crate::app::async_ops::BackendCommand;
 
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.handle_slash_command("/model test");
         assert!(
             matches!(
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(arg_of("/model gpt-4o", "/model "), "gpt-4o");
         assert_eq!(arg_of("/search 关键词", "/search "), "关键词");
 
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.handle_slash_command("/search 关键词");
         assert!(
             matches!(
@@ -599,7 +599,7 @@ mod tests {
                 .expect("应推入一条系统信息")
         };
 
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         // 还没有请求：不显示这一行
         app.handle_slash_command("/status");
         assert!(!text_of(&app).contains("request"), "无请求时不显示单次账");
@@ -638,7 +638,7 @@ mod tests {
                 .expect("应推入一条系统信息")
         };
 
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.env.context_max = 0;
         app.handle_slash_command("/status");
         assert!(text_of(&app).contains("context  -"), "窗口未知时显示占位符");

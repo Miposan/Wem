@@ -145,7 +145,7 @@ mod tests {
 
     use super::*;
     use crate::api::methods::documents;
-    use crate::test_support::{Fixture, insert_block, new_document, paragraph, top};
+    use crate::tests::{Fixture, insert_block, new_document, paragraph, top};
 
     #[tokio::test]
     async fn blocks_are_inserted_by_position_and_the_new_tree_comes_back() {

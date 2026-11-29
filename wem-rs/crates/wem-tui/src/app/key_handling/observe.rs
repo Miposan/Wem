@@ -48,7 +48,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use crate::app::ObserveTarget;
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
 
     /// 编辑中的 Ctrl+←/→ 是词间跳转，不再被观察环劫持
     #[tokio::test]

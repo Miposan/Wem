@@ -219,7 +219,7 @@ pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tools::test_support;
+    use crate::tests;
     use wem_protocol::wire::agent::event::QuestionAnswer;
 
     /// 校验：问题数 / 选项数 / id 越界被拒；合法提问走到 sink 并回填答案文案
@@ -233,7 +233,7 @@ mod tests {
             }
         }
 
-        let mut ctx = test_support::test_ctx(std::path::Path::new("."));
+        let mut ctx = tests::test_ctx(std::path::Path::new("."));
 
         // 选项数不足
         let bad = AskUser

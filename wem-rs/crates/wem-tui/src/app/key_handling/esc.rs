@@ -127,7 +127,7 @@ mod tests {
 
     use crate::app::async_ops::BackendCommand;
     use crate::app::{AppPhase, ObserveTarget};
-    use crate::test_support::{ctrl, key, test_app};
+    use crate::tests::{ctrl, key, test_app};
 
     // ─── Esc 链 / Ctrl+C 退出守卫 ───
 

@@ -30,7 +30,7 @@ mod tests {
 
     use super::*;
     use crate::knowledge::KnowledgeEvent;
-    use crate::test_support::{Fixture, new_document};
+    use crate::tests::{Fixture, new_document};
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
 

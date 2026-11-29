@@ -177,7 +177,7 @@ mod tests {
     use crate::app::async_ops::BackendCommand;
     use crate::app::root::agent_comm::FreeText;
     use crate::app::{AppPhase, ChatEntry, ObserveTarget, OverlayKind};
-    use crate::test_support::{ctrl, key, question_ctx, test_app};
+    use crate::tests::{ctrl, key, question_ctx, test_app};
 
     // ─── ↑/↓ 一键一义、翻页按视口、失焦滚对话流 ───
 

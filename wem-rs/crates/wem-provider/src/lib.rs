@@ -30,7 +30,7 @@ pub mod registry;
 pub mod responses_client;
 pub mod retry;
 #[cfg(test)]
-pub mod test_support;
+mod tests;
 pub mod types;
 mod usage;
 

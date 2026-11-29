@@ -84,7 +84,7 @@ mod tests {
 
     use super::STALL_AFTER;
     use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
 
     /// 把最近活动时刻推到阈值之前（模拟「静默了 31 秒以上」）
     fn silent_for_ages(app: &mut App) {

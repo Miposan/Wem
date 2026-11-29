@@ -736,11 +736,7 @@ mod tests {
     fn tool_guide_is_frozen_until_refreshed() {
         let mut cm = cm_with(ContextPolicy::default());
         let registry = crate::agent::tools::ToolRegistry::new();
-        crate::agent::tools::test_support::install_optional_source(
-            &registry,
-            "demo",
-            "mcp__demo__probe",
-        );
+        crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
         let base =
             AgentToolSet::resolve(&registry, crate::agent::tools::ToolRole::Main, &[], &[], 0);
         let with_optional = AgentToolSet::resolve(

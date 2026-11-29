@@ -111,7 +111,7 @@ mod tests {
 
     #[tokio::test]
     async fn gets_a_source_with_its_operations() {
-        let ctx = crate::agent::tools::test_support::test_ctx(std::path::Path::new("."));
+        let ctx = crate::tests::test_ctx(std::path::Path::new("."));
         let get = SourceGet
             .execute(serde_json::json!({"source_id": "builtin:filesystem"}), &ctx)
             .await;
@@ -138,7 +138,7 @@ mod tests {
 
     #[tokio::test]
     async fn source_get_rejects_unknown_source() {
-        let ctx = crate::agent::tools::test_support::test_ctx(std::path::Path::new("."));
+        let ctx = crate::tests::test_ctx(std::path::Path::new("."));
         let got = SourceGet
             .execute(serde_json::json!({"source_id": "builtin:nope"}), &ctx)
             .await;

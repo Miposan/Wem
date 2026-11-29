@@ -275,7 +275,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 mod tests {
     use super::*;
     use crate::app::{AppPhase, ObserveTarget};
-    use crate::test_support::{CursorRecorder, test_app};
+    use crate::tests::{CursorRecorder, test_app};
 
     /// 托盘四块按位置落到具名字段：贴底的永远是单元条，零高度的面板不占位。
     /// 此前四块靠字符串名回查（名字两份 + expect），改为字段后这条盯住

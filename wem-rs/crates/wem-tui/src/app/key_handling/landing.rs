@@ -85,7 +85,7 @@ mod tests {
 
     use crate::app::App;
     use crate::app::async_ops::BackendCommand;
-    use crate::test_support::{ctrl, key, test_app};
+    use crate::tests::{ctrl, key, test_app};
 
     // ─── 会话删除两段确认 + 浮层修饰键守卫 ───
 

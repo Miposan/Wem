@@ -392,11 +392,7 @@ mod tests {
     #[test]
     fn optional_sources_are_discoverable_but_not_declared_by_default() {
         let registry = ToolRegistry::new();
-        crate::agent::tools::test_support::install_optional_source(
-            &registry,
-            "demo",
-            "mcp__demo__probe",
-        );
+        crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
         let set = AgentToolSet::resolve(
             &registry,
             ToolRole::Main,
@@ -414,11 +410,7 @@ mod tests {
     #[test]
     fn enabled_sources_and_explicit_operations_are_declared() {
         let registry = ToolRegistry::new();
-        crate::agent::tools::test_support::install_optional_source(
-            &registry,
-            "demo",
-            "mcp__demo__probe",
-        );
+        crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
         let enabled = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["mcp:demo"]), 0);
         assert!(enabled.contains("mcp__demo__probe"));
 
@@ -430,11 +422,7 @@ mod tests {
     #[test]
     fn optional_sources_are_deferred_when_schema_budget_is_exceeded() {
         let registry = ToolRegistry::new();
-        crate::agent::tools::test_support::install_optional_source(
-            &registry,
-            "demo",
-            "mcp__demo__probe",
-        );
+        crate::tests::install_optional_source(&registry, "demo", "mcp__demo__probe");
         let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["mcp:demo"]), 1);
 
         assert!(set.contains("read_file"), "核心工具不受可选来源预算影响");

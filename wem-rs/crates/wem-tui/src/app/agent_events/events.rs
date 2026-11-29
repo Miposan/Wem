@@ -516,7 +516,7 @@ fn roster_title(entry: &wem_protocol::wire::agent::session::RosterEntry) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
 
     /// 排队条目夹具：用户输入（最常用的一条来源）
     fn queued(id: &str, text: &str) -> QueuedInput {

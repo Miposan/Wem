@@ -641,7 +641,7 @@ mod tests {
     use super::*;
 
     use super::super::view::{LogicalLines, build_entries_lines};
-    use crate::test_support::test_app;
+    use crate::tests::test_app;
     use crate::ui::base::layout;
     use ratatui::layout::Rect;
 

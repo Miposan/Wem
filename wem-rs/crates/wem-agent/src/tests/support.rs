@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use super::context::{ToolContext, ToolEnv, ToolIdent, ToolResources};
 use crate::agent::runtime::ExecutionResources;
+use crate::agent::tools::context::{ToolContext, ToolEnv, ToolIdent, ToolResources};
 
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
@@ -81,14 +81,14 @@ pub(crate) fn test_ctx_with(
 /// 装一个假的 MCP 来源（一个 operation）。可选来源的用例靠它：内核自带的
 /// 来源全是核心能力，可选来源只剩 MCP 这一种，没有内置的可选来源可借。
 pub(crate) fn install_optional_source(
-    reg: &super::registry::ToolRegistry,
+    reg: &crate::agent::tools::registry::ToolRegistry,
     server: &str,
     operation: &str,
 ) {
     struct Probe(String);
 
     #[async_trait::async_trait]
-    impl super::interface::Tool for Probe {
+    impl crate::agent::tools::interface::Tool for Probe {
         fn name(&self) -> &str {
             &self.0
         }
@@ -98,15 +98,19 @@ pub(crate) fn install_optional_source(
         fn input_schema(&self) -> serde_json::Value {
             serde_json::json!({})
         }
-        fn summary(&self, _: &serde_json::Value, _: &super::result::ToolResult) -> String {
+        fn summary(
+            &self,
+            _: &serde_json::Value,
+            _: &crate::agent::tools::result::ToolResult,
+        ) -> String {
             "probe".into()
         }
         async fn execute(
             &self,
             _: serde_json::Value,
             _: &ToolContext,
-        ) -> super::result::ToolResult {
-            super::result::ToolResult::ok("ok")
+        ) -> crate::agent::tools::result::ToolResult {
+            crate::agent::tools::result::ToolResult::ok("ok")
         }
     }
 
@@ -121,11 +125,11 @@ pub(crate) fn install_optional_source(
 
 struct EmptyHistory;
 
-impl super::context::HistoryQuerySource for EmptyHistory {
+impl crate::agent::tools::context::HistoryQuerySource for EmptyHistory {
     fn search(
         &self,
-        _query: super::context::HistoryQuery,
-    ) -> Result<Vec<super::context::HistorySearchHit>, String> {
+        _query: crate::agent::tools::context::HistoryQuery,
+    ) -> Result<Vec<crate::agent::tools::context::HistorySearchHit>, String> {
         Ok(Vec::new())
     }
 }
@@ -134,7 +138,7 @@ impl super::context::HistoryQuerySource for EmptyHistory {
 struct NoAnswer;
 
 #[async_trait::async_trait]
-impl super::context::AskSink for NoAnswer {
+impl crate::agent::tools::context::AskSink for NoAnswer {
     async fn ask(
         &self,
         _questions: Vec<wem_protocol::wire::agent::event::UserQuestion>,

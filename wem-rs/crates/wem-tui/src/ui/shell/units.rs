@@ -255,7 +255,7 @@ mod tests {
         use crate::app::ObserveTarget;
         use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
 
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         let entry = |id: &str, name: &str, status: &str| RosterEntry {
             id: id.into(),
             agent_id: Some(id.into()),
@@ -388,7 +388,7 @@ mod tests {
         use crate::app::AppPhase;
         use ratatui::layout::Rect;
 
-        let mut app = crate::test_support::test_app().await;
+        let mut app = crate::tests::test_app().await;
         app.phase = AppPhase::ExecutingTools;
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1)).unwrap();

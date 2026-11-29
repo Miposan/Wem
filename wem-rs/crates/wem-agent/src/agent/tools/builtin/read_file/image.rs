@@ -55,7 +55,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_image_small_ok_and_large_passes_to_projection() {
-        let (dir, ctx) = crate::agent::tools::test_support::test_ctx_in_temp_dir();
+        let (dir, ctx) = crate::tests::test_ctx_in_temp_dir();
         // 小图：摘要文字 + 图片路径
         let path = dir.path().join("read_img.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
