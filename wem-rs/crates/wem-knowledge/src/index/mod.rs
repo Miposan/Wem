@@ -11,4 +11,4 @@ pub mod rows;
 mod schema;
 mod store;
 
-pub use store::{DocEntry, FileFacts, IndexError, IndexStore};
+pub use store::{Backlink, DocEntry, FileFacts, IndexError, IndexStore, SearchHit};

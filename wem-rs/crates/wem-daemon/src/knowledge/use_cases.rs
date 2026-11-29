@@ -2,13 +2,11 @@
 
 use std::sync::Arc;
 
-use wem_knowledge::editing::{self, OpError};
-use wem_knowledge::index::DocEntry;
+use wem_knowledge::editing::{self, BlockChange, OpError, Position};
 use wem_knowledge::index::rows::RefKind;
-use wem_protocol::wire::knowledge::{
-    AssetsPutResult, Backlink, BlockChange, BlockLookup, BlockNode, DocTree, DocumentSnapshot,
-    DocumentSummary, Position, SearchHit,
-};
+use wem_knowledge::index::{Backlink, DocEntry, SearchHit};
+use wem_knowledge::tree::{BlockNode, DocTree};
+use wem_knowledge::workspace::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 
 use super::UseCaseError;
 use super::events::KnowledgeEvent;
@@ -28,12 +26,8 @@ impl Knowledge {
     // ─── 文档 ───
 
     /// 工作空间里有哪些文档。只碰索引，不等改文档的锁。
-    pub(crate) fn list_documents(
-        &self,
-        handle: &str,
-    ) -> Result<Vec<DocumentSummary>, UseCaseError> {
-        let entries = self.require(handle)?.read().index().docs()?;
-        Ok(entries.into_iter().map(summary).collect())
+    pub(crate) fn list_documents(&self, handle: &str) -> Result<Vec<DocEntry>, UseCaseError> {
+        Ok(self.require(handle)?.read().index().docs()?)
     }
 
     /// 打开一篇文档：整棵树和它此刻的版本号。
@@ -274,19 +268,5 @@ impl Knowledge {
     ) -> Result<(String, Vec<u8>), UseCaseError> {
         let asset = self.require(handle)?.read().asset(doc_id, asset_id)?;
         Ok((asset.mime().to_string(), asset.bytes))
-    }
-}
-
-/// 索引里的一行，变成列表里的一篇。文件夹是路径去掉文件名那一段。
-fn summary(doc: DocEntry) -> DocumentSummary {
-    let folder = doc
-        .path
-        .rsplit_once('/')
-        .map(|(folder, _)| folder)
-        .unwrap_or_default();
-    DocumentSummary {
-        doc_id: doc.doc_id,
-        title: doc.title,
-        folder: folder.to_string(),
     }
 }

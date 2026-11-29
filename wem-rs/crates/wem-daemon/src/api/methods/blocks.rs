@@ -13,6 +13,7 @@ use wem_protocol::wire::knowledge::{
 
 use crate::api::error::AppError;
 use crate::api::wire::reply::{decode, to_value};
+use crate::api::wire::{inbound, projection};
 use crate::knowledge::Knowledge;
 
 #[derive(Deserialize)]
@@ -70,50 +71,57 @@ struct SearchParams {
 /// blocks.insert：在文档里插一个块
 pub(crate) fn insert(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: InsertBlockParams = decode(params)?;
-    to_value(knowledge.insert_block(
+    to_value(projection::document_snapshot_view(knowledge.insert_block(
         &p.workspace,
         &p.doc_id,
         p.version.as_deref(),
-        p.at,
-        p.block,
-    )?)
+        inbound::position(p.at),
+        inbound::block_node(p.block),
+    )?))
 }
 
 /// blocks.update：改一个块的内容或属性
 pub(crate) fn update(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: UpdateBlockParams = decode(params)?;
-    to_value(knowledge.update_block(
+    to_value(projection::document_snapshot_view(knowledge.update_block(
         &p.workspace,
         &p.doc_id,
         p.version.as_deref(),
         &p.block_id,
-        p.change,
-    )?)
+        inbound::block_change(p.change),
+    )?))
 }
 
 /// blocks.move：把一个块挪到另一个位置
 pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: MoveBlockParams = decode(params)?;
-    to_value(knowledge.move_block(
+    to_value(projection::document_snapshot_view(knowledge.move_block(
         &p.workspace,
         &p.doc_id,
         p.version.as_deref(),
         &p.block_id,
-        p.to,
-    )?)
+        inbound::position(p.to),
+    )?))
 }
 
 /// blocks.delete：删掉一个块
 pub(crate) fn delete(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: DeleteBlockParams = decode(params)?;
-    to_value(knowledge.delete_block(&p.workspace, &p.doc_id, p.version.as_deref(), &p.block_id)?)
+    to_value(projection::document_snapshot_view(knowledge.delete_block(
+        &p.workspace,
+        &p.doc_id,
+        p.version.as_deref(),
+        &p.block_id,
+    )?))
 }
 
 /// blocks.search：搜正文（只碰索引，不等改文档的锁）
 pub(crate) fn search(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: SearchParams = decode(params)?;
     let hits = knowledge.search_blocks(&p.workspace, &p.query, p.doc_id.as_deref(), p.limit)?;
-    to_value(BlockSearch { hits })
+    to_value(BlockSearch {
+        hits: hits.into_iter().map(projection::search_hit_view).collect(),
+    })
 }
 
 /// blocks.refs：谁引用了这个块或这篇文档（按块查和按文档查二选一）
@@ -128,14 +136,20 @@ pub(crate) fn refs(params: &Value, knowledge: &Knowledge) -> Result<Value, AppEr
             ));
         }
     };
-    to_value(BlocksRefsResult { refs })
+    to_value(BlocksRefsResult {
+        refs: refs.into_iter().map(projection::backlink_view).collect(),
+    })
 }
 
 /// blocks.lookup：按块 ID 取块本身，连子块一起
 pub(crate) fn lookup(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: BlocksLookupParams = decode(params)?;
     to_value(BlocksLookupResult {
-        blocks: knowledge.lookup_blocks(&p.workspace, &p.block_ids)?,
+        blocks: knowledge
+            .lookup_blocks(&p.workspace, &p.block_ids)?
+            .into_iter()
+            .map(projection::block_lookup_view)
+            .collect(),
     })
 }
 

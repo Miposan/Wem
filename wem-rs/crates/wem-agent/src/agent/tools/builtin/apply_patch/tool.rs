@@ -12,9 +12,6 @@ use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args
 use super::exec::execute_patch;
 use super::patch::{FileOp, parse_patch};
 
-/// harness 限制：单个 patch 最大文件数（超过直接拒绝，提示拆包）
-const MAX_FILES_PER_PATCH: usize = 20;
-
 pub(crate) struct ApplyPatch;
 
 #[derive(Deserialize, JsonSchema)]
@@ -86,15 +83,6 @@ impl Tool for ApplyPatch {
         // read_file/write_file 本就按绝对路径可达。越界由权限引擎的危险路径
         // 检查兜底：工具把全部目标路径交给引擎（path_targets），判定与执行
         // 共用同一条路径解析（edit_guard 头注释同此约定）。
-
-        // harness 限制：文件数
-        if ops.len() > MAX_FILES_PER_PATCH {
-            return ToolResult::error(format!(
-                "Patch contains {} files (max {}). Split into smaller patches.",
-                ops.len(),
-                MAX_FILES_PER_PATCH
-            ));
-        }
 
         // 执行（逐文件原子）
         let results = execute_patch(&ops, ctx).await;

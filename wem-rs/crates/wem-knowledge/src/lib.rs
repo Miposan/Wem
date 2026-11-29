@@ -8,13 +8,14 @@
 //!   它的 naming 管文档的文件名和文件夹规则
 //! - editing — 改一棵块树：在树上做的四个操作（ops），和每种块类型的规则（rules）
 //!
-//! 块树和操作参数的类型（DocTree、BlockNode、Position、BlockChange）定义在
-//! wem-protocol::knowledge，接口和前端用的是同一份。
+//! 块树（tree）是知识库自己的领域模型：文档、块、块的属性、块的类型。线上的同形类型
+//! 在 wem-protocol，两份各自独立，换算只在 daemon 的接口层。
 //! 使用方只有 daemon：接口处理调工作空间。给 agent 用的文档工具还没有做。
 
 #![warn(unreachable_pub)]
 
 pub mod editing;
 pub mod index;
+pub mod tree;
 pub mod wemd;
 pub mod workspace;

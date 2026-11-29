@@ -12,7 +12,7 @@ use super::archive::{self, ArchiveError, Entry};
 use super::assets::{self, Asset, AssetId};
 use super::body::{BodyError, canonical, parse};
 use super::manifest::{FORMAT, MANIFEST_ENTRY, Manifest};
-use wem_protocol::wire::knowledge::DocTree;
+use crate::tree::DocTree;
 
 /// 文档包的扩展名。
 pub const EXTENSION: &str = "wemd";

@@ -7,10 +7,11 @@
 //! 定位一个位置用父块加锚点：挂在哪个父块下面，排在这个父块的哪个孩子前后。
 //! 锚点必须是那个父块自己的孩子。找不到锚点，整个操作失败。
 
-use wem_protocol::wire::knowledge::{BlockChange, Position};
-
+use super::change::BlockChange;
+use super::position::Position;
 use super::rules::{self, RuleError};
-use crate::wemd::{BlockNode, BodyError, DocTree, validate};
+use crate::tree::{BlockNode, DocTree};
+use crate::wemd::{BodyError, validate};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -191,8 +192,8 @@ fn take(tree: &mut DocTree, id: &str) -> Result<BlockNode, OpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::BlockProps;
     use crate::wemd::{canonical, parse};
-    use wem_protocol::wire::knowledge::BlockProps;
 
     /// 两个段落，中间一个两项的列表；第二项下面还挂着一个段落
     fn sample() -> DocTree {

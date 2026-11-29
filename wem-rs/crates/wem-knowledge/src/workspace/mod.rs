@@ -30,4 +30,4 @@ mod types;
 
 pub use open::Workspace;
 pub use scan::{BrokenPackage, Scan};
-pub use types::WorkspaceError;
+pub use types::{AssetsPutResult, BlockLookup, DocumentSnapshot, WorkspaceError};

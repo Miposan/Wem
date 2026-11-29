@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-wem-protocol = { path = "../wem-protocol" }
 # 数据库连接、PRAGMA 与建库错误
 wem-db = { path = "../wem-db" }
 

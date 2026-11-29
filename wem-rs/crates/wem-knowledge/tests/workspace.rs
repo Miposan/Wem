@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use wem_knowledge::editing::{insert, update};
-use wem_knowledge::wemd::{AssetId, BlockNode, DocTree, Package, parse};
+use wem_knowledge::editing::{BlockChange, Position, insert, update};
+use wem_knowledge::tree::BlockNode;
+use wem_knowledge::wemd::{AssetId, Package, parse};
 use wem_knowledge::workspace::{Scan, Workspace, WorkspaceError};
-use wem_protocol::wire::knowledge::{BlockChange, Position};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
 
@@ -455,7 +455,6 @@ fn a_new_document_is_written_indexed_and_openable() {
 
     let opened = workspace.create("", "第一篇").unwrap();
     assert_eq!(opened.document.title, "第一篇");
-    assert_eq!(opened.document.block_type, DocTree::KIND);
     assert!(opened.document.children.is_empty());
     assert!(!opened.version.is_empty());
     assert!(

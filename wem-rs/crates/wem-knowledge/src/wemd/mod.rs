@@ -6,15 +6,15 @@
 //!
 //! - manifest：清单，包格式的版本和正文条目的名字
 //! - body：正文，JSON 块树的解析、校验和规范打印
-//! - block_type：块的类型词汇表（线上的 block_type 是名字字符串）
 //! - assets：资源，按内容哈希命名
 //! - archive：zip 外壳，条目的读写
 //! - package：包本身，打开和保存
 //! - id：文档和块的 ID
+//!
+//! 块树本身（DocTree、BlockNode）在 crate::tree 里。
 
 mod archive;
 mod assets;
-mod block_type;
 mod body;
 mod id;
 mod manifest;
@@ -22,9 +22,7 @@ mod package;
 
 pub use archive::{ArchiveError, Entry};
 pub use assets::{Asset, AssetId};
-pub use block_type::BlockType;
 pub use body::{BodyError, canonical, parse, validate};
 pub use id::new_id;
 pub use manifest::{FORMAT, MANIFEST_ENTRY, TEXT_ENTRY};
 pub use package::{EXTENSION, Package, PackageError};
-pub use wem_protocol::wire::knowledge::{BlockNode, DocTree};

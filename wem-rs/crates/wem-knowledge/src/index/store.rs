@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use wem_db::{Db, DbInitError, lock_db};
-use wem_protocol::wire::knowledge::{Backlink, SearchHit};
 
 use super::rows::{DocRows, RefKind};
 use super::schema;
@@ -48,6 +47,24 @@ pub struct DocEntry {
     pub entry_hash: String,
     pub mtime_ms: i64,
     pub size: u64,
+}
+
+/// 一条反链：引用方的块，和它所在的文档。body 是引用方那一块的正文，界面直接拿它显示
+/// 并把引用处标出来；引用方不是文本块时（比如一个 embed 块）是空串。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backlink {
+    pub block_id: String,
+    pub doc_id: String,
+    pub doc_title: String,
+    pub body: String,
+}
+
+/// 一条全文检索的命中：哪个块、在哪篇文档里、正文是什么。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub block_id: String,
+    pub doc_id: String,
+    pub body: String,
 }
 
 // ─── 索引库 ──────────────────────────────────────────────────────

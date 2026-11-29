@@ -13,6 +13,7 @@ use wem_protocol::wire::ack::Ack;
 use wem_protocol::wire::knowledge::DocumentList;
 
 use crate::api::error::AppError;
+use crate::api::wire::projection;
 use crate::api::wire::reply::{decode, to_value};
 use crate::knowledge::Knowledge;
 
@@ -66,32 +67,44 @@ struct DeleteDocumentParams {
 /// documents.list：工作空间里有哪些文档
 pub(crate) fn list(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: WorkspaceParams = decode(params)?;
-    let documents = knowledge.list_documents(&p.workspace)?;
+    let documents = knowledge
+        .list_documents(&p.workspace)?
+        .into_iter()
+        .map(projection::document_summary_view)
+        .collect();
     to_value(DocumentList { documents })
 }
 
 /// documents.get：打开一篇文档，拿整棵树和它此刻的版本号
 pub(crate) fn get(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: DocParams = decode(params)?;
-    to_value(knowledge.document(&p.workspace, &p.doc_id)?)
+    to_value(projection::document_snapshot_view(
+        knowledge.document(&p.workspace, &p.doc_id)?,
+    ))
 }
 
 /// documents.create：新建一篇文档，文件名用标题
 pub(crate) fn create(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: CreateDocumentParams = decode(params)?;
-    to_value(knowledge.create_document(&p.workspace, &p.folder, &p.title)?)
+    to_value(projection::document_snapshot_view(
+        knowledge.create_document(&p.workspace, &p.folder, &p.title)?,
+    ))
 }
 
 /// documents.rename：改标题，文件名跟着走，文档 ID 不变
 pub(crate) fn rename(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: RenameDocumentParams = decode(params)?;
-    to_value(knowledge.rename_document(&p.workspace, &p.doc_id, p.version.as_deref(), &p.title)?)
+    to_value(projection::document_snapshot_view(
+        knowledge.rename_document(&p.workspace, &p.doc_id, p.version.as_deref(), &p.title)?,
+    ))
 }
 
 /// documents.move：换文件夹
 pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: MoveDocumentParams = decode(params)?;
-    to_value(knowledge.move_document(&p.workspace, &p.doc_id, p.version.as_deref(), &p.folder)?)
+    to_value(projection::document_snapshot_view(
+        knowledge.move_document(&p.workspace, &p.doc_id, p.version.as_deref(), &p.folder)?,
+    ))
 }
 
 /// documents.delete：删掉一篇文档

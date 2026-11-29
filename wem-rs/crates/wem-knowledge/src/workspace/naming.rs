@@ -147,7 +147,8 @@ pub(crate) fn folder_of(path: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    use crate::wemd::{DocTree, Package};
+    use crate::tree::DocTree;
+    use crate::wemd::Package;
 
     #[test]
     fn file_names_come_from_titles() {

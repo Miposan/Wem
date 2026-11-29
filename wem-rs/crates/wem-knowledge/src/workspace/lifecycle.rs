@@ -4,13 +4,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::wemd::{DocTree, Package, new_id};
-use wem_protocol::wire::knowledge::DocumentSnapshot;
+use crate::tree::DocTree;
+use crate::wemd::{Package, new_id};
 
 use super::WorkspaceError;
 use super::naming::{file_name, folder_of, folder_path};
 use super::open::Workspace;
 use super::scan::relative_string;
+use super::types::DocumentSnapshot;
 
 impl Workspace {
     /// 新建一篇空文档，ID 由这里生成。folder 是相对工作空间根的文件夹，空串就是根。

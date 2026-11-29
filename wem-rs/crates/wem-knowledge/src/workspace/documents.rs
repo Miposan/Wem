@@ -6,12 +6,13 @@ use std::path::Path;
 use crate::editing::OpError;
 use crate::index::DocEntry;
 use crate::index::rows::{self, DocRows};
-use crate::wemd::{Asset, AssetId, DocTree, Package, PackageError};
-use wem_protocol::wire::knowledge::{AssetsPutResult, BlockLookup, DocumentSnapshot};
+use crate::tree::DocTree;
+use crate::wemd::{Asset, AssetId, Package, PackageError};
 
 use super::WorkspaceError;
 use super::open::Workspace;
 use super::scan::file_facts;
+use super::types::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 
 impl Workspace {
     /// 打开工作空间里的一篇文档：按 ID 找到它的包，读出整棵树和这一版的版本号。

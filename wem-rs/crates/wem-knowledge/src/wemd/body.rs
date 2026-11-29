@@ -1,10 +1,10 @@
 //! 文档包的正文：一棵块树的规范 JSON。
 //!
-//! 块树本身（DocTree、BlockNode）定义在协议里，这里只有三件事：把正文读成树、把树写成
-//! 规范形式、检查一棵树是否合法。
+//! 块树本身在 crate::tree，这里只有三件事：把正文读成树、把树写成规范形式、
+//! 检查一棵树是否合法。
 //!
-//! 文件和线用的是同一棵树，只有一处不同：文件里属性平铺在块上，一个块才能只占一行；
-//! 线上属性收在 props 里。读的时候收拢，写的时候摊开，都在这里做。
+//! 文件里属性平铺在块上，一个块才能只占一行。读的时候把平铺的收拢进 props，写的时候
+//! 再摊开，都在这里做。
 //!
 //! 读是宽容的。输入不必是规范形式，多余的白、另一种键序、认不出的键都能读，
 //! 认不出的键进属性，内容不丢。
@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
-use wem_protocol::wire::knowledge::{BlockNode, BlockProps, DocTree};
+use crate::tree::{BlockNode, BlockProps, DocTree};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
@@ -35,6 +35,8 @@ pub enum BodyError {
     EmptyType { id: String },
     #[error("id {id} 在这篇文档里出现了两次")]
     DuplicateId { id: String },
+    #[error("根块没有写类型")]
+    MissingRootType,
     #[error("根块的类型是 {found}，应该是 doc")]
     RootType { found: String },
     #[error("{what} {id} 把 {key} 写成了属性，它是正文字段")]
@@ -52,16 +54,37 @@ pub fn parse(text: &str) -> Result<DocTree, BodyError> {
     let mut value: Value =
         serde_json::from_str(text).map_err(|error| BodyError::Json(error.to_string()))?;
     nest_props(&mut value, true);
+    check_root_type(&value)?;
     let tree: DocTree =
         serde_json::from_value(value).map_err(|error| BodyError::Json(error.to_string()))?;
     validate(&tree)?;
     Ok(tree)
 }
 
+/// 文件里根块的类型必须写出来，且只能是 doc。树里不存这个字段，所以在这里核对。
+fn check_root_type(value: &Value) -> Result<(), BodyError> {
+    // 不是对象的值由解析器报，这里没有根块可看
+    let Some(root) = value.as_object() else {
+        return Ok(());
+    };
+    match root.get("type") {
+        Some(Value::String(found)) if found == DocTree::KIND => Ok(()),
+        Some(Value::String(found)) => Err(BodyError::RootType {
+            found: found.clone(),
+        }),
+        // 类型写成了数字之类：当成写了别的类型报，值是它的 JSON 写法
+        Some(other) => Err(BodyError::RootType {
+            found: other.to_string(),
+        }),
+        None => Err(BodyError::MissingRootType),
+    }
+}
+
 /// 把一个块上平铺的属性收进 props。根和其余块认得的正文字段不同，由 root 区分。
 /// 不是对象的值原样留着，由解析器去报错。
 ///
-/// 文件里已经写成嵌套 props 的也认：那是线的形状，照着它手写文件的人不该因此丢属性。
+/// 文件里已经写成嵌套 props 的也认：读的时候两种写法都收，照着另一种写法手写文件的人
+/// 不该因此丢属性。
 /// 两处都写了同一个属性时，平铺的在后，以它为准。
 fn nest_props(value: &mut Value, root: bool) {
     let Some(object) = value.as_object_mut() else {
@@ -105,13 +128,9 @@ const ROOT_RESERVED: [&str; 4] = ["id", "type", "title", "children"];
 /// 其余块上有自己的含义、不能当属性用的键。
 const RESERVED: [&str; 5] = ["id", "type", "content", "ref", "children"];
 
-/// 校验一棵树：根是文档，id 和类型名不为空，id 在一篇里唯一，正文字段没有出现在属性里。
+/// 校验一棵树：id 和类型名不为空，id 在一篇里唯一，正文字段没有出现在属性里。
+/// 根必须是文档由读文件那一侧核对（见 parse）。
 pub fn validate(tree: &DocTree) -> Result<(), BodyError> {
-    if tree.block_type != DocTree::KIND {
-        return Err(BodyError::RootType {
-            found: tree.block_type.clone(),
-        });
-    }
     if tree.id.trim().is_empty() {
         return Err(BodyError::EmptyId { id: String::new() });
     }
@@ -320,27 +339,6 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_shape_nests_properties() {
-        let value = serde_json::to_value(parse(SAMPLE).unwrap()).unwrap();
-        let render = &value["children"][2];
-        assert_eq!(render["type"], "render");
-        assert_eq!(render["props"]["renderer"], "chart", "属性收在 props 里");
-        assert!(render.get("renderer").is_none(), "属性不散在块上");
-        assert_eq!(
-            render["children"],
-            serde_json::json!([]),
-            "没有孩子也带着空数组"
-        );
-        let image = &value["children"][4];
-        assert!(
-            image["ref"].as_str().unwrap().starts_with("9f2c"),
-            "引用的键是 ref"
-        );
-        assert!(image.get("content").is_none(), "没有正文的块不带 content");
-        assert!(image.get("reference").is_none());
-    }
-
-    #[test]
     fn editing_one_block_changes_only_its_line() {
         let mut tree = parse(SAMPLE).unwrap();
         tree.children[1].content = Some("改过了".to_string());
@@ -428,6 +426,10 @@ mod tests {
         assert!(matches!(
             parse("{\"id\":\"d1\",\"type\":\"paragraph\",\"title\":\"\"}"),
             Err(BodyError::RootType { .. })
+        ));
+        assert!(matches!(
+            parse("{\"id\":\"d1\",\"title\":\"\"}"),
+            Err(BodyError::MissingRootType)
         ));
     }
 
