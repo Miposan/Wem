@@ -1,8 +1,8 @@
 //! Provider 类型定义（流式事件 + 错误 + trait）
 //!
 //! 与具体 API（Chat/Responses/Anthropic）无关的共享类型。
-//! 消息模型（Role/ContentBlock）是共用词汇，在 wem-primitives；发给模型的那条
-//! 消息在 message，用量回报在 usage。
+//! 消息模型（Role/ContentBlock）是本层自己的词汇，出线那份在接口层；发给模型的
+//! 那条消息在 message，用量回报在 usage。
 
 use crate::content::ContentBlock;
 use async_trait::async_trait;
@@ -321,7 +321,7 @@ pub trait Provider: Send + Sync {
 /// - Responses：input_image → {"type":"input_image","image_url":"data:{mime};base64,{data}"}
 /// - Anthropic：base64 source → {"type":"image","source":{"type":"base64","media_type":{mime},"data":{data}}}
 ///
-/// 内部模型只存路径（见 wem-primitives 的 content.rs 头注释「多模态规矩」），物化发生在投影时。
+/// 内部模型只存路径（见 content 模块头注释「多模态规矩」），物化发生在投影时。
 /// mime 是 String 而非 'static：超限缩放后重编码为 PNG，mime 动态
 pub(super) struct ImageData {
     pub mime: String,

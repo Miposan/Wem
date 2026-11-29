@@ -208,7 +208,7 @@ struct TurnModel {
 /// LLM 单次响应的解析结果
 struct ModelOutput {
     text_response: String,              // LLM 的文本回复
-    thinking: String, // 思考链全文（工具步必须回传，见 wem-primitives 的 content.rs 头注释）
+    thinking: String, // 思考链全文（工具步必须回传，见 wem_provider::content 的头注释）
     thinking_signature: Option<String>, // 思考签名（Anthropic 系；落盘后原样回传）
     tool_calls: Vec<PendingToolCall>, // LLM 请求的工具调用列表
     usage: Option<Usage>, // 本次调用的 token 用量（供状态栏显示）
@@ -1100,7 +1100,7 @@ impl AgentLoop {
                             }
                             GenerationEvent::ThinkingDelta { text } => {
                                 // 思考链：全文累积落历史（工具步必须回传，见
-                                // wem-primitives 的 content.rs），同时实时广播给 UI 渲染思考块
+                                // wem_provider::content 的头注释），同时实时广播给 UI 渲染思考块
                                 thinking_response.push_str(&text);
                                 let _ = self
                                     .deps

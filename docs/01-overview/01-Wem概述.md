@@ -86,9 +86,9 @@ Wem 里和「路径」有关的概念只有两个，它们互不相干。
 
 一个文件夹可以只是文件夹，也可以同时是工作空间。打开一个文件夹，不要求它初始化过；在一个文件夹里初始化工作空间，也不要求界面正开着它。
 
-### 五、代码分成十块，依赖只朝一个方向
+### 五、代码分成九块，依赖只朝一个方向
 
-内核、协议和终端界面的代码分成十个 crate。依赖只有一个方向：下层不知道上层。
+内核、协议和终端界面的代码分成九个 crate。依赖只有一个方向：下层不知道上层。
 
 ```mermaid
 flowchart TB
@@ -106,10 +106,6 @@ flowchart TB
     tui --> protocol
     provider --> protocol
     wem --> protocol
-    protocol --> primitives["wem-primitives<br/>内容块、角色、发送者"]
-    agent --> primitives
-    provider --> primitives
-    tui --> primitives
     tui --> layout["wem-layout<br/>目录、端口、文件夹的规范形态"]
     daemon --> layout
     agent --> layout
@@ -118,7 +114,6 @@ flowchart TB
 
 | crate             | 里面是什么                                                               | 为什么单独成一块                                  | 里面不该出现                 |
 | ----------------- | ------------------------------------------------------------------------ | ------------------------------------------------- | ---------------------------- |
-| `wem-primitives` | 内容块、角色、发送者、工具产出引用这几样原子类型                         | 接口和内核都要用，谁也不拥有这一份形状            | 任何一方的形状               |
 | `wem-layout`    | 数据根、会话目录、日志目录、端口、家目录、文件夹的规范形态               | 这台机器上的约定，agent、daemon、tui 三家同一份   | 任何依赖                     |
 | `wem-protocol`  | 两个面：报文形状（`wire/`）与配置文件形状（`settings/`）                 | 它是两边的接口，在最底下                          | 任何一端的实现与规则         |
 | `wem-db`        | SQLite 的连接和公共设置                                                  | 会话库和知识库的索引库都要它，不在两边各写一份    | 表和表里的业务               |
@@ -154,14 +149,16 @@ flowchart TB
 
 一个请求从接入进来，穿过应用、领域，到基础设施再回去。接入只解参数、调应用层、翻译结果；一个用例只有一个入口，在应用层；领域要用外面的东西走接口，实现留在基础设施。
 
-`wem-layout` 和 `wem-primitives` 不在上面这八层里。`wem-layout` 装的是「这台机器上 wem 的目录怎么摆」：数据根、日志、配置路径、家目录、端口、文件夹的规范形态。谁都不拥有它（agent、daemon、tui 三家同一份），所以依赖为零。`wem-primitives` 装接口层和内核都要用的最小原子：内容块、角色、发送者、工具产出引用。它不叫「核心类型」，因为它不属于任何一层的形状。
+`wem-layout` 不在上面这八层里。它装的是「这台机器上 wem 的目录怎么摆」：数据根、日志、配置路径、家目录、端口、文件夹的规范形态。谁都不拥有它（agent、daemon、tui 三家同一份），所以依赖为零。
+
+一个类型该住哪一层、哪一份，判据和对照表在 [对象归属](03-对象归属.md)。
 
 #### 顶层
 
 ```
 Wem/
 ├── wem-rs/          内核、接口、终端界面：一个 Rust 工作区
-│   ├── crates/       十个 crate
+│   ├── crates/       九个 crate
 │   └── scripts/      从接口生成两个前端的类型，并检查有没有落后
 ├── wem-web/         桌面端
 ├── wem-vscode/      VSCode 插件
@@ -210,7 +207,7 @@ wem-rs/crates/wem-layout/src/
 
 #### 模型接入：wem-provider
 
-和模型提供方打交道的那一层：三家协议的投影与解析、模型路由、重试退避。它依赖接口层（`wem-protocol`）、共用原子（`wem-primitives`）和 HTTP，不认识 agent 内核、产品配置与数据库。依赖清单里出现 `wem-agent` 就说明层被穿破了。
+和模型提供方打交道的那一层：三家协议的投影与解析、模型路由、重试退避。它只依赖 HTTP，不认识 agent 内核、产品配置与数据库，也不认识接口层。内容块与角色这一侧自己有一份，出线那份由 daemon 投影。依赖清单里出现 `wem-agent` 或 `wem-protocol` 就说明层被穿破了。
 
 ```
 wem-rs/crates/wem-provider/src/
@@ -227,7 +224,7 @@ wem-rs/crates/wem-provider/src/
 └── retry.rs            指数退避重试（建立阶段与流内重试共用同一口径）
 ```
 
-`Usage` 是这一层内部的单次上报，只有它认得三家 wire 的原始字段。要出线时由 `wem-agent` 的 `loop_runner` 投影成接口对象的 `UsageReport`，两边不互相依赖。
+`Usage` 是这一层内部的单次上报，只有它认得三家 wire 的原始字段。要出线时由 daemon 的 `api/wire/stream/projection.rs` 投影成接口对象的 `UsageReport`，两边不互相依赖。
 
 #### agent：wem-agent
 

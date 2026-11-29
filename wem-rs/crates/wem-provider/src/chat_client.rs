@@ -72,8 +72,7 @@ impl ChatClient {
     ///
     /// OpenAI 约定：system 作为 messages 第一条；tool 结果用 role="tool"；
     /// assistant 工具调用用 tool_calls 数组；思考链按 CHAT_THINKING_FIELD 回传到
-    /// assistant 消息顶层字段（工具轮不回传会被 400，见 wem-primitives 的 content.rs
-    /// 头注释）。
+    /// assistant 消息顶层字段（工具轮不回传会被 400，见 content 模块头注释）。
     fn convert_messages(system: &str, messages: &[ProviderMessage], vision: bool) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
@@ -135,7 +134,7 @@ impl ChatClient {
                         .content
                         .iter()
                         .any(|b| matches!(b, ContentBlock::ToolUse { .. }));
-                    // 思考链回传（deepseek 官方规矩，见 wem-primitives 的 content.rs 头注释）
+                    // 思考链回传（deepseek 官方规矩，见 content 模块头注释）
                     let thinking_text: String = msg
                         .content
                         .iter()
