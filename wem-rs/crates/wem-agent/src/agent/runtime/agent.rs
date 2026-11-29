@@ -638,7 +638,7 @@ impl AgentRuntime {
                 delivery: mode,
                 message: message.clone(),
             })?;
-            let position = rt.enqueue(mode.into(), id.clone(), message.clone(), source.clone());
+            let position = rt.enqueue(mode, id.clone(), message.clone(), source.clone());
             // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达
             // （起轮分支的 claim 发生在 spawn 的任务里，仍在此之后）
             let _ = rt.deps.event_tx.send(AgentUpdate::InputQueued {
