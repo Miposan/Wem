@@ -1,0 +1,19 @@
+[package]
+name = "wem-doc"
+version = "0.1.0"
+edition = "2024"
+
+# 文档内核：一篇 wemd 文档的对象模型、读写与查询。只认识文档与字节——不认识知识库、
+# agent、界面，也不做搜索。知识库将来依赖它，反过来不行。
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+# 文档包的外壳是标准 zip。只开 deflate，其余压缩后端用不上
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+# 测试里落盘用独占的临时目录
+tempfile = "3"
