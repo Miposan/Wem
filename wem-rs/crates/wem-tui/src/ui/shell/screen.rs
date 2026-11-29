@@ -123,7 +123,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 面板存续跟着 ctx 走（含「已作答待发」阶段）——ctx 在则面板在
     let question_active = app.agent.pending_question.is_some();
     let panel_h: u16 = if question_active {
-        // 传整块 area（含宽度）：面板高度随「其它」自由文本折行数变化，布局要看宽度
+        // 传整块 area（含宽度）：面板高度随选项描述与「其它」自由文本的折行数
+        // 变化，布局要看宽度
         question::height(app, area)
     } else {
         0
