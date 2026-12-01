@@ -36,11 +36,8 @@ pub(super) fn canonicalize_tool_names(
     let Some(set) = tool_set else {
         return;
     };
-    let names: Vec<String> = set.defs().iter().map(|def| def.name.clone()).collect();
     for call in tool_calls {
-        if let Some((canonical, note)) =
-            crate::agent::tools::args::resolve_tool_name(&call.name, &names)
-        {
+        if let Some((canonical, note)) = set.resolve_name(&call.name) {
             call.name = canonical;
             call.name_note = note;
         }

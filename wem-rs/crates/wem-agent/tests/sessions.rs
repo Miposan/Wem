@@ -601,7 +601,7 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
 #[tokio::test]
 async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
     use std::time::Duration;
-    use wem_agent::agent::sessions::history::HistoryEntry;
+    use wem_agent::repo::session_repo::HistoryEntry;
 
     let (_dir, dir) = work_dir();
     let provider = Arc::new(MockProvider::new(vec![
@@ -734,7 +734,7 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
         .entries
         .iter()
         .filter_map(|entry| match entry {
-            wem_agent::agent::sessions::history::HistoryEntry::Message { message, .. } => {
+            wem_agent::repo::session_repo::HistoryEntry::Message { message, .. } => {
                 message.text_content().map(str::to_string)
             }
             _ => None,
@@ -1106,7 +1106,7 @@ async fn duplicate_request_id_is_delivered_once() {
         .entries
         .iter()
         .filter(|entry| match entry {
-            wem_agent::agent::sessions::history::HistoryEntry::Message { message, .. } => {
+            wem_agent::repo::session_repo::HistoryEntry::Message { message, .. } => {
                 message.kind() == MessageKind::User && message.text_content() == Some("只处理一次")
             }
             _ => false,

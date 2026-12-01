@@ -1,7 +1,7 @@
 //! 索引行：从一个文档包算出索引库要存的行。
 //!
-//! 这是一个纯函数，不碰数据库：输入一个包，输出这篇文档的全部行。写库在索引库
-//! 那一层，按篇替换。
+//! 这是一个纯函数，不碰数据库：输入一个包，输出这篇文档的全部行。行类型与写库在
+//! wem-db（KnowledgeIndex 契约），这里只管算。
 //!
 //! 索引只回答「查得快」，不存任何删掉之后算不回来的东西。块的正文只在包里，
 //! 这里只有定位和结构。链接从 ref 字段和行内链接里抽出来，全文条目从文本块里来。
@@ -9,72 +9,10 @@
 
 use sha2::{Digest, Sha256};
 
+use wem_db::{BlockRow, DocRows, RefKind, RefRow, SearchRow};
+
 use crate::tree::{BlockNode, BlockType, DocTree};
 use crate::wemd::{BodyError, Package, canonical};
-
-// ─── 行 ──────────────────────────────────────────────────────────
-
-/// 一篇文档索引出来的全部行。
-#[derive(Debug, Clone, PartialEq)]
-pub struct DocRows {
-    pub doc_id: String,
-    pub title: String,
-    /// 正文规范形式的哈希。扫描工作空间时靠它判断一篇要不要重建索引。
-    pub content_hash: String,
-    pub blocks: Vec<BlockRow>,
-    pub refs: Vec<RefRow>,
-    /// 全文检索的条目，每个文本块一条。
-    pub search: Vec<SearchRow>,
-}
-
-/// 一个块在树里的位置。正文不在这里，取内容要回到包里。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockRow {
-    pub block_id: String,
-    /// 父块的 ID，顶层块没有。
-    pub parent_id: Option<String>,
-    /// 阅读顺序，从 0 起，父块排在子块前面。
-    pub df: u32,
-    /// 祖先的层数，顶层块是 0。
-    pub depth: u16,
-    pub block_type: String,
-    /// 属性，JSON 文本。
-    pub props: String,
-}
-
-/// 一个块指向别的什么东西。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefRow {
-    pub target: String,
-    pub kind: RefKind,
-    /// 发起引用的块。
-    pub from: String,
-}
-
-/// 引用的目标是什么。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RefKind {
-    Doc,
-    Block,
-    Asset,
-}
-
-impl RefKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Doc => "doc",
-            Self::Block => "block",
-            Self::Asset => "asset",
-        }
-    }
-}
-
-/// 一条全文检索的条目：哪个块，正文是什么。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchRow {
-    pub block_id: String,
-    pub body: String,
-}
 
 // ─── 从包算出行 ──────────────────────────────────────────────────
 

@@ -1,0 +1,552 @@
+//! 知识索引的 SQL：按篇替换，回答四个问题。
+//!
+//! 写只有一个入口：按篇替换。先删这篇的旧行，再插新行，一个事务，中途失败时旧行保留。
+//! 索引可能比工作空间晚一步，但不能错一步。读的一方拿不准时以包为准，错了就重建。
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::RepoError;
+use crate::rows::{Backlink, DocEntry, DocRows, FileFacts, RefKind, SearchHit};
+
+/// 一次搜索最多回这么多条。再多也没有人往下翻，要更少就把词写具体。
+const SEARCH_LIMIT: u32 = 200;
+
+const DOC_COLUMNS: &str = "doc_id, path, title, entry_hash, mtime_ms, size";
+
+/// 反链的列：引用方、它所在的文档和标题，还有它的正文（全文表里没有就是 NULL，读成空串）。
+const BACKLINK_COLUMNS: &str = "SELECT r.from_block, r.doc_id, d.title,
+        (SELECT f.body FROM index_fts AS f WHERE f.block_id = r.from_block)
+    FROM index_refs AS r
+    JOIN index_docs AS d ON d.doc_id = r.doc_id";
+
+/// 按篇替换索引行，同时记下它在哪个文件里。同一路径上原来是别的文档时，那一篇的行一并让位
+pub(super) fn replace_doc(
+    conn: &Connection,
+    doc: &DocRows,
+    path: &str,
+    file: FileFacts,
+) -> Result<(), RepoError> {
+    let tx = conn.unchecked_transaction()?;
+    let displaced: Option<String> = tx
+        .query_row(
+            "SELECT doc_id FROM index_docs WHERE path = ?1 AND doc_id <> ?2",
+            params![path, doc.doc_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(other) = displaced.as_deref() {
+        delete_doc(&tx, other)?;
+    }
+    delete_doc(&tx, &doc.doc_id)?;
+
+    tx.execute(
+        "INSERT INTO index_docs (doc_id, path, title, entry_hash, mtime_ms, size)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            doc.doc_id,
+            path,
+            doc.title,
+            doc.content_hash,
+            file.mtime_ms,
+            file.size,
+        ],
+    )?;
+    for block in &doc.blocks {
+        tx.execute(
+            "INSERT INTO index_blocks (block_id, doc_id, parent_id, df, depth, block_type, props)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                block.block_id,
+                doc.doc_id,
+                block.parent_id,
+                block.df,
+                block.depth,
+                block.block_type,
+                block.props,
+            ],
+        )?;
+    }
+    for reference in &doc.refs {
+        tx.execute(
+            "INSERT INTO index_refs (target_id, kind, from_block, doc_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+            params![
+                reference.target,
+                reference.kind.as_str(),
+                reference.from,
+                doc.doc_id
+            ],
+        )?;
+    }
+    for entry in &doc.search {
+        tx.execute(
+            "INSERT INTO index_fts (block_id, doc_id, body) VALUES (?1, ?2, ?3)",
+            params![entry.block_id, doc.doc_id, entry.body],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// 文件换了路径，或者只是在原来的路径上重新存了一次：只更新路径、时间和大小
+pub(super) fn relocate_doc(
+    conn: &Connection,
+    doc_id: &str,
+    path: &str,
+    file: FileFacts,
+) -> Result<(), RepoError> {
+    conn.execute(
+        "UPDATE index_docs SET path = ?2, mtime_ms = ?3, size = ?4 WHERE doc_id = ?1",
+        params![doc_id, path, file.mtime_ms, file.size],
+    )?;
+    Ok(())
+}
+
+/// 一篇文档从工作空间里消失了，删掉它的全部行
+pub(super) fn remove_doc(conn: &Connection, doc_id: &str) -> Result<(), RepoError> {
+    let tx = conn.unchecked_transaction()?;
+    delete_doc(&tx, doc_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 删掉一篇文档的全部行
+fn delete_doc(conn: &Connection, doc_id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM index_fts WHERE doc_id = ?1", [doc_id])?;
+    conn.execute("DELETE FROM index_refs WHERE doc_id = ?1", [doc_id])?;
+    conn.execute("DELETE FROM index_blocks WHERE doc_id = ?1", [doc_id])?;
+    conn.execute("DELETE FROM index_docs WHERE doc_id = ?1", [doc_id])?;
+    Ok(())
+}
+
+/// 清空全部索引行。表留着，版本号也留着
+pub(super) fn clear(conn: &Connection) -> Result<(), RepoError> {
+    for sql in [
+        "DELETE FROM index_docs;",
+        "DELETE FROM index_blocks;",
+        "DELETE FROM index_refs;",
+        "DELETE FROM index_fts;",
+    ] {
+        conn.execute_batch(sql)?;
+    }
+    Ok(())
+}
+
+pub(super) fn doc_by_path(conn: &Connection, path: &str) -> Result<Option<DocEntry>, RepoError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {DOC_COLUMNS} FROM index_docs WHERE path = ?1"),
+            [path],
+            doc_info,
+        )
+        .optional()?)
+}
+
+pub(super) fn doc_of_block(conn: &Connection, block_id: &str) -> Result<Option<String>, RepoError> {
+    Ok(conn
+        .query_row(
+            "SELECT doc_id FROM index_blocks WHERE block_id = ?1",
+            [block_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// 按文档 ID 找它在哪个文件里。文件改名或移动之后，靠它认出这是原来那一篇
+pub(super) fn doc_by_id(conn: &Connection, doc_id: &str) -> Result<Option<DocEntry>, RepoError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {DOC_COLUMNS} FROM index_docs WHERE doc_id = ?1"),
+            [doc_id],
+            doc_info,
+        )
+        .optional()?)
+}
+
+pub(super) fn docs(conn: &Connection) -> Result<Vec<DocEntry>, RepoError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {DOC_COLUMNS} FROM index_docs ORDER BY path"
+    ))?;
+    let rows = stmt.query_map([], doc_info)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 谁引用了某个目标，连引用方那一块的正文和所在文档的标题一起交回。
+///
+/// 给的是文档，指向它本身的引用和指向它任意一个块的引用都交回。同一个块里引用了
+/// 多次只算一条。正文只在全文表里有，引用方不是文本块时是空串。
+pub(super) fn refs_to(
+    conn: &Connection,
+    target: &str,
+    kind: RefKind,
+) -> Result<Vec<Backlink>, RepoError> {
+    let mut stmt = conn.prepare(&format!(
+        "{BACKLINK_COLUMNS} WHERE {filter} ORDER BY r.rowid",
+        filter = match kind {
+            RefKind::Doc => "(r.kind = 'doc' AND r.target_id = ?1)
+                     OR (r.kind = 'block' AND r.target_id IN
+                         (SELECT block_id FROM index_blocks WHERE doc_id = ?1))"
+                .to_string(),
+            RefKind::Block | RefKind::Asset => {
+                format!("r.target_id = ?1 AND r.kind = '{}'", kind.as_str())
+            }
+        }
+    ))?;
+    let rows = stmt.query_map([target], |row| {
+        Ok(Backlink {
+            block_id: row.get(0)?,
+            doc_id: row.get(1)?,
+            doc_title: row.get(2)?,
+            body: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        })
+    })?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut backlinks = Vec::new();
+    for row in rows {
+        let row = row?;
+        if seen.insert(row.block_id.clone()) {
+            backlinks.push(row);
+        }
+    }
+    Ok(backlinks)
+}
+
+/// 哪些块的正文里出现过某个词。
+///
+/// 分词器不会切开连续的汉字，所以两条路一起走：按词匹配管西文，子串匹配管汉字。
+/// 两条路的结果合并去重。doc 给了就只搜那一篇。limit 超过上限的按上限算。
+pub(super) fn search(
+    conn: &Connection,
+    query: &str,
+    doc: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, RepoError> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT block_id, doc_id, body FROM index_fts WHERE index_fts MATCH ?1
+                 AND (?2 IS NULL OR doc_id = ?2)
+             UNION
+             SELECT block_id, doc_id, body FROM index_fts WHERE instr(body, ?3) > 0
+                 AND (?2 IS NULL OR doc_id = ?2)
+             ORDER BY doc_id, block_id
+             LIMIT ?4",
+    )?;
+    // 整个输入当成一个带引号的前缀查询，输入里的引号按全文索引的写法加倍，不会被当成语法
+    let phrase = format!("\"{}\"*", needle.replace('"', "\"\""));
+    let limit = limit.clamp(1, SEARCH_LIMIT as usize) as u32;
+    let rows = stmt.query_map(params![phrase, doc, needle, limit], |row| {
+        Ok(SearchHit {
+            block_id: row.get(0)?,
+            doc_id: row.get(1)?,
+            body: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn doc_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocEntry> {
+    Ok(DocEntry {
+        doc_id: row.get(0)?,
+        path: row.get(1)?,
+        title: row.get(2)?,
+        entry_hash: row.get(3)?,
+        mtime_ms: row.get(4)?,
+        size: row.get(5)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rows::{BlockRow, RefRow, SearchRow};
+    use crate::{Db, KnowledgeIndex};
+
+    const FILE: FileFacts = FileFacts {
+        mtime_ms: 1_000,
+        size: 42,
+    };
+
+    fn open() -> Db {
+        crate::open_memory_knowledge_index()
+    }
+
+    /// 一篇文档的索引行：一个标题块、一个段落块；段落指向 target；段落的正文进全文检索。
+    /// suffix 用来造出另一组块，模拟同一篇文档改过之后的样子。
+    fn rows(doc_id: &str, title: &str, suffix: &str) -> DocRows {
+        let body = format!("工具系统的 design 笔记 {suffix}");
+        DocRows {
+            doc_id: doc_id.to_string(),
+            title: title.to_string(),
+            content_hash: suffix.repeat(32),
+            blocks: vec![
+                BlockRow {
+                    block_id: format!("{doc_id}-h{suffix}"),
+                    parent_id: None,
+                    df: 0,
+                    depth: 0,
+                    block_type: "heading".to_string(),
+                    props: "{}".to_string(),
+                },
+                BlockRow {
+                    block_id: format!("{doc_id}-p{suffix}"),
+                    parent_id: None,
+                    df: 1,
+                    depth: 0,
+                    block_type: "paragraph".to_string(),
+                    props: "{}".to_string(),
+                },
+            ],
+            refs: vec![RefRow {
+                target: "target".to_string(),
+                kind: RefKind::Doc,
+                from: format!("{doc_id}-p{suffix}"),
+            }],
+            search: vec![SearchRow {
+                block_id: format!("{doc_id}-p{suffix}"),
+                body,
+            }],
+        }
+    }
+
+    #[test]
+    fn rows_come_back_as_they_were_written() {
+        let store = open();
+        let doc = rows("a", "甲", "1");
+        store.replace_doc(&doc, "notes/a.wemd", FILE).unwrap();
+
+        assert_eq!(
+            store.doc_by_path("notes/a.wemd").unwrap(),
+            Some(DocEntry {
+                doc_id: "a".to_string(),
+                path: "notes/a.wemd".to_string(),
+                title: "甲".to_string(),
+                entry_hash: "1".repeat(32),
+                mtime_ms: 1_000,
+                size: 42,
+            })
+        );
+        assert_eq!(store.docs().unwrap().len(), 1);
+        assert_eq!(store.doc_of_block("a-p1").unwrap().as_deref(), Some("a"));
+        assert_eq!(
+            store.refs_to("target", RefKind::Doc).unwrap(),
+            vec![Backlink {
+                block_id: "a-p1".to_string(),
+                doc_id: "a".to_string(),
+                doc_title: "甲".to_string(),
+                body: "工具系统的 design 笔记 1".to_string(),
+            }]
+        );
+        assert_eq!(store.doc_by_id("a").unwrap().unwrap().path, "notes/a.wemd");
+        assert_eq!(store.doc_by_id("没有这篇").unwrap(), None);
+        for word in ["工具", "Design", "笔记", "design 笔记"] {
+            let hits = store.search(word, None, 50).unwrap();
+            assert_eq!(
+                hits,
+                vec![SearchHit {
+                    block_id: "a-p1".to_string(),
+                    doc_id: "a".to_string(),
+                    body: "工具系统的 design 笔记 1".to_string(),
+                }],
+                "搜「{word}」应命中那一段"
+            );
+        }
+        assert!(
+            store.search("   ", None, 50).unwrap().is_empty(),
+            "空的搜索词不查"
+        );
+        assert!(store.search("没有这个词", None, 50).unwrap().is_empty());
+
+        store
+            .replace_doc(&rows("b", "乙", "2"), "notes/b.wemd", FILE)
+            .unwrap();
+        let hits = store.search("工具", Some("b"), 50).unwrap();
+        assert_eq!(hits.len(), 1, "可以只搜一篇");
+        assert_eq!(hits[0].doc_id, "b");
+        assert_eq!(
+            store.search("工具", None, 1).unwrap().len(),
+            1,
+            "条数有上限"
+        );
+        assert_eq!(
+            store.search("工具", None, 0).unwrap().len(),
+            1,
+            "上限给 0 也按一条算"
+        );
+        assert_eq!(
+            store.search("工具", None, 50).unwrap().len(),
+            2,
+            "两篇都命中"
+        );
+    }
+
+    /// 全文表的 block_id 和 doc_id 不参与索引：搜一个块的 ID 不该命中它
+    #[test]
+    fn block_and_doc_ids_are_not_searchable() {
+        let store = open();
+        store
+            .replace_doc(&rows("a", "甲", "1"), "a.wemd", FILE)
+            .unwrap();
+        assert!(
+            store.search("a-p1", None, 50).unwrap().is_empty(),
+            "块的 ID"
+        );
+        assert!(
+            store.search("p1", None, 50).unwrap().is_empty(),
+            "ID 的一段"
+        );
+        assert!(store.search("a", None, 50).unwrap().is_empty(), "文档的 ID");
+        assert_eq!(
+            store.search("工具", None, 50).unwrap().len(),
+            1,
+            "正文照常能搜到"
+        );
+    }
+
+    /// 按文档查反链：指向文档本身的和指向它的块的都交回，同一个块只算一条
+    #[test]
+    fn backlinks_to_a_document_cover_its_blocks_and_dedupe() {
+        let store = open();
+        let mut a = rows("a", "甲", "1");
+        a.refs = vec![
+            RefRow {
+                target: "a".into(),
+                kind: RefKind::Doc,
+                from: "a-p1".into(),
+            },
+            RefRow {
+                target: "a-h1".into(),
+                kind: RefKind::Block,
+                from: "a-p1".into(),
+            },
+        ];
+        let mut b = rows("b", "乙", "2");
+        b.refs = vec![RefRow {
+            target: "a-h1".into(),
+            kind: RefKind::Block,
+            from: "b-p1".into(),
+        }];
+        store.replace_doc(&a, "a.wemd", FILE).unwrap();
+        store.replace_doc(&b, "b.wemd", FILE).unwrap();
+        let links = store.refs_to("a", RefKind::Doc).unwrap();
+        let ids: Vec<&str> = links.iter().map(|link| link.block_id.as_str()).collect();
+        assert_eq!(ids, ["a-p1", "b-p1"]);
+        let titles: Vec<&str> = links.iter().map(|link| link.doc_title.as_str()).collect();
+        assert_eq!(titles, ["甲", "乙"], "标题是引用方所在文档的标题");
+        assert_eq!(store.refs_to("a-h1", RefKind::Block).unwrap().len(), 2);
+        assert!(store.refs_to("nothing", RefKind::Doc).unwrap().is_empty());
+    }
+
+    #[test]
+    fn replacing_a_doc_drops_its_old_rows() {
+        let store = open();
+        store
+            .replace_doc(&rows("a", "甲", "1"), "a.wemd", FILE)
+            .unwrap();
+        store
+            .replace_doc(&rows("a", "甲改", "2"), "a.wemd", FILE)
+            .unwrap();
+        assert_eq!(store.doc_of_block("a-p1").unwrap(), None, "旧的块不在了");
+        assert_eq!(store.doc_of_block("a-p2").unwrap().as_deref(), Some("a"));
+        assert_eq!(store.docs().unwrap()[0].title, "甲改");
+        assert_eq!(
+            store.refs_to("target", RefKind::Doc).unwrap().len(),
+            1,
+            "引用不重复"
+        );
+    }
+
+    #[test]
+    fn a_doc_can_be_removed_without_touching_its_neighbours() {
+        let store = open();
+        store
+            .replace_doc(&rows("a", "甲", "1"), "a.wemd", FILE)
+            .unwrap();
+        store
+            .replace_doc(&rows("b", "乙", "1"), "b.wemd", FILE)
+            .unwrap();
+        store.remove_doc("a").unwrap();
+        let left: Vec<String> = store
+            .docs()
+            .unwrap()
+            .into_iter()
+            .map(|doc| doc.doc_id)
+            .collect();
+        assert_eq!(left, vec!["b".to_string()]);
+        assert_eq!(store.doc_of_block("b-p1").unwrap().as_deref(), Some("b"));
+        assert!(
+            store
+                .search("工具", None, 50)
+                .unwrap()
+                .iter()
+                .all(|hit| hit.doc_id == "b")
+        );
+    }
+
+    #[test]
+    fn a_moved_file_is_relocated_without_reindexing() {
+        let store = open();
+        store
+            .replace_doc(&rows("a", "甲", "1"), "a.wemd", FILE)
+            .unwrap();
+        store
+            .relocate_doc(
+                "a",
+                "归档/a.wemd",
+                FileFacts {
+                    mtime_ms: 2_000,
+                    size: 42,
+                },
+            )
+            .unwrap();
+        assert_eq!(store.doc_by_path("a.wemd").unwrap(), None);
+        let moved = store.doc_by_path("归档/a.wemd").unwrap().unwrap();
+        assert_eq!(moved.mtime_ms, 2_000);
+        assert_eq!(moved.entry_hash, "1".repeat(32), "内容没变，哈希不动");
+        assert_eq!(store.doc_of_block("a-p1").unwrap().as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn one_path_holds_one_doc() {
+        let store = open();
+        store
+            .replace_doc(&rows("a", "甲", "1"), "a.wemd", FILE)
+            .unwrap();
+        store
+            .replace_doc(&rows("b", "乙", "1"), "a.wemd", FILE)
+            .unwrap();
+        assert_eq!(
+            store.doc_of_block("a-p1").unwrap(),
+            None,
+            "被顶替的那一篇要让位"
+        );
+        let left: Vec<String> = store
+            .docs()
+            .unwrap()
+            .into_iter()
+            .map(|doc| doc.doc_id)
+            .collect();
+        assert_eq!(left, vec!["b".to_string()]);
+    }
+
+    /// 打开文件库时版本对不上就清空：旧结构的行一个不留
+    #[test]
+    fn an_older_schema_is_emptied_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        {
+            let store = crate::open_knowledge_index(&path).unwrap();
+            store
+                .replace_doc(&rows("a", "甲", "1"), "a.wemd", FILE)
+                .unwrap();
+            store.with_connection(|conn| {
+                conn.execute("UPDATE index_meta SET value = '0'", [])
+                    .unwrap()
+            });
+        }
+        let store = crate::open_knowledge_index(&path).unwrap();
+        assert!(store.docs().unwrap().is_empty(), "旧结构的行应被清空");
+    }
+}

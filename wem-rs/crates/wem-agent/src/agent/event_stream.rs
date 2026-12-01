@@ -387,9 +387,8 @@ impl std::fmt::Debug for AgentEventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::ledger::{LedgerMessage, MessageSender};
+    use crate::agent::ledger::{LedgerMessage, MessageSender, RunOutcome};
     use crate::agent::sessions::agent_message_log::AgentMessageLog;
-    use crate::agent::sessions::history::RunOutcome;
     use crate::agent::tools::args::model_input;
     use serde_json::json;
     use wem_provider::ContentBlock;

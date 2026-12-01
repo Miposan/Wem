@@ -9,7 +9,6 @@ wem-db = { path = "../wem-db" }
 # 文档包的格式：清单、正文、资源条目、认不出的条目，读写都原样存取
 wem-doc = { path = "../wem-doc" }
 
-rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -1,14 +1,36 @@
-//! 数据库连接。
+//! 存储层：连接怎么开、PRAGMA 怎么设、表怎么建、行怎么读写，都只在这里。
 //!
-//! 会话库（wem-agent 的 repo）和知识库（wem-knowledge）共用这一个入口：连接怎么开、
-//! PRAGMA 怎么设、锁怎么拿，只在这里定义。表不在这里建：两边各自建各自的表，
-//! 互相不知道对方有哪些表。
+//! 上层（wem-agent 的会话库、wem-knowledge 的索引库）只认识 store 里的契约与
+//! rows 里的行类型，不认识 SQLite：连接由 SqliteDb 自己持有，不往外发；错误在
+//! 边界上翻成 RepoError。行里只存定位列与 JSON 正文，JSON 到领域对象的折叠留在
+//! 上层——存储层不知道 AgentConfig、LedgerMessage 是什么。
+//!
+//! - rows — 行类型：表里一行长什么样
+//! - store — 存储契约：按领域操作切（会话 / agent / 后台任务 / 知识索引），不按表切
+//! - sqlite — 契约的 SQLite 实现：SQL、行映射、建表
+//! - init — 打开与建表：会话库、内存库、知识索引库
 
 #![warn(unreachable_pub)]
+
+mod init;
+mod rows;
+mod sqlite;
+mod store;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::Connection;
+
+pub use init::{init_db, init_memory_db, open_knowledge_index, open_memory_knowledge_index};
+pub use rows::*;
+pub use sqlite::SqliteDb;
+pub use store::{
+    AgentStore, InputWrite, KnowledgeIndex, NewAgent, NewMessage, SessionStore, Store, TaskStore,
+};
+
+/// 连接类型只在测试与迁移直连时用到（SqliteDb::with_connection）；业务代码经 store
+/// 契约，不碰它。从这里转出，上层就不必直接依赖 rusqlite
+pub use rusqlite::Connection as RawConnection;
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
 
@@ -30,8 +52,9 @@ PRAGMA synchronous = NORMAL;
 
 // ─── 连接 ────────────────────────────────────────────────────────
 
-/// 数据库连接的线程安全包装。
-pub type Db = Arc<Mutex<Connection>>;
+/// 一条数据库连接的句柄：会话库与每个工作空间的知识索引库各一条。
+/// 上层拿它当 store 契约用（`&db` 直接 coerce 成 `&dyn SessionStore`），不接触连接
+pub type Db = Arc<SqliteDb>;
 
 /// 打开或建库失败，带上是哪一步。
 #[derive(Debug, thiserror::Error)]
@@ -54,8 +77,21 @@ pub enum DbInitError {
     },
 }
 
+/// 存储操作失败。SQLite 的错误只在本 crate 出现，边界上翻成它：上层按 Display
+/// 报错、按 Err 分支处理，不认识 rusqlite 的错误枚举
+#[derive(Debug, thiserror::Error)]
+pub enum RepoError {
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    /// 存的是坏的：行在、但正文解析不出来，或账本里的位置对不上调用方的假设
+    #[error("{0}")]
+    Corrupt(String),
+}
+
+// ─── 打开、建表与加锁 ──────────────────────────────────────────────
+
 /// 打开文件数据库：建目录、打开连接、设 PRAGMA。不建任何表。
-pub fn open(path: &str) -> Result<Connection, DbInitError> {
+fn open(path: &str) -> Result<Connection, DbInitError> {
     if let Some(parent) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(parent).map_err(DbInitError::CreateDir)?;
     }
@@ -64,30 +100,31 @@ pub fn open(path: &str) -> Result<Connection, DbInitError> {
     Ok(conn)
 }
 
-/// 打开内存数据库并包成 Db，不设 PRAGMA。测试和临时库用，表由调用方自己建。
-pub fn open_memory_db() -> Db {
-    // 内存库不落盘，打开只会因为 sqlite 自身分配内存失败而出错，没有可恢复的处理办法
-    let conn = Connection::open_in_memory().expect("内存数据库创建失败");
-    Arc::new(Mutex::new(conn))
-}
-
-// ─── 建表与加锁 ──────────────────────────────────────────────────
-
 /// 执行一条建表或建索引语句。what 是失败信息里说明是哪一步的那句话。
-pub fn apply(conn: &Connection, what: &'static str, sql: &str) -> Result<(), DbInitError> {
+fn apply(conn: &Connection, what: &'static str, sql: &str) -> Result<(), DbInitError> {
     conn.execute_batch(sql)
         .map_err(|source| DbInitError::Schema { what, source })
 }
 
-/// 获取数据库锁，自动恢复被毒化的 Mutex。
-pub fn lock_db(db: &Db) -> MutexGuard<'_, Connection> {
-    match db.lock() {
+/// 拿连接锁，自动恢复被毒化的 Mutex：锁里只有数据库操作，毒化不会留下半截的
+/// 内存状态，丢掉的只是一次请求
+fn lock(conn: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+    match conn.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
             tracing::warn!("数据库 Mutex 被毒化，恢复中...");
             poisoned.into_inner()
         }
     }
+}
+
+/// 当前时刻的 UTC Unix 毫秒：写入时刻落在列上，与上层给的 ISO 时刻同源不同形
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
 }
 
 #[cfg(test)]
@@ -98,19 +135,20 @@ mod tests {
     fn file_database_is_in_wal_mode() {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let path = dir.path().join("wem.sqlite");
-        let conn = open(path.to_str().expect("临时目录路径是合法 UTF-8"))
+        let db = init_db(path.to_str().expect("临时目录路径是合法 UTF-8"))
             .expect("临时目录可写，打开一个新库不会失败");
-        let mode: String = conn
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-            .expect("PRAGMA journal_mode 总会返回一行");
+        let mode: String = db.with_connection(|conn| {
+            conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                .expect("PRAGMA journal_mode 总会返回一行")
+        });
         assert_eq!(mode, "wal");
-        drop(conn);
     }
 
     #[test]
     fn apply_names_the_failed_statement() {
-        let db = open_memory_db();
-        let err = apply(&lock_db(&db), "建 t 表", "CREATE TABLE t (")
+        let db = init_memory_db();
+        let err = db
+            .with_connection(|conn| apply(conn, "建 t 表", "CREATE TABLE t ("))
             .expect_err("残缺的建表语句必然被 SQLite 拒绝");
         assert!(
             err.to_string().starts_with("建 t 表失败: "),

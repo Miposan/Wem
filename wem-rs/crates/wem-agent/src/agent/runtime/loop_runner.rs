@@ -46,9 +46,8 @@ use tokio::sync::Mutex;
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
 use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
 use crate::agent::identity::AgentKind;
-use crate::agent::ledger::MessageSender;
+use crate::agent::ledger::{MessageSender, RunEnded, RunOutcome};
 use crate::agent::permission::PermissionEngine;
-use crate::agent::sessions::history::{RunEnded, RunOutcome};
 
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};

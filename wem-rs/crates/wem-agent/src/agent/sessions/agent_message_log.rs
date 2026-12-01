@@ -9,7 +9,7 @@ use crate::agent::event_stream::{ToolCallBodies, ToolCallLedger, ToolDeclaration
 use crate::agent::ledger::{HistoryWrite, InputCommand, LedgerMessage};
 use crate::repo::Db;
 
-use super::history::HistoryPage;
+use crate::repo::session_repo::HistoryPage;
 
 #[derive(Clone)]
 pub struct AgentMessageLog {
@@ -54,9 +54,8 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(-1);
         };
-        let conn = crate::repo::init::lock_db(db);
         crate::repo::session_repo::append(
-            &conn,
+            db,
             &self.agent_id,
             self.session_id.as_deref(),
             message,
@@ -69,9 +68,8 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(());
         };
-        let conn = crate::repo::init::lock_db(db);
         crate::repo::session_repo::write_history(
-            &conn,
+            db,
             &self.agent_id,
             self.session_id.as_deref(),
             write,
@@ -84,23 +82,16 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(());
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::write_input(
-            &conn,
-            &self.agent_id,
-            command,
-            &crate::time::now_iso(),
-        )
-        .map_err(|e| e.to_string())
+        crate::repo::session_repo::write_input(db, &self.agent_id, command, &crate::time::now_iso())
+            .map_err(|e| e.to_string())
     }
 
     pub fn rewind_committed_after(&self, target_seq: i64, before_seq: i64) -> Result<bool, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(false);
         };
-        let conn = crate::repo::init::lock_db(db);
         crate::repo::session_repo::rewind_committed_after(
-            &conn,
+            db,
             &self.agent_id,
             target_seq,
             before_seq,
@@ -112,17 +103,14 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::effective_messages(&conn, &self.agent_id)
-            .map_err(|e| e.to_string())
+        crate::repo::session_repo::effective_messages(db, &self.agent_id).map_err(|e| e.to_string())
     }
 
     pub fn effective_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<LedgerMessage>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::effective_messages_up_to(&conn, &self.agent_id, up_to_seq)
+        crate::repo::session_repo::effective_messages_up_to(db, &self.agent_id, up_to_seq)
             .map_err(|e| e.to_string())
     }
 
@@ -130,16 +118,14 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(None);
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::max_seq(&conn, &self.agent_id).map_err(|error| error.to_string())
+        crate::repo::session_repo::max_seq(db, &self.agent_id).map_err(|error| error.to_string())
     }
 
     pub fn rewind_target_visible(&self, target_seq: i64) -> Result<bool, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(false);
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::rewind_target_visible(&conn, &self.agent_id, target_seq)
+        crate::repo::session_repo::rewind_target_visible(db, &self.agent_id, target_seq)
             .map_err(|error| error.to_string())
     }
 
@@ -149,8 +135,7 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::rewind_candidates(&conn, &self.agent_id)
+        crate::repo::session_repo::rewind_candidates(db, &self.agent_id)
             .map_err(|error| error.to_string())
     }
 
@@ -162,9 +147,8 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
-        let conn = crate::repo::init::lock_db(db);
         crate::repo::session_repo::claim_pending_queued_inputs(
-            &conn,
+            db,
             &self.agent_id,
             session_id,
             &crate::time::now_iso(),
@@ -178,8 +162,7 @@ impl AgentMessageLog {
                 next_cursor: None,
             });
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::history_page(&conn, &self.agent_id, cursor, limit)
+        crate::repo::session_repo::history_page(db, &self.agent_id, cursor, limit)
             .map_err(|error| error.to_string())
     }
 
@@ -187,8 +170,7 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
-        let conn = crate::repo::init::lock_db(db);
-        let rows = crate::repo::session_repo::timeline_rows(&conn, &self.agent_id)
+        let rows = crate::repo::session_repo::timeline_rows(db, &self.agent_id)
             .map_err(|error| error.to_string())?;
         // 与 search_archive 走同一个判据函数（见 message_matches）：两个检索
         // 入口对同一个 query 给出不同结果时，用户会以为搜索坏了
@@ -210,8 +192,7 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
-        let conn = crate::repo::init::lock_db(db);
-        let rows = crate::repo::session_repo::load_messages(&conn, &self.agent_id)
+        let rows = crate::repo::session_repo::load_messages(db, &self.agent_id)
             .map_err(|error| error.to_string())?;
         Ok(search_rows(&rows, query, limit, context))
     }
@@ -229,9 +210,8 @@ impl AgentMessageLog {
         let Some(db) = self.db.as_ref() else {
             return HashMap::new();
         };
-        let conn = crate::repo::init::lock_db(db);
         let rows = match crate::repo::session_repo::load_recent_tool_calls(
-            &conn,
+            db,
             &self.agent_id,
             call_ids.len().saturating_mul(2),
         ) {
@@ -279,7 +259,7 @@ impl AgentMessageLog {
 }
 
 fn search_rows(
-    rows: &[crate::repo::session_repo::MessageRow],
+    rows: &[crate::repo::session_repo::LoadedMessage],
     query: &str,
     limit: usize,
     context: usize,
@@ -307,7 +287,7 @@ fn search_rows(
     hits
 }
 
-fn record(row: &crate::repo::session_repo::MessageRow) -> MessageRecord {
+fn record(row: &crate::repo::session_repo::LoadedMessage) -> MessageRecord {
     MessageRecord {
         seq: row.seq,
         created_at_ms: row.created_at_ms,

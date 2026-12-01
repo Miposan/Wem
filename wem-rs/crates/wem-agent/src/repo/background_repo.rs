@@ -1,28 +1,17 @@
-//! BackgroundTask 数据访问层 — 后台 bash 的登记（编队登记的哑进程一类）
+//! 后台命令登记的领域侧 — 后台 bash 的登记（编队登记的哑进程一类）。
 //!
 //! 出生 insert running、落定 settle；daemon 启动恢复把残留 running 标
-//! interrupted（进程随旧 daemon 已死）。智能后台单元（Sub agent）不走本表
-//! ——登记在 agents 表
+//! interrupted（进程随旧 daemon 已死）。智能后台单元（子 agent）不走本表
+//! ——登记在 agents 表。SQL 在 wem-db 的 TaskStore，这里只定时间与容错口径：
+//! 登记失败记日志不中断，查询失败交回调用方。
 
-use rusqlite::params;
-
-use crate::repo::Db;
+use wem_db::{Db, TaskStore};
 
 /// 登记行（读出形态）
-#[derive(Debug, Clone)]
-pub struct BackgroundTaskRow {
-    pub id: String,
-    pub origin_session: String,
-    pub origin_agent: String,
-    pub summary: String,
-    pub status: String,
-    pub started_at: String,
-    pub settled_at: Option<String>,
-    pub outcome_summary: Option<String>,
-}
+pub(crate) use wem_db::BackgroundTaskRow;
 
 /// 出生登记：插入 running 行
-pub fn insert_running(
+pub(crate) fn insert_running(
     db: &Db,
     id: &str,
     origin_session: &str,
@@ -30,25 +19,14 @@ pub fn insert_running(
     summary: &str,
     started_at: &str,
 ) {
-    let conn = crate::repo::init::lock_db(db);
-    let sql = "INSERT INTO background_tasks (id, origin_session, origin_agent, summary, status, started_at)
-               VALUES (?1, ?2, ?3, ?4, 'running', ?5)
-               ON CONFLICT(id) DO NOTHING";
-    if let Err(e) = conn.execute(
-        sql,
-        params![id, origin_session, origin_agent, summary, started_at],
-    ) {
+    if let Err(e) = db.insert_running_task(id, origin_session, origin_agent, summary, started_at) {
         tracing::warn!("后台任务登记失败: {e}");
     }
 }
 
 /// 落定：状态 + 结局说明 + 时间戳
-pub fn settle(db: &Db, id: &str, status: &str, outcome_summary: &str, settled_at: &str) {
-    let conn = crate::repo::init::lock_db(db);
-    let sql = "UPDATE background_tasks
-               SET status = ?2, outcome_summary = ?3, settled_at = ?4
-               WHERE id = ?1";
-    if let Err(e) = conn.execute(sql, params![id, status, outcome_summary, settled_at]) {
+pub(crate) fn settle(db: &Db, id: &str, status: &str, outcome_summary: &str, settled_at: &str) {
+    if let Err(e) = db.settle_task(id, status, outcome_summary, settled_at) {
         tracing::warn!("后台任务落定登记失败: {e}");
     }
 }
@@ -56,14 +34,7 @@ pub fn settle(db: &Db, id: &str, status: &str, outcome_summary: &str, settled_at
 /// 启动恢复：残留 running → interrupted（进程随旧 daemon 已死）。
 /// 返回恢复的行数（日志用）
 pub fn recover_interrupted(db: &Db) -> usize {
-    let conn = crate::repo::init::lock_db(db);
-    let now = crate::time::now_iso();
-    match conn.execute(
-        "UPDATE background_tasks
-         SET status = 'interrupted', outcome_summary = 'daemon 重启', settled_at = ?1
-         WHERE status = 'running'",
-        params![now],
-    ) {
+    match db.recover_interrupted_tasks(&crate::time::now_iso()) {
         Ok(n) => n,
         Err(e) => {
             tracing::warn!("后台任务恢复标记失败: {e}");
@@ -73,44 +44,19 @@ pub fn recover_interrupted(db: &Db) -> usize {
 }
 
 /// 删除多条已被内存登记表淘汰的终态行。
-pub fn delete_many(db: &Db, ids: &[String]) {
+pub(crate) fn delete_many(db: &Db, ids: &[String]) {
     if ids.is_empty() {
         return;
     }
-    let conn = crate::repo::init::lock_db(db);
-    for id in ids {
-        if let Err(e) = conn.execute("DELETE FROM background_tasks WHERE id = ?1", params![id]) {
-            tracing::warn!("后台任务登记淘汰失败: {e}");
-        }
+    if let Err(e) = db.delete_tasks(ids) {
+        tracing::warn!("后台任务登记淘汰失败: {e}");
     }
 }
 
 /// 按会话查登记行（编队枚举：Session::roster 用），启动时间倒序
-pub fn list_by_session(db: &Db, session_id: &str) -> Result<Vec<BackgroundTaskRow>, String> {
-    let conn = crate::repo::init::lock_db(db);
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, origin_session, origin_agent, summary, status, started_at, settled_at, outcome_summary
-             FROM background_tasks WHERE origin_session = ?1
-             ORDER BY started_at DESC",
-        )
-        .map_err(|error| format!("后台任务查询失败: {error}"))?;
-    let rows = stmt
-        .query_map(params![session_id], |row| {
-            Ok(BackgroundTaskRow {
-                id: row.get(0)?,
-                origin_session: row.get(1)?,
-                origin_agent: row.get(2)?,
-                summary: row.get(3)?,
-                status: row.get(4)?,
-                started_at: row.get(5)?,
-                settled_at: row.get(6)?,
-                outcome_summary: row.get(7)?,
-            })
-        })
-        .map_err(|error| format!("后台任务查询失败: {error}"))?;
-    rows.map(|row| row.map_err(|error| format!("后台任务行读取失败: {error}")))
-        .collect()
+pub(crate) fn list_by_session(db: &Db, session_id: &str) -> Result<Vec<BackgroundTaskRow>, String> {
+    db.tasks_in_session(session_id)
+        .map_err(|error| format!("后台任务查询失败: {error}"))
 }
 
 #[cfg(test)]

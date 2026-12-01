@@ -6,114 +6,132 @@
 //! 维护，它和消息分两次提交会出现「列表里有会话、历史里没消息」的窗口。
 //!
 //! 事务边界：append / write_history 自带事务；append_in_transaction 与
-//! write_history_in_transaction 只读写调用方交进来的连接，绝不自己提交——
+//! append_message_json 只写调用方交进来的事务句柄，绝不自己提交——
 //! 子 agent 出生事务（repo/agent_repo.rs 的 start_sub_agent）与认领事务
-//! （recovery.rs 的 claim_pending_queued_inputs）靠这条约定把消息写进自己那笔
+//!（recovery.rs 的 claim_pending_queued_inputs）靠这条约定把消息写进自己那笔
 //! 事务里。
 //!
-//! 索引行缺了要建时走 recovery.rs 的 materialize（幂等 INSERT）：folder 的
+//! 索引行缺了要建时走 recovery.rs 的 materialize_in（幂等 INSERT）：folder 的
 //! 推导只住在那里一处，这里不再按同一套规则推第二份。
 
-use rusqlite::{Connection, params};
-
-use crate::agent::ledger::MessageKind;
+use wem_db::{Db, NewMessage, RepoError, Store};
 use wem_provider::ContentBlock;
 
-use crate::agent::ledger::{HistoryWrite, LedgerMessage};
-use crate::agent::sessions::history::HistoryAction;
+use crate::agent::ledger::{HistoryAction, HistoryWrite, LedgerMessage, MessageKind};
 
 use super::projection::{exists, fold_entries, load_actions, load_messages};
-use super::recovery::materialize;
+use super::recovery::materialize_in;
 
 // ─── 事件追加（唯一写入路径）───────────────────────────────────
 
-/// 追加一条 LedgerMessage（seq 取房内 MAX+1），并同步维护会话索引。
+/// 追加一条消息（seq 取房内 MAX+1），并同步维护会话索引。
 pub fn append(
-    conn: &Connection,
+    db: &Db,
     agent_id: &str,
     session_id: Option<&str>,
     message: &LedgerMessage,
     now: &str,
-) -> Result<i64, rusqlite::Error> {
-    let tx = conn.unchecked_transaction()?;
-    let seq = append_in_transaction(&tx, agent_id, session_id, message, now)?;
-    tx.commit()?;
-    Ok(seq)
+) -> Result<i64, RepoError> {
+    db.transaction(|tx| append_in_transaction(tx, agent_id, session_id, message, now))
 }
 
-/// 在调用方的事务内追加 LedgerMessage；出生事务用它把登记行与首条消息一起提交。
+/// 在调用方的事务内追加一条消息；出生事务用它把登记行与首条消息一起提交。
 pub(crate) fn append_in_transaction(
-    conn: &Connection,
+    store: &dyn Store,
     agent_id: &str,
     session_id: Option<&str>,
     message: &LedgerMessage,
     now: &str,
-) -> Result<i64, rusqlite::Error> {
+) -> Result<i64, RepoError> {
+    let kind = message.kind();
     let payload = serde_json::to_string(message).unwrap_or_else(|_| "{}".into());
-    // 写入时刻落在列上（消息自己不带时刻）：与历史操作行同一个钟
-    let now_ms = crate::time::now_unix_ms();
-    let seq: i64 = conn.query_row(
-        "INSERT INTO agent_messages (agent_id, seq, type, payload, created_at, created_at_ms)
-         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5
-           FROM agent_messages WHERE agent_id = ?1
-         RETURNING seq",
-        params![agent_id, message.kind().to_string(), payload, now, now_ms],
-        |row| row.get(0),
-    )?;
-    if let Some(session_id) = session_id {
-        // 首条用户消息即物化索引行（materialize 缺行才建，folder 从配置取一次）；
-        // 其余消息只在索引行已存在时计入
-        let indexed = if message.kind() == MessageKind::User {
-            materialize(conn, agent_id, session_id, now)?;
-            true
-        } else {
-            exists(conn, session_id)?
-        };
-        if indexed {
-            if message.kind().is_history_visible() {
-                let title = first_text(message);
-                conn.execute(
-                    "UPDATE sessions
-                        SET message_count = message_count + 1, updated_at = ?2,
-                            title = CASE WHEN title = '' AND ?3 != '' THEN ?3 ELSE title END
-                      WHERE id = ?1",
-                    params![session_id, now, title],
-                )?;
-            } else {
-                conn.execute(
-                    "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
-                    params![session_id, now],
-                )?;
-            }
-        }
-    }
-    Ok(seq)
+    append_message_json(
+        store,
+        agent_id,
+        session_id,
+        &kind.to_string(),
+        &payload,
+        kind.is_history_visible(),
+        now,
+    )
 }
 
-/// 写入一条 LedgerMessage 或一条辅助历史操作。两者在同一事务中提交。
+/// 在调用方的事务内追加一条已经序列化的消息：开启会话的消息顺带物化索引行
+///（folder 从 agent 登记配置推一次），计入索引的消息顺带派生标题
+pub(crate) fn append_message_json(
+    store: &dyn Store,
+    agent_id: &str,
+    session_id: Option<&str>,
+    kind: &str,
+    payload: &str,
+    counted: bool,
+    now: &str,
+) -> Result<i64, RepoError> {
+    let title = if counted {
+        first_text(payload)
+    } else {
+        String::new()
+    };
+    let opens_session = session_id.is_some() && kind == "user";
+    let indexed = if opens_session {
+        // 物化交回 folder：索引行由 append_message 一次写进去，不再分两步
+        materialize_in(store, agent_id, session_id, now)?
+    } else {
+        None
+    };
+    if indexed.is_none()
+        && let Some(session_id) = session_id
+        && !exists(store, session_id)?
+    {
+        // 索引行不在也不是开启会话的消息：消息照写，索引不动
+        return store.append_message(
+            NewMessage {
+                agent_id,
+                session_id: None,
+                kind,
+                payload,
+                title: &title,
+                folder: None,
+                counted,
+            },
+            now,
+        );
+    }
+    store.append_message(
+        NewMessage {
+            agent_id,
+            session_id,
+            kind,
+            payload,
+            title: &title,
+            folder: indexed.as_deref(),
+            counted,
+        },
+        now,
+    )
+}
+
+/// 写入一条消息或一条辅助历史操作。两者在同一事务中提交。
 pub(crate) fn write_history(
-    conn: &Connection,
+    db: &Db,
     agent_id: &str,
     session_id: Option<&str>,
     write: &HistoryWrite,
     now: &str,
-) -> Result<(), rusqlite::Error> {
-    let tx = conn.unchecked_transaction()?;
-    write_history_in_transaction(&tx, agent_id, session_id, write, now)?;
-    tx.commit()
+) -> Result<(), RepoError> {
+    db.transaction(|tx| write_history_in_transaction(tx, agent_id, session_id, write, now))
 }
 
 fn write_history_in_transaction(
-    conn: &Connection,
+    store: &dyn Store,
     agent_id: &str,
     session_id: Option<&str>,
     write: &HistoryWrite,
     now: &str,
-) -> Result<(), rusqlite::Error> {
-    let now_ms = crate::time::now_unix_ms();
+) -> Result<(), RepoError> {
     match write {
         HistoryWrite::Message(message) => {
-            append_in_transaction(conn, agent_id, session_id, message, now)?;
+            append_in_transaction(store, agent_id, session_id, message, now)?;
         }
         HistoryWrite::Compact {
             summary,
@@ -123,7 +141,7 @@ fn write_history_in_transaction(
                 summary.kind() == MessageKind::Compact,
                 "压缩摘要必须是 Compact 消息：重放靠种类认出压缩边界"
             );
-            let summary_seq = append_in_transaction(conn, agent_id, session_id, summary, now)?;
+            let summary_seq = append_in_transaction(store, agent_id, session_id, summary, now)?;
             // 边界 = 当前视图里被取代的最后一条的 seq。视图头不一定对齐磁盘
             // 行 0（上一版压缩消息就在最前），按行号换算从第二次压缩起就会
             // 错位——重放视图取 seq，与读取侧同一套规则
@@ -131,15 +149,20 @@ fn write_history_in_transaction(
                 // 只写摘要、不取代任何东西：-1 让重放全保留
                 -1
             } else {
-                let rows = load_messages(conn, agent_id)?;
-                let actions = load_actions(conn, agent_id)?;
+                let rows = load_messages(store, agent_id)?;
+                let actions = load_actions(store, agent_id)?;
                 fold_entries(&rows, &actions)
                     .get(*replaced_messages - 1)
                     .map(|(seq, _)| *seq)
-                    .ok_or(rusqlite::Error::QueryReturnedNoRows)?
+                    .ok_or_else(|| {
+                        RepoError::Corrupt(format!(
+                            "压缩边界落在视图之外：视图只有 {} 条，要取代 {replaced_messages} 条",
+                            rows.len()
+                        ))
+                    })?
             };
             insert_action(
-                conn,
+                store,
                 agent_id,
                 summary_seq,
                 &HistoryAction::Compact {
@@ -147,19 +170,17 @@ fn write_history_in_transaction(
                     replaced_through_seq,
                 },
                 now,
-                now_ms,
             )?;
         }
         HistoryWrite::Clear => {
             insert_action(
-                conn,
+                store,
                 agent_id,
-                current_max_seq(conn, agent_id)?,
+                current_max_seq(store, agent_id)?,
                 &HistoryAction::Clear,
                 now,
-                now_ms,
             )?;
-            touch_session(conn, session_id, now)?;
+            store.touch_session(session_id, now)?;
         }
         HistoryWrite::Rewind {
             target_seq,
@@ -167,9 +188,9 @@ fn write_history_in_transaction(
             reason,
             notice,
         } => {
-            let at_seq = current_max_seq(conn, agent_id)?;
+            let at_seq = current_max_seq(store, agent_id)?;
             insert_action(
-                conn,
+                store,
                 agent_id,
                 at_seq,
                 &HistoryAction::Rewind {
@@ -178,20 +199,18 @@ fn write_history_in_transaction(
                     reason: reason.clone(),
                 },
                 now,
-                now_ms,
             )?;
-            append_in_transaction(conn, agent_id, session_id, notice, now)?;
+            append_in_transaction(store, agent_id, session_id, notice, now)?;
         }
         HistoryWrite::RunEnded { run } => {
             insert_action(
-                conn,
+                store,
                 agent_id,
-                current_max_seq(conn, agent_id)?,
+                current_max_seq(store, agent_id)?,
                 &HistoryAction::RunEnded { run: run.clone() },
                 now,
-                now_ms,
             )?;
-            touch_session(conn, session_id, now)?;
+            store.touch_session(session_id, now)?;
         }
     }
     Ok(())
@@ -199,50 +218,27 @@ fn write_history_in_transaction(
 
 /// 当前最大序号（没有消息是 -1）。读失败必须上抛：这个值决定 Clear/Rewind/RunEnded
 /// 的边界落在哪，冒充 -1 会把一笔历史操作挪到所有消息之前。
-fn current_max_seq(conn: &Connection, agent_id: &str) -> Result<i64, rusqlite::Error> {
-    conn.query_row(
-        "SELECT COALESCE(MAX(seq), -1) FROM agent_messages WHERE agent_id = ?1",
-        [agent_id],
-        |row| row.get(0),
-    )
+fn current_max_seq(store: &dyn Store, agent_id: &str) -> Result<i64, RepoError> {
+    Ok(store.max_message_seq(agent_id)?.unwrap_or(-1))
 }
 
 fn insert_action(
-    conn: &Connection,
+    store: &dyn Store,
     agent_id: &str,
     at_seq: i64,
     action: &HistoryAction,
     now: &str,
-    now_ms: i64,
-) -> Result<(), rusqlite::Error> {
+) -> Result<(), RepoError> {
     let payload = serde_json::to_string(action).unwrap_or_else(|_| "{}".into());
-    conn.execute(
-        "INSERT INTO agent_history_ops
-            (agent_id, seq, at_seq, type, payload, created_at, created_at_ms)
-         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5, ?6
-           FROM agent_history_ops WHERE agent_id = ?1",
-        params![agent_id, at_seq, action.type_name(), payload, now, now_ms],
-    )?;
-    Ok(())
-}
-
-fn touch_session(
-    conn: &Connection,
-    session_id: Option<&str>,
-    now: &str,
-) -> Result<(), rusqlite::Error> {
-    if let Some(session_id) = session_id {
-        conn.execute(
-            "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
-            params![session_id, now],
-        )?;
-    }
-    Ok(())
+    store.insert_history_action(agent_id, at_seq, action.type_name(), &payload, now)
 }
 
 /// 消息首块文本（title 派生：首条 user 消息截 80 字符）
-fn first_text(msg: &LedgerMessage) -> String {
-    for block in msg.content() {
+fn first_text(payload: &str) -> String {
+    let Ok(message) = serde_json::from_str::<LedgerMessage>(payload) else {
+        return String::new();
+    };
+    for block in message.content() {
         if let ContentBlock::Text { text } = block {
             let t = text.trim().replace('\n', " ");
             if !t.is_empty() {

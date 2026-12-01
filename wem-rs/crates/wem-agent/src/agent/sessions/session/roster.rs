@@ -11,15 +11,15 @@ use tokio::sync::{Mutex, broadcast};
 
 use crate::agent::identity::{AgentKind, MAIN_AGENT_ID};
 use crate::agent::inbox::QueuedInput;
+use crate::agent::ledger::RunEnded;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::config::AgentConfig;
-use crate::agent::sessions::history::RunEnded;
 use crate::repo::agent_repo::main_agent_key;
 
 use crate::agent::context::{ContextStats, ContextView, UsageSamples, effective_context_budget};
 use crate::agent::runtime::{AgentRuntime, ApprovalRequest, PendingInteraction, QuestionRequest};
-use crate::agent::sessions::history::{HistoryEntry, HistoryPage};
 use crate::agent::sessions::types::SnapshotError;
+use crate::repo::session_repo::{HistoryEntry, HistoryPage};
 
 use crate::agent::tools::ToolRole;
 
@@ -703,8 +703,8 @@ mod tests {
         log.append(&crate::agent::ledger::LedgerMessage::user("hello"))
             .unwrap();
         log.write(&crate::agent::ledger::HistoryWrite::RunEnded {
-            run: crate::agent::sessions::history::RunEnded {
-                outcome: crate::agent::sessions::history::RunOutcome::Failed,
+            run: crate::agent::ledger::RunEnded {
+                outcome: crate::agent::ledger::RunOutcome::Failed,
                 error: Some("boom".into()),
                 at: "2026-11-12T00:00:00Z".into(),
             },
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(snapshot.history.entries.len(), 2);
         assert_eq!(
             snapshot.last_run.unwrap().outcome,
-            crate::agent::sessions::history::RunOutcome::Failed
+            crate::agent::ledger::RunOutcome::Failed
         );
     }
 }

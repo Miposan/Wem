@@ -1,15 +1,18 @@
-//! 数据库运行时基础设施
+//! 会话库的领域侧：行到领域的折叠、事务的编排。
 //!
-//! 提供 Db 类型别名和锁管理。
-//! 初始化逻辑在 repo/init.rs；会话事件持久化在 session_repo/（append、
-//! recovery、projection、purge 各守一条事务不变量）；
-//! 后台 bash 登记在 background_repo.rs。
+//! SQL 在 wem-db（存储契约的 SQLite 实现），这里不认识 SQLite：拿到的行是 JSON
+//! 正文，折成 LedgerMessage、历史页、会话摘要都在这里；AgentConfig 的序列化也
+//! 留在 agent 侧——agents 表的形状由 wem-db 的行类型表达，内容怎么编码归这里。
+//!
+//! - init — 打开会话库（建表在 wem-db，这里只加产品侧那句完成提示）
+//! - agent_repo — agent 登记：出生事务、状态迁移、释放、成员恢复
+//! - background_repo — 后台命令登记
+//! - session_repo — 消息历史：追加事实、崩溃恢复、读投影、销毁
 //! （文档的块数据不在数据库里，在 wem-knowledge 的 wemd 包里。）
 
 pub mod agent_repo;
 pub mod background_repo;
-pub(crate) mod init;
-mod schema;
+mod init;
 pub mod session_repo;
 
-pub use init::{Db, init_db, init_memory_db, lock_db};
+pub use init::{Db, init_db, init_memory_db};

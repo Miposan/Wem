@@ -12,8 +12,8 @@ use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::MessageSender;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::sessions::FileEntry;
-use crate::agent::sessions::{RewindPoint, RewindPointKind};
 use crate::repo::agent_repo::main_agent_key;
+use crate::repo::session_repo::{RewindPoint, RewindPointKind};
 
 use crate::agent::ledger::HistoryWrite;
 use crate::agent::ledger::PersistFn;

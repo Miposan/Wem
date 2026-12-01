@@ -8,8 +8,8 @@
 use wem_agent::agent::context::ContextView;
 use wem_agent::agent::ledger::LedgerMessage;
 use wem_agent::agent::question::Question;
-use wem_agent::agent::sessions::history::{HistoryEntry, HistoryPage};
 use wem_agent::agent::sessions::session::{AgentView, SessionView};
+use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::config::AgentConfig;
 use wem_protocol::wire::agent::context::{
@@ -433,9 +433,9 @@ pub(crate) fn stats_view(snapshot: &wem_agent::agent::stats::StatsSnapshot) -> S
 }
 
 pub(crate) fn session_summary_view(
-    summary: &wem_agent::agent::sessions::SessionSummary,
+    summary: &wem_agent::repo::session_repo::SessionSummary,
 ) -> SessionSummary {
-    let wem_agent::agent::sessions::SessionSummary {
+    let wem_agent::repo::session_repo::SessionSummary {
         id,
         title,
         updated_at,
@@ -527,13 +527,13 @@ fn context_policy_view(policy: &wem_agent::agent::context::ContextPolicy) -> Con
     }
 }
 
-fn run_ended_view(run: &wem_agent::agent::sessions::history::RunEnded) -> RunEnded {
-    let wem_agent::agent::sessions::history::RunEnded { outcome, error, at } = run;
+fn run_ended_view(run: &wem_agent::agent::ledger::RunEnded) -> RunEnded {
+    let wem_agent::agent::ledger::RunEnded { outcome, error, at } = run;
     RunEnded {
         outcome: match outcome {
-            wem_agent::agent::sessions::history::RunOutcome::Completed => RunOutcome::Completed,
-            wem_agent::agent::sessions::history::RunOutcome::Cancelled => RunOutcome::Cancelled,
-            wem_agent::agent::sessions::history::RunOutcome::Failed => RunOutcome::Failed,
+            wem_agent::agent::ledger::RunOutcome::Completed => RunOutcome::Completed,
+            wem_agent::agent::ledger::RunOutcome::Cancelled => RunOutcome::Cancelled,
+            wem_agent::agent::ledger::RunOutcome::Failed => RunOutcome::Failed,
         },
         error: error.clone(),
         at: at.clone(),
@@ -652,8 +652,8 @@ pub(crate) fn permission_snapshot_view(
     }
 }
 
-pub(crate) fn rewind_point_view(point: &wem_agent::agent::sessions::RewindPoint) -> RewindPoint {
-    let wem_agent::agent::sessions::RewindPoint {
+pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoint) -> RewindPoint {
+    let wem_agent::repo::session_repo::RewindPoint {
         id,
         kind,
         created_at,
@@ -664,10 +664,10 @@ pub(crate) fn rewind_point_view(point: &wem_agent::agent::sessions::RewindPoint)
     RewindPoint {
         id: id.clone(),
         kind: match kind {
-            wem_agent::agent::sessions::RewindPointKind::UserMessage => {
+            wem_agent::repo::session_repo::RewindPointKind::UserMessage => {
                 RewindPointKind::UserMessage
             }
-            wem_agent::agent::sessions::RewindPointKind::AssistantMessage => {
+            wem_agent::repo::session_repo::RewindPointKind::AssistantMessage => {
                 RewindPointKind::AssistantMessage
             }
         },

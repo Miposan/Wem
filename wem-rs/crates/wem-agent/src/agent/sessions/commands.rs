@@ -98,7 +98,7 @@ impl SessionRegistry {
     pub async fn list_rewind_points(
         &self,
         id: &str,
-    ) -> Result<Vec<crate::agent::sessions::RewindPoint>, String> {
+    ) -> Result<Vec<crate::repo::session_repo::RewindPoint>, String> {
         let session = self
             .commands()
             .load(id)
@@ -295,7 +295,7 @@ impl SessionRegistry {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<super::history::HistoryPage, SnapshotError> {
+    ) -> Result<crate::repo::session_repo::HistoryPage, SnapshotError> {
         self.commands()
             .load(id)
             .await

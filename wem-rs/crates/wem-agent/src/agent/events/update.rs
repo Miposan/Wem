@@ -11,11 +11,11 @@
 
 use crate::agent::inbox::{DeliveryTiming, InboundSource};
 use crate::agent::permission::{DecisionReason, RuleUpdate};
-use crate::agent::sessions::history::RunOutcome;
+
 use wem_provider::Usage;
 
 use crate::agent::context::CompactStatus;
-use crate::agent::ledger::MessageKind;
+use crate::agent::ledger::{MessageKind, RunOutcome};
 use crate::agent::question::Question;
 use wem_provider::ToolArtifactRef;
 

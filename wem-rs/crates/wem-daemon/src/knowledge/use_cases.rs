@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use wem_knowledge::editing::{self, BlockChange, OpError, Position};
-use wem_knowledge::index::rows::RefKind;
-use wem_knowledge::index::{Backlink, DocEntry, SearchHit};
+use wem_knowledge::index::{Backlink, DocEntry, RefKind, SearchHit};
 use wem_knowledge::tree::{BlockNode, DocTree};
 use wem_knowledge::workspace::{AssetsPutResult, BlockLookup, DocumentSnapshot};
 

@@ -274,11 +274,7 @@ impl Session {
     /// 内存里的 Session.folder 是它的副本；配置后来改了 working_dir 也不回填——
     /// 改 working_dir 不算改会话归属。
     pub(crate) fn derive_folder(config: &AgentConfig) -> Option<String> {
-        if config.is_global {
-            return None;
-        }
-        let ws = config.working_dir.to_string_lossy().into_owned();
-        if ws.is_empty() { None } else { Some(ws) }
+        crate::repo::session_repo::folder_of(config)
     }
 }
 

@@ -24,7 +24,6 @@ serde_json = "1"
 # serde 错误带字段路径（工具参数校验错误翻译成人话）
 serde_path_to_error = "0.1"
 
-rusqlite = { version = "0.32", features = ["bundled"] }
 
 # 时间处理
 chrono = "0.4"

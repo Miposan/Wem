@@ -32,9 +32,10 @@ use super::channels::SessionChannels;
 use super::control::SessionControl;
 use super::session::Session;
 use super::session_deps::SessionDeps;
-use super::types::{ReloadSummary, SessionSummary};
+use super::types::ReloadSummary;
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::resources::ExecutionResources;
+use crate::repo::session_repo::SessionSummary;
 
 /// 停泊表的容量。停泊只为还挂着的订阅者存在，正常用法下它就是「一条连接打开过、
 /// 且此刻闲置」的会话数；没有上限的话，一个只订阅不退订的客户端能让它无限长。
@@ -346,10 +347,9 @@ impl SessionRegistry {
         let Some(db) = self.deps.db.as_ref() else {
             return false;
         };
-        let conn = crate::repo::init::lock_db(db);
         // 索引行存在（正常）或有消息历史（孤儿：创建后从未发消息、索引行缺）都
         // 装载；孤儿顺带补物化——重启后的 /resume 从此够得到它
-        let indexed = match crate::repo::session_repo::exists(&conn, id) {
+        let indexed = match crate::repo::session_repo::exists(db, id) {
             Ok(indexed) => indexed,
             Err(error) => {
                 tracing::error!(session = %id, %error, "装载会话：读取索引失败");
@@ -357,16 +357,16 @@ impl SessionRegistry {
             }
         };
         let main_agent_id = main_agent_key(id);
-        let has_config = crate::repo::agent_repo::exists_conn(&conn, &main_agent_id);
-        let stored_folder = match crate::repo::session_repo::session_folder(&conn, id) {
-            Ok(folder) => Some(folder),
-            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        let has_config = crate::repo::agent_repo::exists(db, &main_agent_id);
+        let stored_folder = match crate::repo::session_repo::session_folder(db, id) {
+            Ok(None) => None,
+            Ok(Some(folder)) => Some((!folder.is_empty()).then_some(folder)),
             Err(error) => {
                 tracing::error!(session = %id, %error, "装载会话：读取会话归属失败");
                 return false;
             }
         };
-        let has_messages = match crate::repo::session_repo::has_messages(&conn, &main_agent_id) {
+        let has_messages = match crate::repo::session_repo::has_messages(db, &main_agent_id) {
             Ok(has_messages) => has_messages,
             Err(error) => {
                 tracing::error!(session = %id, %error, "装载会话：读取消息存在性失败");
@@ -379,7 +379,7 @@ impl SessionRegistry {
         }
         if orphan
             && let Err(error) = crate::repo::session_repo::materialize(
-                &conn,
+                db,
                 &main_agent_id,
                 id,
                 &crate::time::now_iso(),
@@ -389,7 +389,6 @@ impl SessionRegistry {
             // 重启后 /resume 依旧看不到它，排查至少有迹可循
             tracing::warn!(session = %id, %error, "孤儿会话索引物化失败：装载继续，列表暂缺此会话");
         }
-        drop(conn);
         // 恢复 = 从表实例化：当前配置表恢复配置；日志派生失败时拒绝装载，
         // 不把坏流伪装成空会话
         let history = self.deps.main_agent_message_log(&main_agent_id, id);
@@ -623,9 +622,7 @@ impl SessionRegistry {
 
         let mut facts_deleted = true;
         if let Some(db) = self.deps.db.as_ref() {
-            let conn = crate::repo::init::lock_db(db);
-            if let Err(error) =
-                crate::repo::session_repo::delete_session_facts(&conn, &id, &agent_ids)
+            if let Err(error) = crate::repo::session_repo::delete_session_facts(db, &id, &agent_ids)
             {
                 tracing::error!(session = %id, %error, "会话事实删除失败，内存实例仍会摘除");
                 facts_deleted = false;
@@ -673,16 +670,15 @@ impl SessionRegistry {
         agent_ids.push(main_agent_id.clone());
         agent_ids.sort();
         agent_ids.dedup();
-        let conn = crate::repo::init::lock_db(db);
-        let indexed = match crate::repo::session_repo::exists(&conn, id) {
+        let indexed = match crate::repo::session_repo::exists(db, id) {
             Ok(indexed) => indexed,
             Err(error) => {
                 tracing::error!(session = %id, %error, "冷会话销毁：读取索引失败");
                 return false;
             }
         };
-        let has_main = crate::repo::agent_repo::exists_conn(&conn, &main_agent_id);
-        let has_messages = match crate::repo::session_repo::has_messages(&conn, &main_agent_id) {
+        let has_main = crate::repo::agent_repo::exists(db, &main_agent_id);
+        let has_messages = match crate::repo::session_repo::has_messages(db, &main_agent_id) {
             Ok(has_messages) => has_messages,
             Err(error) => {
                 tracing::error!(session = %id, %error, "冷会话销毁：读取消息存在性失败");
@@ -692,11 +688,10 @@ impl SessionRegistry {
         if !indexed && !has_main && !has_messages && !has_agents && !has_background {
             return false;
         }
-        if let Err(error) = crate::repo::session_repo::delete_session_facts(&conn, id, &agent_ids) {
+        if let Err(error) = crate::repo::session_repo::delete_session_facts(db, id, &agent_ids) {
             tracing::error!(session = %id, %error, "冷会话事实删除失败");
             return false;
         }
-        drop(conn);
         // 会话从此不存在：停泊的通道一并撤掉，订阅者收到通道关闭
         self.parked.remove(id);
         remove_session_data_dir(id);
@@ -760,17 +755,15 @@ impl SessionRegistry {
         let Some(db) = self.deps.db.as_ref() else {
             return Vec::new();
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::list_session_summaries(&conn, folder).unwrap_or_default()
+        crate::repo::session_repo::list_session_summaries(db, folder).unwrap_or_default()
     }
 
     /// 文件夹聚合列表（folders.list）
-    pub fn list_folders(&self) -> Vec<crate::agent::sessions::FolderSummary> {
+    pub fn list_folders(&self) -> Vec<crate::repo::session_repo::FolderSummary> {
         let Some(db) = self.deps.db.as_ref() else {
             return Vec::new();
         };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::list_folders(&conn).unwrap_or_default()
+        crate::repo::session_repo::list_folders(db).unwrap_or_default()
     }
 
     // ─── 全局操作 ────────────────────────────────────────────
@@ -1010,7 +1003,7 @@ mod tests {
 
         mgr.get_session(&a).unwrap().event_sender().send(
             crate::agent::events::AgentUpdate::RunSettled {
-                outcome: crate::agent::sessions::history::RunOutcome::Completed,
+                outcome: crate::agent::ledger::RunOutcome::Completed,
             },
         );
         mgr.get_session(&b)

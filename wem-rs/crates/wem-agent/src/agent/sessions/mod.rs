@@ -13,7 +13,7 @@
 //! - commands — 会话命令面：按需装载策略 + RPC/直连的会话级入口
 //! - control — SessionControl：AgentControl 的实现（工具回调按 id 路由到会话）
 //! - catalog — SessionCatalog：活跃会话的内存目录（只读写集合与原子移除）
-//! - history — HistoryAction：不属于 LedgerMessage 的历史控制记录（清空/压缩/回退/收尾）
+//! - history 的内容已各归其位：历史操作在 ledger/history，历史页在 repo 的读投影
 //! - watchers — 扫描全部会话的后台维护循环（子 agent 空闲休眠 / 会话闲置卸载）
 //! - session_deps — SessionDeps：装配时注入的会话依赖；与 Session 私有执行资源分开
 //! - types — 对外接口的数据形状（错误类型 + 响应摘要）
@@ -30,7 +30,6 @@ pub mod catalog;
 pub(crate) mod channels;
 pub mod commands;
 pub mod control;
-pub mod history;
 pub mod registry;
 pub mod session;
 pub mod session_deps;
@@ -38,7 +37,4 @@ pub mod types;
 pub mod watchers;
 
 pub use registry::{SessionRegistry, SessionRegistryConfig};
-pub use types::{
-    FileEntry, FolderSummary, ReloadSummary, ResolveQuestionError, RewindPoint, RewindPointKind,
-    SessionSummary, SnapshotError, StartChatError,
-};
+pub use types::{FileEntry, ReloadSummary, ResolveQuestionError, SnapshotError, StartChatError};

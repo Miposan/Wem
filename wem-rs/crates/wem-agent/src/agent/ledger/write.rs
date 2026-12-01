@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::agent::sessions::history::RunEnded;
+use super::history::RunEnded;
 
 use super::LedgerMessage;
 

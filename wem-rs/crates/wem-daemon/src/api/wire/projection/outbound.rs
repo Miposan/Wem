@@ -5,8 +5,8 @@
 use wem_agent::agent::context::ContextView;
 use wem_agent::agent::ledger::LedgerMessage;
 use wem_agent::agent::question::Question;
-use wem_agent::agent::sessions::history::{HistoryEntry, HistoryPage};
 use wem_agent::agent::sessions::session::{AgentView, SessionMetadata, SessionView};
+use wem_agent::repo::session_repo::{HistoryEntry, HistoryPage};
 use wem_protocol::settings::ContextPolicy;
 use wem_protocol::wire::agent::audio::{ActiveBackend, AudioStatus, TranscribeSegment};
 use wem_protocol::wire::agent::config::AgentConfig;
@@ -531,9 +531,9 @@ pub(crate) fn stats_view(snapshot: &wem_agent::agent::stats::StatsSnapshot) -> S
 
 /// 会话摘要 → 线上摘要：五个字段一一对应。
 pub(crate) fn session_summary_view(
-    summary: &wem_agent::agent::sessions::SessionSummary,
+    summary: &wem_agent::repo::session_repo::SessionSummary,
 ) -> SessionSummary {
-    let wem_agent::agent::sessions::SessionSummary {
+    let wem_agent::repo::session_repo::SessionSummary {
         id,
         title,
         updated_at,
@@ -634,8 +634,8 @@ pub(crate) fn context_policy_view(
 }
 
 /// 一次 Run 的终态事实：三个字段一一对应
-pub(crate) fn run_ended_view(run: &wem_agent::agent::sessions::history::RunEnded) -> RunEnded {
-    let wem_agent::agent::sessions::history::RunEnded { outcome, error, at } = run;
+pub(crate) fn run_ended_view(run: &wem_agent::agent::ledger::RunEnded) -> RunEnded {
+    let wem_agent::agent::ledger::RunEnded { outcome, error, at } = run;
     RunEnded {
         outcome: run_outcome_view(*outcome),
         error: error.clone(),
@@ -644,13 +644,11 @@ pub(crate) fn run_ended_view(run: &wem_agent::agent::sessions::history::RunEnded
 }
 
 /// 终态三档一一对应
-pub(crate) fn run_outcome_view(
-    outcome: wem_agent::agent::sessions::history::RunOutcome,
-) -> RunOutcome {
+pub(crate) fn run_outcome_view(outcome: wem_agent::agent::ledger::RunOutcome) -> RunOutcome {
     match outcome {
-        wem_agent::agent::sessions::history::RunOutcome::Completed => RunOutcome::Completed,
-        wem_agent::agent::sessions::history::RunOutcome::Cancelled => RunOutcome::Cancelled,
-        wem_agent::agent::sessions::history::RunOutcome::Failed => RunOutcome::Failed,
+        wem_agent::agent::ledger::RunOutcome::Completed => RunOutcome::Completed,
+        wem_agent::agent::ledger::RunOutcome::Cancelled => RunOutcome::Cancelled,
+        wem_agent::agent::ledger::RunOutcome::Failed => RunOutcome::Failed,
     }
 }
 
@@ -854,8 +852,8 @@ pub(crate) fn file_entry_view(entry: &wem_agent::agent::sessions::FileEntry) -> 
 }
 
 /// 回退点：六个字段一一对应
-pub(crate) fn rewind_point_view(point: &wem_agent::agent::sessions::RewindPoint) -> RewindPoint {
-    let wem_agent::agent::sessions::RewindPoint {
+pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoint) -> RewindPoint {
+    let wem_agent::repo::session_repo::RewindPoint {
         id,
         kind,
         created_at,
@@ -866,10 +864,10 @@ pub(crate) fn rewind_point_view(point: &wem_agent::agent::sessions::RewindPoint)
     RewindPoint {
         id: id.clone(),
         kind: match kind {
-            wem_agent::agent::sessions::RewindPointKind::UserMessage => {
+            wem_agent::repo::session_repo::RewindPointKind::UserMessage => {
                 RewindPointKind::UserMessage
             }
-            wem_agent::agent::sessions::RewindPointKind::AssistantMessage => {
+            wem_agent::repo::session_repo::RewindPointKind::AssistantMessage => {
                 RewindPointKind::AssistantMessage
             }
         },
@@ -882,9 +880,9 @@ pub(crate) fn rewind_point_view(point: &wem_agent::agent::sessions::RewindPoint)
 
 /// 文件夹汇总行：三个字段一一对应
 pub(crate) fn folder_summary_view(
-    summary: &wem_agent::agent::sessions::FolderSummary,
+    summary: &wem_agent::repo::session_repo::FolderSummary,
 ) -> FolderSummary {
-    let wem_agent::agent::sessions::FolderSummary {
+    let wem_agent::repo::session_repo::FolderSummary {
         folder,
         session_count,
         last_active,
