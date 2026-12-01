@@ -492,10 +492,24 @@ mod tests {
         // 出生即登记，本上下文里只有这一条任务
         let task = ctx.resources.tasks.list_for_agent(&ctx.ident.agent_id)[0].clone();
 
-        // 等到带末行标记的进度通知：三行都已落盘（报进度以落盘为前提）
+        // 等到带末行标记的进度通知：三行都已落盘（报进度以落盘为前提）。
+        // 终态通知先到就是命令没跑成或落盘失败——立刻带着通知原文失败，
+        // 别干等到超时
+        let mut seen_notices = Vec::new();
         let progress = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 let notice = notices.recv().await.expect("通道应保持打开");
+                let is_terminal = matches!(
+                    notice.source,
+                    crate::agent::inbox::InboundSource::Task { .. }
+                );
+                seen_notices.push(notice.text.clone());
+                assert!(
+                    !is_terminal,
+                    "终态通知先于进度到达（任务状态 {:?}）: {:?}",
+                    ctx.resources.tasks.find(&task.id).map(|task| task.status.clone()),
+                    seen_notices
+                );
                 if matches!(
                     notice.source,
                     crate::agent::inbox::InboundSource::TaskProgress { .. }
@@ -506,7 +520,13 @@ mod tests {
             }
         })
         .await
-        .expect("带 report_every_secs 的后台任务应在输出落盘后报进度");
+        .unwrap_or_else(|_| {
+            panic!(
+                "带 report_every_secs 的后台任务应在输出落盘后报进度（任务状态 {:?}），收到的通知: {:?}",
+                ctx.resources.tasks.find(&task.id).map(|task| task.status.clone()),
+                seen_notices
+            )
+        });
         assert!(
             !progress.text.contains('\u{1b}') && !progress.text.contains('\u{7}'),
             "进模型的进度通知不带转义: {:?}",
@@ -520,7 +540,15 @@ mod tests {
             .expect("后台命令有输出源")
             .read(None)
             .await
-            .expect("进度已报，文件必有内容");
+            .unwrap_or_else(|| {
+                panic!(
+                    "进度已报，文件必有内容（任务状态 {:?}）",
+                    ctx.resources
+                        .tasks
+                        .find(&task.id)
+                        .map(|task| task.status.clone())
+                )
+            });
         assert!(
             raw.contains("\u{1b}[31mred\u{1b}[0m") && raw.contains("\u{1b}]0;title\u{7}"),
             "落盘保留原始字节: {raw:?}"
