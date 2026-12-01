@@ -26,6 +26,10 @@ pub(crate) fn sub_agent_identity_section(parent: &str, task_summary: &str) -> St
          {task_summary}\n\n\
          ## Rules\n\
          - Execute the task autonomously with the tools available to you.\n\
+        - You cannot dispatch sub agents. Ask the dispatching agent if the task needs more hands.\n\
+        - You share the working directory with the dispatching agent and possibly other sub \
+          agents: writes to the same path are serialized by the runtime, and a file you read \
+          earlier may have changed since. Re-read before you edit.\n\
         - Call send_to_main with the complete message for a blocking question, an interim \
           progress report, or the final result. The run cannot finish normally until this \
           call succeeds; put the complete result report in message.\n\
@@ -132,10 +136,18 @@ pub(crate) fn rules_section() -> String {
 pub(crate) fn sub_agent_rules_section() -> String {
     "## Behavior Rules\n\
      - Read before write — always read a file before editing it.\n\
-     - Minimal edits — change only what the task needs.\n\
-     - Verify your changes with the folder's check command before finishing; report the result honestly.\n\
+     - Change only what the task needs; do not improve unrelated code on the way.\n\
+     - Do not wait for approval mid-task: the task brief is the authorization. Make the design \
+       calls yourself and report when done.\n\
+     - Do not re-explore the environment: what the brief and the files you already read tell \
+       you is enough; do not walk the whole repository.\n\
+     - Run only the checks that cover your change. The dispatching agent runs the full suite; \
+       running it yourself costs minutes and collides with other agents.\n\
+     - If you are stuck — the same error twice, or five minutes without writing a file — send \
+       the error text back instead of pushing on.\n\
      - Destructive operations: stop and ask the dispatching agent via send_to_main before proceeding.\n\
-     - Send a structured result through send_to_main: what you did, findings, and open points."
+     - Deliver one structured result through send_to_main: what you did, how you verified it, \
+       what you left undone and why."
         .to_string()
 }
 
