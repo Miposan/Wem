@@ -1,4 +1,5 @@
-//! 事件投影：内核与知识库里的东西换成线上的通知形状，外加知识库变更的全连接广播。
+//! 事件投影：内核事件与知识库变更换成线上的通知帧，推到连接的发送队列。
+//! 两个方向的静态投影见 outbound.rs / inbound.rs。
 
 use std::sync::Arc;
 
@@ -15,12 +16,11 @@ use wem_protocol::wire::knowledge::DocumentChangeNotification;
 use wem_protocol::wire::rpc::notifications;
 use wem_provider::Usage;
 
-use super::sink::{SendOutcome, WsSink, notify};
-use crate::api::wire::projection::user_question_view;
-use crate::api::wire::projection::{
+use super::outbound::{
     compact_view, decision_reason_view, delivery_mode_view, inbound_source_view, kind_view,
-    rule_update_view, run_outcome_view, session_metadata_view,
+    rule_update_view, run_outcome_view, session_metadata_view, user_question_view,
 };
+use crate::api::wire::stream::sink::{SendOutcome, WsSink, notify};
 use crate::knowledge::{Knowledge, KnowledgeEvent};
 
 // ─── 单条通知的形状 ─────────────────────────────────────────────

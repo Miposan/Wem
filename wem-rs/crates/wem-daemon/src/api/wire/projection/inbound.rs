@@ -1,8 +1,8 @@
-//! 请求方向：线上对象 → 内核对象。
+//! 入线投影：线上对象 → 内核对象。两边定义的分工见 mod.rs。
 //!
 //! 一条 RPC 带进来的词是接口形状（wem-protocol），内核只收自己那套。这一份是
 //! 唯一的翻译处：线上多一个变体、一个字段时，这里先编译不过，逼着决定内核要不要
-//! 跟着变。出线方向在 projection.rs。
+//! 跟着变。出线方向在 outbound.rs。
 
 use wem_agent::agent::inbox::DeliveryTiming;
 use wem_agent::agent::permission::{ApprovalDecision, RuleValue};

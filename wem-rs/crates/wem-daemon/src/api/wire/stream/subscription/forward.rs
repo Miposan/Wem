@@ -10,7 +10,7 @@ use wem_agent::agent::event_stream::SequencedUpdate;
 use wem_protocol::wire::rpc::notifications;
 
 use super::watermark::SnapshotWatermark;
-use crate::api::wire::stream::projection::{agent_stream_event, notify_agent_error, push_metadata};
+use crate::api::wire::projection::events::{agent_stream_event, notify_agent_error, push_metadata};
 use crate::api::wire::stream::sink::{SendOutcome, WsSink, notify};
 
 // ─── 事件转发 ───────────────────────────────────────────────────

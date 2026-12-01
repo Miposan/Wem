@@ -1,12 +1,6 @@
-//! 投影：内核对象 → 线上对象。
+//! 出线投影：内核对象 → 线上对象。两边定义的分工与写法见 mod.rs。
 //!
-//! 两边各有一份定义：内核那套记事实（wem-agent 的 LedgerMessage + wem-provider
-//! 的内容块，wem-knowledge 的块树与工作空间结果），线上这套给界面（wem-protocol 的
-//! Message、块树与工作空间结果）。名字一致是刻意的——界面看到的样子不因内核怎么存
-//! 而变；定义的独立也是刻意的——一边改形状，另一边在这个文件里编译不过。
-//!
-//! 写法：逐字段解构（不带 ..）、逐块逐档穷尽 match（不写 _）。内核给消息加一个
-//! 部件、给内容块加一种变体、给种类加一档，这里先红，而不是悄悄漏一段事实。
+//! 入线方向在 inbound.rs，事件方向在 events.rs。
 
 use wem_agent::agent::context::ContextView;
 use wem_agent::agent::ledger::LedgerMessage;

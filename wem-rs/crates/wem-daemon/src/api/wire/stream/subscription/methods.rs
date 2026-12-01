@@ -15,7 +15,7 @@ use super::watermark::resume_or_snapshot;
 use crate::api::DEFAULT_HISTORY_LIMIT;
 use crate::api::error::{map_snapshot_error, to_response};
 use crate::api::wire::connection::{Connection, WsState};
-use crate::api::wire::projection::{agent_view, session_view};
+use crate::api::wire::projection::outbound::{agent_view, session_view};
 use crate::api::wire::reply;
 
 // ─── 订阅表 ─────────────────────────────────────────────────────
