@@ -29,7 +29,8 @@ use futures::{FutureExt, StreamExt};
 use tokio::sync::Mutex;
 
 use super::agent::{ApprovalRequest, PendingInteraction, QuestionRequest};
-use super::loop_runner::{AgentLoop, MAX_TOOL_CONCURRENCY, PendingToolCall};
+use super::loop_runner::AgentLoop;
+use super::tool_batch::{MAX_TOOL_CONCURRENCY, PendingToolCall};
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::events::AgentUpdate;
 use crate::agent::permission::{ApprovalDecision, Clearance, Decision, DecisionReason, ToolFacts};
@@ -674,7 +675,7 @@ impl AgentLoop {
         {
             Ok(result) => result,
             Err(payload) => {
-                let reason = super::loop_runner::panic_message(&payload);
+                let reason = super::error::panic_message(&payload);
                 tracing::error!(tool = %cleared.name(), reason = %reason, "tool panicked");
                 ToolResult::error(format!(
                     "Tool '{}' panicked internally: {}",
