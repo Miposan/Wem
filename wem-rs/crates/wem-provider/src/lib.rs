@@ -12,7 +12,7 @@
 //! - types — 共享类型（流式事件、Provider trait、错误、构造参数）
 //! - message — 发给模型的一条消息（会话消息投影后的形状）
 //! - usage — 服务商回报的用量（Usage）：各协议的原始分量归一到这里
-//! - factory — 构造：按 wire 把端点配置变成 Provider 实例
+//! - factory — 构造契约（ProviderFactory）与生产造法：按 wire 把端点配置变成 Provider 实例
 //! - registry — 声明与路由：模型名 → 走哪条 wire、上下文预算
 //! - discovery — 调端点的模型列表接口
 //! - http — 共享 HTTP 客户端、header 应用、状态码到错误的映射、SSE 拆包
@@ -42,7 +42,7 @@ mod usage;
 
 pub use content::{ContentBlock, ToolArtifactRef};
 pub use endpoint::{ModelInfo, ProviderInfo, WireApi, normalize_model};
-pub use factory::build_provider;
+pub use factory::{ProviderFactory, WireFactory, build_provider};
 pub use message::ProviderMessage;
 pub use registry::ModelRegistry;
 pub use role::Role;

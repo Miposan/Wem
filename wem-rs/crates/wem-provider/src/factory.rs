@@ -11,9 +11,14 @@ use crate::endpoint::WireApi;
 use crate::{Provider, ProviderConfig};
 use crate::{anthropic_client, chat_client, responses_client};
 
-/// 从一份端点配置造出一个模型实现。装配时交进来（registry 默认用
-/// provider_builder，测试可以换成按脚本吐事件的假实现）。
-pub type ProviderBuilder = Arc<dyn Fn(&ProviderConfig) -> Arc<dyn Provider> + Send + Sync>;
+/// 造法：一份端点配置 → 一个模型实现。装配时交进登记表；生产用 WireFactory
+/// 按协议现造，测试给一个按脚本吐事件的假实现（闭包直接就是造法）
+pub trait ProviderFactory: Send + Sync {
+    /// 默认按端点配置里的协议现造；换造法的实现覆盖它
+    fn build(&self, config: &ProviderConfig) -> Arc<dyn Provider> {
+        build_provider(config.clone())
+    }
+}
 
 /// 按 wire 协议构造 Provider 实例（模块唯一的构造入口）
 pub fn build_provider(cfg: ProviderConfig) -> Arc<dyn Provider> {
@@ -24,7 +29,18 @@ pub fn build_provider(cfg: ProviderConfig) -> Arc<dyn Provider> {
     }
 }
 
-/// 生产用的造法：按端点配置里的协议现造。路由表未注入造法时用它。
-pub fn provider_builder() -> ProviderBuilder {
-    Arc::new(|config| build_provider(config.clone()))
+/// 生产用的造法：按端点配置里的协议现造。路由表缺省用它
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WireFactory;
+
+impl ProviderFactory for WireFactory {}
+
+/// 闭包就是造法：测试里一行闭包就能换掉生产造法
+impl<F> ProviderFactory for F
+where
+    F: Fn(&ProviderConfig) -> Arc<dyn Provider> + Send + Sync,
+{
+    fn build(&self, config: &ProviderConfig) -> Arc<dyn Provider> {
+        self(config)
+    }
 }

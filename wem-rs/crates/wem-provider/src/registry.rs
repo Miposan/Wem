@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::endpoint::{ProviderInfo, normalize_model};
-use crate::factory::{ProviderBuilder, provider_builder};
+use crate::factory::{ProviderFactory, WireFactory};
 use crate::{Provider, ProviderConfig};
 
 /// 一个已注册模型对应的端点配置模板
@@ -28,7 +28,7 @@ pub struct ModelRegistry {
     /// 第一个成功注册的模型；默认模型未命中时稳定回退到它
     fallback_key: Option<String>,
     /// 按端点配置造模型实现
-    build: ProviderBuilder,
+    factory: Arc<dyn ProviderFactory>,
 }
 
 impl ModelRegistry {
@@ -38,27 +38,27 @@ impl ModelRegistry {
             entries: HashMap::new(),
             default_model: String::new(),
             fallback_key: None,
-            build: provider_builder(),
+            factory: Arc::new(WireFactory),
         }
     }
 
-    /// 从多个端点配置构建路由表，模型实现按配置里的协议现造。
+    /// 从多个端点配置构建路由表，模型实现按配置里的协议现造（WireFactory）。
     pub fn from_providers(
         providers: Vec<(ProviderConfig, ProviderInfo)>,
         default_model: String,
     ) -> Result<Self, String> {
-        Self::from_providers_with(providers, default_model, provider_builder())
+        Self::from_providers_with(providers, default_model, Arc::new(WireFactory))
     }
 
-    /// 同 from_providers，模型实现由调用方给的造法提供：装配时给 factory 的
-    /// provider_builder，测试可以给一个现成的假实现。
+    /// 同 from_providers，模型实现由调用方给的造法提供：测试可以给一个现成的
+    /// 假实现（闭包直接当造法，见 ProviderFactory）。
     ///
     /// 每个 ProviderInfo 的模型映射到同一份 ProviderConfig 模板；模型名按 API
     /// 使用的规范名去重；同名模型来自多个端点时拒绝构建，避免静默覆盖。
     pub fn from_providers_with(
         providers: Vec<(ProviderConfig, ProviderInfo)>,
         default_model: String,
-        build: ProviderBuilder,
+        factory: Arc<dyn ProviderFactory>,
     ) -> Result<Self, String> {
         let mut entries: HashMap<String, ModelEntry> = HashMap::new();
         let mut fallback_key = None;
@@ -87,7 +87,7 @@ impl ModelRegistry {
             entries,
             default_model,
             fallback_key,
-            build,
+            factory,
         })
     }
 
@@ -122,7 +122,7 @@ impl ModelRegistry {
             .config
             .clone()
             .for_turn(entry.model.clone(), temperature, thinking);
-        Ok((entry.model.clone(), (self.build)(&config)))
+        Ok((entry.model.clone(), self.factory.build(&config)))
     }
 
     /// 回退链：default_model 命中 → 否则第一个注册模型（顺序稳定）
