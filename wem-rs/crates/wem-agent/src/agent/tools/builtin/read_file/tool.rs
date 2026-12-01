@@ -109,10 +109,6 @@ impl Tool for FileRead {
         }
     }
 
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        true
-    }
-
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: FileReadArgs = match parse_tool_args(args) {
             Ok(a) => a,

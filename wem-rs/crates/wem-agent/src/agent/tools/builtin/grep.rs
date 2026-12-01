@@ -74,10 +74,6 @@ impl Tool for Grep {
         let n = result.content.lines().filter(|l| l.contains(':')).count();
         format!("grep {pattern}：{n} 处命中")
     }
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        true
-    }
-
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: GrepArgs = match parse_tool_args(args) {
             Ok(a) => a,

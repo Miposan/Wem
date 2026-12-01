@@ -22,7 +22,7 @@ use crate::agent::source_id::SourceId;
 /// 工具执行形态。普通工具没有路径/命令事实；文件和命令工具在注册入口
 /// 由类型约束强制交出对应事实面。
 #[derive(Clone)]
-pub enum ToolHandler {
+pub(crate) enum ToolHandler {
     Plain(Arc<dyn Tool>),
     Fs(Arc<dyn FsTool>),
     Shell(Arc<dyn ShellTool>),
@@ -40,23 +40,23 @@ impl ToolHandler {
 
 /// 一个 operation 的注册条目：归属来源、执行形态、安装来源和统一规格。
 #[derive(Clone)]
-pub struct ToolEntry {
+pub(crate) struct ToolEntry {
     /// 归属来源。运行时注入的协议操作不属于任何来源，因此这里可以为空。
-    pub source: Option<SourceId>,
-    pub handler: ToolHandler,
-    pub origin: ToolOrigin,
+    pub(crate) source: Option<SourceId>,
+    pub(crate) handler: ToolHandler,
+    pub(crate) origin: ToolOrigin,
     /// 外部来源给出的静态风险提示；只作为检查引擎输入。
-    pub provider_verdict: Option<ToolVerdict>,
+    pub(crate) provider_verdict: Option<ToolVerdict>,
     /// 注册时生成一次的统一规格，目录、披露和执行声明共用。
-    pub spec: ToolSpec,
+    pub(crate) spec: ToolSpec,
 }
 
 impl ToolEntry {
-    pub fn tool(&self) -> &dyn Tool {
+    pub(crate) fn tool(&self) -> &dyn Tool {
         self.handler.tool()
     }
 
-    pub fn path_targets(
+    pub(crate) fn path_targets(
         &self,
         args: &serde_json::Value,
         working_dir: &std::path::Path,
@@ -67,14 +67,14 @@ impl ToolEntry {
         }
     }
 
-    pub fn command_target(&self, args: &serde_json::Value) -> Option<String> {
+    pub(crate) fn command_target(&self, args: &serde_json::Value) -> Option<String> {
         match &self.handler {
             ToolHandler::Shell(tool) => tool.command_target(args),
             ToolHandler::Plain(_) | ToolHandler::Fs(_) => None,
         }
     }
 
-    pub fn provider_verdict(&self) -> Option<&ToolVerdict> {
+    pub(crate) fn provider_verdict(&self) -> Option<&ToolVerdict> {
         self.provider_verdict.as_ref()
     }
 }
@@ -447,7 +447,7 @@ impl ToolRegistry {
     // ─── 三个注册入口：能力面的存在性由签名保证 ─────────────────
 
     /// 注册到指定应用的普通 operation。
-    pub fn register_in(&self, source: SourceId, tool: Arc<dyn Tool>) {
+    pub(crate) fn register_in(&self, source: SourceId, tool: Arc<dyn Tool>) {
         self.insert(
             Some(source),
             ToolHandler::Plain(tool),
@@ -457,16 +457,16 @@ impl ToolRegistry {
     }
 
     /// 注册运行时原生协议操作。操作会进入模型工具面，但不属于任何来源。
-    pub fn register_runtime(&self, tool: Arc<dyn Tool>) {
+    pub(crate) fn register_runtime(&self, tool: Arc<dyn Tool>) {
         self.insert(None, ToolHandler::Plain(tool), ToolOrigin::Runtime, None);
     }
 
     /// 文件系工具：必须实现 FsTool（交出要碰的路径，危险路径检查靠它）
-    pub fn register_fs<T: FsTool + 'static>(&self, tool: T) {
+    pub(crate) fn register_fs<T: FsTool + 'static>(&self, tool: T) {
         self.register_fs_in(SourceId::builtin("filesystem"), tool);
     }
 
-    pub fn register_fs_in<T: FsTool + 'static>(&self, source: SourceId, tool: T) {
+    pub(crate) fn register_fs_in<T: FsTool + 'static>(&self, source: SourceId, tool: T) {
         let tool = Arc::new(tool) as Arc<dyn FsTool>;
         self.insert(
             Some(source),
@@ -478,11 +478,11 @@ impl ToolRegistry {
 
     /// shell 工具：必须实现 ShellTool（交出命令——危险判定由执行链
     /// 从命令查识别器，不需要工具自带方法）
-    pub fn register_shell<T: ShellTool + 'static>(&self, tool: T) {
+    pub(crate) fn register_shell<T: ShellTool + 'static>(&self, tool: T) {
         self.register_shell_in(SourceId::builtin("shell"), tool);
     }
 
-    pub fn register_shell_in<T: ShellTool + 'static>(&self, source: SourceId, tool: T) {
+    pub(crate) fn register_shell_in<T: ShellTool + 'static>(&self, source: SourceId, tool: T) {
         let tool = Arc::new(tool) as Arc<dyn ShellTool>;
         self.insert(
             Some(source),
@@ -493,7 +493,7 @@ impl ToolRegistry {
     }
 
     /// 注册 MCP 工具。同名 server 的旧集合会先移除，形成一次原子替换。
-    pub fn replace_mcp_tools(
+    pub(crate) fn replace_mcp_tools(
         &self,
         server: &str,
         tools: Vec<Arc<dyn Tool>>,
@@ -591,7 +591,7 @@ impl ToolRegistry {
         self.changed();
     }
 
-    pub fn get(&self, name: &str) -> Option<ToolEntry> {
+    pub(crate) fn get(&self, name: &str) -> Option<ToolEntry> {
         self.state
             .read()
             .unwrap_or_else(|e| e.into_inner())

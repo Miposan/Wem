@@ -16,8 +16,12 @@ use super::spec::ToolSpec;
 
 /// 所有 Agent 工具的基座。身份方法（name/description/input_schema）给模型看，
 /// summary 给人看（无默认实现，每个工具必须写），其余可选方法全部保守默认。
+///
+/// 只在 crate 内可见：crate 外（daemon、客户端）拿到的是注册表与规格
+///（ToolRegistry / ToolSpec），拿不到工具本体，也就没有「绕过执行门直接调
+/// 本体」这条路。crate 内靠 execute 的上下文兜（见 ToolContext::clearance）
 #[async_trait]
-pub trait Tool: Send + Sync {
+pub(crate) trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn input_schema(&self) -> serde_json::Value;
@@ -41,17 +45,13 @@ pub trait Tool: Send + Sync {
     /// 可长可短：一句话为主，apply_patch 可带多行统计。
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String;
 
-    /// 并发判据：默认不并行，只读工具自己写 true
-    fn is_concurrency_safe(&self, _args: &serde_json::Value) -> bool {
-        false
-    }
     /// 语义校验（可选增强）：schema 管不了的检查，权限判定之前跑
     fn validate_input(&self, _args: &serde_json::Value) -> Result<(), String> {
         Ok(())
     }
 
     /// 执行本体。只经执行门（runtime 的 tool_gate）调用：上下文里带着权限引擎
-    /// 签发的放行凭据，构造不出上下文就调不动它——绕过权限门跑工具编译不过
+    /// 签发的放行凭据，构造不出上下文就调不动它
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult;
 }
 
@@ -64,7 +64,7 @@ pub trait Tool: Send + Sync {
 /// 归一化不做成独立的 normalize(&mut args) 步骤——每个工具的路径字段位置
 /// 不同（read_file 在 path 字段、apply_patch 嵌在补丁正文里），通用默认
 /// 实现写不出来。
-pub trait FsTool: Tool {
+pub(crate) trait FsTool: Tool {
     /// 本次调用要碰的全部路径，已按会话工作目录解析为绝对路径
     fn path_targets(&self, args: &serde_json::Value, working_dir: &std::path::Path)
     -> Vec<PathBuf>;
@@ -72,7 +72,7 @@ pub trait FsTool: Tool {
 
 /// shell 工具的能力面：交出命令（供规则匹配与危险识别——判定阶段拿到
 /// 命令后查危险识别器，verdict 因此不需要是工具的方法）
-pub trait ShellTool: Tool {
+pub(crate) trait ShellTool: Tool {
     fn command_target(&self, args: &serde_json::Value) -> Option<String>;
 }
 

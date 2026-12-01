@@ -42,10 +42,6 @@ impl Tool for SourceList {
         }
     }
 
-    fn is_concurrency_safe(&self, _: &Value) -> bool {
-        true
-    }
-
     async fn execute(&self, _args: Value, ctx: &ToolContext) -> ToolResult {
         let sources = ctx
             .resources

@@ -5,9 +5,9 @@
 //! 1 判定 — judge_calls + apply_pre_hooks：参数解析与语义校验 → 抽能力事实
 //!   （文件路径 / 命令）→ PermissionEngine 判决 → 并入 PreToolUse 钩子的结论。
 //!   放行时由权限引擎签发 Clearance（放行凭据）。
-//! 2 调度 — run_auto + run_asking：能并发的并成一批（上限 MAX_TOOL_CONCURRENCY），
-//!   写类工具串行；要用户点头的走审批通道（窗口 120s，取消 / 超时 / 断线一律
-//!   按拒绝）。
+//! 2 调度 — run_parallel + run_asking：一批调用全部进并行池（上限
+//!   MAX_TOOL_CONCURRENCY），只有同批内声明同一路径的那些按声明顺序串行；
+//!   要用户点头的走审批通道（窗口 120s，取消 / 超时 / 断线一律按拒绝）。
 //! 3 执行 — run_cleared：唯一调用工具本体的地方——panic 隔离、PostToolUse 钩子、
 //!   超大结果落盘、界面摘要都在这里收口。
 //! 4 审计 — record_audits：每个调用一条结构化日志（工具、来源 agent、放没放行、
@@ -16,7 +16,9 @@
 //!
 //! 不变量：执行必须先拿到 Clearance。它是执行上下文（ToolContext）的构造前提，
 //! 而 Clearance 的构造函数只在权限域里可见——绕过本模块跑工具，编译不过。
-//! 行为面由 tests 的 denied_calls_never_reach_the_tool_body 钉住。
+//! 工具本体（Tool trait）只在 crate 内可见：crate 外拿到的只是注册表与规格，
+//! 连调 execute 的名字都没有；crate 内靠 Clearance 兜。行为面由 tests 的
+//! denied_calls_never_reach_the_tool_body 钉住。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -95,11 +97,8 @@ impl ToolCallOutcome {
 
 /// 一次调用判定的去向。能不能跑只在这里出结论，执行阶段照着它走
 enum Scheduled<'a> {
-    /// 过了权限门：可以执行。能不能和别人同时跑，决定它进并发批还是排队
-    Cleared {
-        cleared: ClearedCall<'a>,
-        concurrency_safe: bool,
-    },
+    /// 过了权限门：可以执行（默认与同批的其他调用并行，见 run_parallel）
+    Cleared { cleared: ClearedCall<'a> },
     /// 要先问用户（审批通过后才换成 ClearedCall）
     Ask { call: CandidateCall<'a> },
     /// 不执行，带一句回灌模型的话
@@ -175,6 +174,15 @@ fn usage_hint_for(tool_set: &AgentToolSet, name: &str) -> String {
         .get(name)
         .map(|entry| crate::agent::tools::args::usage_hint(entry.tool()))
         .unwrap_or_default()
+}
+
+/// 两条调用是否声明了同一个路径。同批里相交的那些按声明顺序串行（见
+/// run_parallel）：后一条的写不能把前一条的改动盖掉，读也要看得见先前的写
+fn shares_a_path(a: &ClearedCall<'_>, b: &ClearedCall<'_>) -> bool {
+    a.footprint
+        .paths
+        .iter()
+        .any(|path| b.footprint.paths.contains(path))
 }
 
 /// 被拒绝、工具不存在、参数无效的调用各回一条结果。名字写错时附最近邻的建议：
@@ -458,7 +466,6 @@ impl AgentLoop {
             }
             // 引擎已放行：凭据就在判决里，调用当场换成可执行的形态
             if let Decision::Allow { clearance, .. } = decision {
-                let concurrency_safe = entry.tool().is_concurrency_safe(&args);
                 scheduled.push(Scheduled::Cleared {
                     cleared: ClearedCall {
                         clearance,
@@ -468,7 +475,6 @@ impl AgentLoop {
                         note,
                         footprint,
                     },
-                    concurrency_safe,
                 });
                 continue;
             }
@@ -496,7 +502,7 @@ impl AgentLoop {
         session_id: &str,
     ) -> Vec<ToolCallOutcome> {
         let mut results = self
-            .run_auto(scheduled, tool_set, working_dir, session_id)
+            .run_parallel(scheduled, tool_set, working_dir, session_id)
             .await;
         results.extend(refusal_outcomes(scheduled, tool_set));
         self.run_asking(scheduled, tool_set, working_dir, session_id, &mut results)
@@ -506,69 +512,81 @@ impl AgentLoop {
         results
     }
 
-    /// 第二步的并发面：连续的「可以和别人同时跑」并成一批并发，其余各自串行。
+    /// 第二步的调度面：一批调用全部进并行池（上限 MAX_TOOL_CONCURRENCY）。
+    ///
+    /// 只有两种调用不跟着跑：要用户点头的（run_asking 里按序问），以及同批内
+    /// 声明了同一路径的那些——它们按声明顺序串成一条链。后者是自动规则，不是
+    /// 工具参数：两条写同一文件的调用并行起来，后一条的正文会把前一条的改动盖掉，
+    /// 谁先落盘全看调度运气。读与写同路径也串行，读因此能看到先前的写。
+    ///
     /// 取消到达时收下已就绪的结果，未完成的不再等，剩下的由收尾补「已取消」
-    async fn run_auto(
+    async fn run_parallel(
         &self,
         scheduled: &[Scheduled<'_>],
         tool_set: &AgentToolSet,
         working_dir: &std::path::Path,
         session_id: &str,
     ) -> Vec<ToolCallOutcome> {
-        let auto: Vec<(&ClearedCall<'_>, bool)> = scheduled
+        let cleared: Vec<&ClearedCall<'_>> = scheduled
             .iter()
             .filter_map(|item| match item {
-                Scheduled::Cleared {
-                    cleared,
-                    concurrency_safe,
-                } => Some((cleared, *concurrency_safe)),
+                Scheduled::Cleared { cleared } => Some(cleared),
                 _ => None,
             })
             .collect();
-        let mut results = Vec::new();
-        let mut rest = auto.as_slice();
-        while let [(cleared, concurrency_safe), tail @ ..] = rest {
-            if !*concurrency_safe {
-                // 写类工具串行，避免互相踩；取消后不再启动新的
-                if self.cancel.is_cancelled() {
-                    break;
+
+        // 路径相交的调用串成一条链：后面的等前面的那条结束。释放凭据用 oneshot
+        // 的发送端表示——它随先者的 future 结束（或被丢弃）一起失效，后来者拿到
+        // Err 就往下走，取消时不会有谁挂在一条永远不来的信号上
+        let mut releases: Vec<Vec<tokio::sync::oneshot::Sender<()>>> =
+            cleared.iter().map(|_| Vec::new()).collect();
+        let mut waits: Vec<Vec<tokio::sync::oneshot::Receiver<()>>> =
+            cleared.iter().map(|_| Vec::new()).collect();
+        for (later, call) in cleared.iter().enumerate() {
+            for (earlier, other) in cleared[..later].iter().enumerate() {
+                if shares_a_path(other, call) {
+                    let (release, wait) = tokio::sync::oneshot::channel();
+                    releases[earlier].push(release);
+                    waits[later].push(wait);
                 }
-                results.push(
-                    self.run_cleared(cleared, tool_set, working_dir, session_id)
-                        .await,
-                );
-                rest = tail;
-                continue;
             }
-            let batch_end = tail
-                .iter()
-                .position(|(_, safe)| !safe)
-                .unwrap_or(tail.len());
-            let (batch, remaining) = rest.split_at(batch_end + 1);
-            rest = remaining;
-            let futs: Vec<_> = batch
-                .iter()
-                .map(|(cleared, _)| self.run_cleared(cleared, tool_set, working_dir, session_id))
-                .collect();
-            // 并发批与取消赛跑。MCP 与网络类工具自己不看取消，这是它们唯一的可中断出口。
-            // buffer_unordered 保持既有的并发上限
-            let mut stream = futures::stream::iter(futs).buffer_unordered(MAX_TOOL_CONCURRENCY);
-            let cancelled = loop {
-                tokio::select! {
-                    biased;
-                    _ = self.cancel.cancelled() => break true,
-                    outcome = stream.next() => match outcome {
-                        Some(outcome) => results.push(outcome),
-                        None => break false,
-                    },
+        }
+
+        let futs: Vec<_> = cleared
+            .iter()
+            .enumerate()
+            .map(|(index, cleared)| {
+                let holds = std::mem::take(&mut releases[index]);
+                let gates = std::mem::take(&mut waits[index]);
+                async move {
+                    // 凭据活到本次调用结束：链上的后来者据此才开始
+                    let _holds = holds;
+                    for gate in gates {
+                        let _ = gate.await;
+                    }
+                    self.run_cleared(cleared, tool_set, working_dir, session_id)
+                        .await
                 }
-            };
-            if cancelled {
-                // 收下已就绪的结果，不阻塞；未完成的随流丢弃，IO 中的 future 放开即释放
-                while let Some(Some(outcome)) = stream.next().now_or_never() {
-                    results.push(outcome);
-                }
-                break;
+            })
+            .collect();
+
+        let mut results = Vec::new();
+        // 与取消赛跑。MCP 与网络类工具自己不看取消，这是它们唯一的可中断出口
+        let mut stream = futures::stream::iter(futs).buffer_unordered(MAX_TOOL_CONCURRENCY);
+        let cancelled = loop {
+            tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => break true,
+                outcome = stream.next() => match outcome {
+                    Some(outcome) => results.push(outcome),
+                    None => break false,
+                },
+            }
+        };
+        if cancelled {
+            // 收下已就绪的结果，不阻塞；未完成的随流丢弃，IO 中的 future 放开即释放
+            while let Some(Some(outcome)) = stream.next().now_or_never() {
+                results.push(outcome);
             }
         }
         results
@@ -1124,9 +1142,9 @@ mod tests {
     use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
     use crate::agent::runtime::{AgentConfig, AgentRuntime, ExecutionResources, RuntimeDeps};
     use crate::agent::stats::AgentStats;
+    use crate::agent::tools::registry::ToolHandler;
     use crate::agent::tools::{
-        FsTool, HistoryQuery, HistorySearchHit, Outcome, ShellTool, Tool, ToolHandler,
-        ToolRegistry, ToolRole,
+        FsTool, HistoryQuery, HistorySearchHit, Outcome, ShellTool, Tool, ToolRegistry, ToolRole,
     };
     use wem_provider::ModelRegistry;
 
@@ -1215,11 +1233,19 @@ mod tests {
         }
     }
 
+    fn pending_with_args(id: &str, name: &str, args: serde_json::Value) -> PendingToolCall {
+        PendingToolCall {
+            args_json: args.to_string(),
+            ..pending(id, name)
+        }
+    }
+
     /// 最小执行门夹具：deps 全用空实现，只有工具箱与权限引擎由用例给。
     /// 不真起 provider / 执行服务——execute_tools 用不到它们
     async fn gate_fixture(
         registry: Arc<ToolRegistry>,
         engine: PermissionEngine,
+        working_dir: &std::path::Path,
     ) -> (AgentLoop, AgentToolSet) {
         crate::tests::init_test_data_root();
         let deps = RuntimeDeps {
@@ -1235,7 +1261,10 @@ mod tests {
             history: Arc::new(NoHistory),
         };
         let mut runtime = AgentRuntime::new(
-            AgentConfig::default(),
+            AgentConfig {
+                working_dir: working_dir.to_path_buf(),
+                ..AgentConfig::default()
+            },
             &ContextPolicy::default(),
             Vec::new(),
             tokio_util::sync::CancellationToken::new(),
@@ -1266,8 +1295,9 @@ mod tests {
 
     /// 会改文件或起进程的工具，执行必须先过权限门。
     ///
-    /// 两级防线。类型面：执行上下文要求权限引擎签发的 Clearance，而它的构造
-    /// 函数只在权限域里可见——绕过本模块跑工具，编译不过。行为面：这条用例把
+    /// 两级防线。类型面：工具本体只在 crate 内可见，执行上下文又要求权限引擎
+    /// 签发的 Clearance，而它的构造函数只在权限域里可见——绕过本模块跑工具，
+    /// 编译不过。行为面：这条用例把
     /// 两个探针（一个交路径、一个交命令）装进注册表，给它们配 deny 规则，整批
     /// 走唯一入口 execute_tools，断言工具本体一次都没跑。两条缺一不可：类型面
     /// 管不到「拿到凭据后再自己调本体」，行为面管不到「另开一条执行路径」
@@ -1299,8 +1329,13 @@ mod tests {
         let mut rules = RuleSet::default();
         rules.add_session(RuleValue::tool("probe_write"), Behavior::Deny);
         rules.add_session(RuleValue::tool("probe_shell"), Behavior::Deny);
-        let (agent_loop, tool_set) =
-            gate_fixture(registry, PermissionEngine::with_rules(rules, false)).await;
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let (agent_loop, tool_set) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(rules, false),
+            dir.path(),
+        )
+        .await;
 
         let calls = vec![
             pending("call-write", "probe_write"),
@@ -1348,6 +1383,109 @@ mod tests {
     }
 
     // ─── 未知工具名纠错 ───────────────────────────────────────
+
+    /// 一批调用默认并行：四条命令各自先落下标记文件，再等最后一条的标记出现，
+    /// 等不到就打印 blocked。并行时四份标记几乎同时到位，串行时第一条只能干等
+    /// 到自己的截止时间——判定看的是结果内容，不靠墙上时钟排序
+    #[tokio::test]
+    async fn a_batch_of_read_only_commands_runs_in_parallel() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let registry = Arc::new(ToolRegistry::new());
+        let (agent_loop, tool_set) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(RuleSet::default(), false),
+            dir.path(),
+        )
+        .await;
+
+        let barrier = |index: usize| {
+            format!(
+                "$deadline = (Get-Date).AddSeconds(4); \
+                 New-Item -ItemType File 'barrier-{index}' -Force | Out-Null; \
+                 while (-not (Test-Path 'barrier-4')) {{ \
+                   if ((Get-Date) -gt $deadline) {{ 'blocked'; exit 0 }}; \
+                   Start-Sleep -Milliseconds 50 }}; 'ok'"
+            )
+        };
+        let calls: Vec<PendingToolCall> = (1..=4)
+            .map(|index| {
+                pending_with_args(
+                    &format!("call-{index}"),
+                    "shell_exec",
+                    serde_json::json!({
+                        "command": barrier(index),
+                        "description": format!("并行探针 {index}"),
+                    }),
+                )
+            })
+            .collect();
+
+        let outcomes = agent_loop
+            .execute_tools(&calls, "test-session", &tool_set)
+            .await;
+
+        let blocked: Vec<&str> = outcomes
+            .iter()
+            .filter(|outcome| outcome.result.content.contains("blocked"))
+            .map(|outcome| outcome.id.as_str())
+            .collect();
+        assert!(blocked.is_empty(), "这些调用没能并行跑：{blocked:?}");
+        for outcome in &outcomes {
+            assert!(
+                outcome.result.content.contains("ok"),
+                "{}: {}",
+                outcome.id,
+                outcome.result.content
+            );
+        }
+    }
+
+    /// 同批里声明同一路径的调用按声明顺序串行：写在读之前，读看得见刚写下的内容。
+    /// 这条规则是调度层的自动判定（看工具交出的路径事实），不是工具参数
+    #[tokio::test]
+    async fn a_batch_sharing_a_path_runs_in_declaration_order() {
+        let dir = tempfile::tempdir().expect("系统临时目录不可用");
+        let registry = Arc::new(ToolRegistry::new());
+        let (agent_loop, tool_set) = gate_fixture(
+            registry,
+            PermissionEngine::with_rules(RuleSet::default(), false),
+            dir.path(),
+        )
+        .await;
+
+        let calls = vec![
+            pending_with_args(
+                "call-write",
+                "write_file",
+                serde_json::json!({"path": "shared.txt", "content": "from-write"}),
+            ),
+            pending_with_args(
+                "call-read",
+                "read_file",
+                serde_json::json!({"path": "shared.txt"}),
+            ),
+        ];
+        let outcomes = agent_loop
+            .execute_tools(&calls, "test-session", &tool_set)
+            .await;
+
+        let by_id = |id: &str| {
+            outcomes
+                .iter()
+                .find(|outcome| outcome.id == id)
+                .unwrap_or_else(|| panic!("调用 {id} 没有配对的结果"))
+        };
+        assert!(
+            !by_id("call-write").result.is_error(),
+            "写应当成功：{}",
+            by_id("call-write").result.content
+        );
+        assert!(
+            by_id("call-read").result.content.contains("from-write"),
+            "读应看到刚才那次写：{}",
+            by_id("call-read").result.content
+        );
+    }
 
     /// 短名 → 最近的完整名；差太远的名字不瞎猜
     #[test]

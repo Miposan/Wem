@@ -289,6 +289,7 @@ mod tests {
     use super::*;
     use crate::agent::tools::Outcome;
     use crate::agent::tools::builtin::shell_exec::tool::ShellExec;
+    use crate::agent::tools::builtin::task_output::TaskOutput;
     use crate::agent::tools::layer::interface::Tool;
 
     /// 非零退出不丢输出：stdout 与 stderr 都在，结论是末尾一行退出码。
@@ -421,9 +422,10 @@ mod tests {
         );
     }
 
-    /// 终端流里的颜色码不留在结果里：同样的字节走管道原样带出，走 PTY 被洗掉
+    /// 终端流里的颜色码不留在结果里：PTY 路径边读边洗，普通路径在文本视图洗——
+    /// 同样的字节走哪条路，进模型的都是纯文本
     #[tokio::test]
-    async fn pty_output_has_no_ansi_escapes() {
+    async fn output_has_no_ansi_escapes_on_either_path() {
         let _serial = pty_serial().await;
         let command = "$e = [char]27; Write-Output \"$e[31mred$e[0m plain\"";
 
@@ -446,11 +448,99 @@ mod tests {
             "description": "颜色探针",
         }))
         .await;
+        assert!(piped.content.contains("red"), "{}", piped.content);
         assert!(
-            piped.content.contains('\u{1b}'),
-            "普通路径原样带回（对照组）：{}",
+            !piped.content.contains('\u{1b}'),
+            "普通路径同样洗掉转义：{}",
             piped.content
         );
+    }
+
+    /// 后台命令：进模型的两条路（进度通知、task_output）都不带转义，落盘文件
+    /// 保留原始字节——人回看日志要的是原文。颜色码与 OSC 标题设置都要洗掉。
+    ///
+    /// 每条断言都挂在可观察的事件上而不是时钟上：进度通知以落盘为前提（见
+    /// OutputState::progress_if_new），所以等到带末行标记的那条通知，文件里就
+    /// 一定有全部三行，读一次即可。不拿完成通知当依据：进程退出后的管道排空
+    /// 窗口只有 2 秒，满载时会丢尾巴
+    #[tokio::test]
+    async fn background_output_is_cleaned_for_the_model_and_kept_raw_on_disk() {
+        crate::tests::init_test_data_root();
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let mut notices = ctx
+            .resources
+            .tasks
+            .take_receiver()
+            .await
+            .expect("通道未被取走");
+        let command = if cfg!(target_os = "windows") {
+            "$e = [char]27; Write-Output \"$($e)[31mred$($e)[0m\"; \
+             Write-Output \"$($e)]0;title$([char]7)\"; Write-Output done; \
+             Start-Sleep -Seconds 30"
+        } else {
+            "printf '\\033[31mred\\033[0m\\n\\033]0;title\\007\\ndone\\n'; sleep 30"
+        };
+        let invocation = super::super::args::parse_invocation(serde_json::json!({
+            "command": command,
+            "description": "转义探针",
+            "run_in_background": true,
+            "report_every_secs": 1,
+        }))
+        .expect("用例给的参数必须能解析");
+        let out = execute_invocation(invocation, &ctx).await;
+        assert!(out.content.contains("Background task"), "{out:?}");
+        // 出生即登记，本上下文里只有这一条任务
+        let task = ctx.resources.tasks.list_for_agent(&ctx.ident.agent_id)[0].clone();
+
+        // 等到带末行标记的进度通知：三行都已落盘（报进度以落盘为前提）
+        let progress = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                let notice = notices.recv().await.expect("通道应保持打开");
+                if matches!(
+                    notice.source,
+                    crate::agent::inbox::InboundSource::TaskProgress { .. }
+                ) && notice.text.contains("done")
+                {
+                    return notice;
+                }
+            }
+        })
+        .await
+        .expect("带 report_every_secs 的后台任务应在输出落盘后报进度");
+        assert!(
+            !progress.text.contains('\u{1b}') && !progress.text.contains('\u{7}'),
+            "进模型的进度通知不带转义: {:?}",
+            progress.text
+        );
+
+        // 通知发出即可读到：此刻读文件，原始字节必须都在，不用等
+        let raw = task
+            .output
+            .as_ref()
+            .expect("后台命令有输出源")
+            .read(None)
+            .await
+            .expect("进度已报，文件必有内容");
+        assert!(
+            raw.contains("\u{1b}[31mred\u{1b}[0m") && raw.contains("\u{1b}]0;title\u{7}"),
+            "落盘保留原始字节: {raw:?}"
+        );
+
+        // task_output 读同一个文件交给模型：洗过的文本，只剩文字
+        let read = TaskOutput::default()
+            .execute(serde_json::json!({"task_ids": [task.id]}), &ctx)
+            .await;
+        assert!(read.content.contains("red"), "{}", read.content);
+        assert!(
+            !read.content.contains('\u{1b}') && !read.content.contains('\u{7}'),
+            "task_output 进模型不带转义: {:?}",
+            read.content
+        );
+
+        // 收尾：不必等 sleep 跑完
+        if let Some(stop) = &task.stop {
+            stop.stop().await;
+        }
     }
 
     /// 后台 PTY 的终态跟子进程退出走，不跟读端 EOF 走。平台可能晚发

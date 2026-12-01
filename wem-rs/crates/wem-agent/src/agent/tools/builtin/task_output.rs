@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::agent::shell::TerminalCleaner;
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
@@ -96,10 +97,6 @@ impl Tool for TaskOutput {
         }
     }
 
-    fn is_concurrency_safe(&self, _: &Value) -> bool {
-        true
-    }
-
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: TaskOutputArgs = match parse_tool_args(args) {
             Ok(a) => a,
@@ -173,7 +170,9 @@ impl TaskOutput {
                 task.id
             ));
         };
-        let text = output.read(offset).await.unwrap_or_default();
+        // 终端转义洗掉再进模型。PTY 源已边读边洗，再洗是幂等的；后台文件是原始
+        // 字节，在这一步洗。offset 仍按落盘原文的字符数计
+        let text = TerminalCleaner::clean(&output.read(offset).await.unwrap_or_default());
         let suffix = if task.kind.is_background_command() && offset.is_some() {
             // 落盘文件支持续读，报 offset 信息帮模型续读
             "

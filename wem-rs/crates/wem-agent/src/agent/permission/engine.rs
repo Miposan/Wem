@@ -741,6 +741,21 @@ mod tests {
         assert_eq!(suggestions.len(), 1);
     }
 
+    /// 复合命令按段扫：危险命令藏在 && 后面照样询问，合法的复合命令放行
+    #[test]
+    fn compound_command_asks_when_any_segment_is_dangerous() {
+        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
+        let Decision::Ask { message, .. } = eng.check(&call_bash("echo hi && rm -rf /", None))
+        else {
+            panic!("藏在 && 后面的 rm -rf 应询问");
+        };
+        assert!(message.contains("危险命令"), "{message}");
+        assert!(matches!(
+            eng.check(&call_bash("echo hi && echo ok", None)),
+            Decision::Allow { .. }
+        ));
+    }
+
     #[test]
     fn provider_forbid_wins_over_command_confirm() {
         let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);

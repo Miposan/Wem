@@ -49,10 +49,6 @@ impl Tool for TaskList {
         "列出长任务".into()
     }
 
-    fn is_concurrency_safe(&self, _: &Value) -> bool {
-        true
-    }
-
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: TaskListArgs = match parse_tool_args(args) {
             Ok(a) => a,

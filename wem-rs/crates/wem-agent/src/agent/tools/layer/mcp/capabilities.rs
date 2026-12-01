@@ -96,11 +96,6 @@ fn discovered_tool(tool: rmcp::model::Tool) -> DiscoveredTool {
             .as_ref()
             .and_then(|a| a.destructive_hint)
             .unwrap_or(false),
-        read_only: tool
-            .annotations
-            .as_ref()
-            .and_then(|a| a.read_only_hint)
-            .unwrap_or(false),
     }
 }
 
@@ -208,9 +203,6 @@ struct DiscoveredTool {
     /// MCP destructiveHint 注解（由对方填，不可验证）——只用于收严：
     /// 为真则调用前问用户
     destructive: bool,
-    /// MCP readOnlyHint 注解：为真则该工具可并发（只读在并发批里跑，
-    /// 不再一轮里逐个串行等待）
-    read_only: bool,
 }
 
 struct McpTool {
@@ -227,11 +219,6 @@ impl Tool for McpTool {
 
     fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {
         format!("MCP 调用 {}", self.prefixed_name)
-    }
-
-    /// 只读声明可并发（命中并发批，不再逐个串行等待）；缺省按写操作串行
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        self.info.read_only
     }
 
     fn description(&self) -> &str {

@@ -103,10 +103,6 @@ impl Tool for AskUser {
         }
     }
 
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        false
-    }
-
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: AskUserArgs = match parse_tool_args(args) {
             Ok(a) => a,

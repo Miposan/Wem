@@ -35,10 +35,6 @@ impl Tool for CurrentTime {
     fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
         format!("当前时间 {}", result.content)
     }
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        true
-    }
-
     async fn execute(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let now = chrono::Local::now();
         ToolResult::ok(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))

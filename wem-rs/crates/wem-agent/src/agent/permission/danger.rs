@@ -1,11 +1,16 @@
 //! 危险命令识别器 — PermissionEngine 的风险数据表
 //!
-//! 四条约定：
+//! 五条约定：
 //! - 命中只降级成询问（Confirm），不禁止——rm -rf build 和 rm -rf / 在
 //!   识别器眼里是同一条前缀，误报是必然的，误报的代价只能是多问一句
-//! - 不做 shell 解析：命令替换、变量展开、脚本文件里的命令不参与识别，
-//!   绕过面承认；最终拦住的是 deny 规则和危险路径两道防线
-//! - 统一规则：命令小写归一、按空白切 token，再判断程序与能力选项组合
+//! - 不做 shell 解析：变量展开、脚本文件里的命令不参与识别，绕过面承认；
+//!   最终拦住的是 deny 规则和危险路径两道防线
+//! - 复合命令按段扫：整串判一遍，再按引号外的换行与 ; & | ( ) 拆成段各判一遍，
+//!   任一命中即命中——cd x && rm -rf /、$(rm -rf /) 躲不过其中一遍；再起一层
+//!   解释器的段（bash -c、powershell -Command、cmd /c）把脚本拆出来再判，
+//!   bash -c "rm -rf /" 也躲不过。代价是 echo "rm -rf" 这类引述也算命中，仍只是
+//!   多问一句
+//! - 统一规则：小写归一、去引号切词，再判断程序与能力选项组合
 //! - 每条形态带豁免键（allow_key）：用户点「以后都允许」时落的就是它
 
 /// 一条危险形态：判定函数 + 豁免键 + 自测样例
@@ -14,7 +19,8 @@ pub struct DangerPattern {
     pub allow_key: &'static str,
     /// 给用户看的理由（Ask 事件的 message）
     pub reason: &'static str,
-    /// 判定函数：输入小写归一后的 token 序列与原始命令文本
+    /// 判定函数：输入小写归一、去了引号的词序列，以及这一视图的原文
+    ///（整串 = 命令原文；按段 = 该段的词用空格接回）
     matcher: fn(&[String], &str) -> bool,
     /// 自测样例：必须命中
     pub hits: &'static [&'static str],
@@ -215,21 +221,105 @@ pub const PATTERNS: &[DangerPattern] = &[
     },
 ];
 
-/// 命令小写归一 + 按空白切 token
-fn tokenize(command: &str) -> Vec<String> {
-    command
-        .to_lowercase()
-        .split_whitespace()
-        .map(String::from)
-        .collect()
+// ─── 切段与识别 ──────────────────────────────────────────────
+
+/// 把命令切成段：每段是小写归一、去了引号的词。
+///
+/// 词法只求一件事——引号里的操作符是文本，引号外的操作符是边界：空白分词，
+/// 换行与 ; & | ( ) 分段。命令替换 $( )、子壳 ( )、PowerShell 的调用符 & 都落在
+/// 边界上，括号里的命令因此自成一段。反引号一律丢：POSIX 里它包着命令替换，
+/// PowerShell 里它是转义前缀，两种含义下剩下的都是该被看见的词。同引号连写
+///（'' 与 ""）按转义处理，与 shell 改写器同一套约定。不是 shell 解析：heredoc、
+/// 变量展开不在范围内
+fn segment_words(command: &str) -> Vec<Vec<String>> {
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(open) => {
+                // 双引号里反引号转义下一个字符
+                if open == '"' && ch == '`' {
+                    if let Some(escaped) = chars.next() {
+                        word.push(escaped);
+                    }
+                } else if ch == open {
+                    // 同引号连写是转义（'' 与 ""）
+                    if chars.peek() == Some(&open) {
+                        if let Some(escaped) = chars.next() {
+                            word.push(escaped);
+                        }
+                    } else {
+                        quote = None;
+                    }
+                } else {
+                    word.push(ch);
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '`' => {}
+                ';' | '&' | '|' | '(' | ')' | '\n' | '\r' => {
+                    end_word(&mut word, &mut words);
+                    if !words.is_empty() {
+                        segments.push(std::mem::take(&mut words));
+                    }
+                }
+                _ if ch.is_whitespace() => end_word(&mut word, &mut words),
+                _ => word.push(ch),
+            },
+        }
+    }
+    end_word(&mut word, &mut words);
+    if !words.is_empty() {
+        segments.push(words);
+    }
+    segments
 }
 
-/// 识别一条命令：命中返回对应的形态（第一条命中即返回），未命中返回 None
+/// 一个词结束：非空才入列，顺手小写归一
+fn end_word(word: &mut String, words: &mut Vec<String>) {
+    if !word.is_empty() {
+        words.push(std::mem::take(word).to_lowercase());
+    }
+}
+
+/// 识别一条命令：命中返回对应的形态（第一条命中即返回），未命中返回 None。
+///
+/// 看两遍，任一命中即命中：整串（全部词 + 命令原文——管道符、设备路径、
+/// fork 炸弹这些原文级检查只在这一遍有意义）、每个拆出的段（段若是再起一层
+/// 解释器，脚本再拆一遍）
 pub fn assess(command: &str) -> Option<&'static DangerPattern> {
-    let tokens = tokenize(command);
-    PATTERNS
-        .iter()
-        .find(|p| (p.matcher)(&tokens, &command.to_lowercase()))
+    let segments = segment_words(command);
+    let whole: Vec<String> = segments.iter().flatten().cloned().collect();
+    find_hit(&whole, &command.to_lowercase()).or_else(|| {
+        segments.iter().find_map(|segment| {
+            find_hit(segment, &segment.join(" "))
+                .or_else(|| wrapped_script(segment).and_then(assess))
+        })
+    })
+}
+
+/// 段是「再起一层解释器跑一段脚本」时交出那段脚本：sh / bash / zsh / dash / ksh
+/// 的 -c、PowerShell 的 -Command、cmd 的 /c，脚本作为单独一个参数跟在后面。
+/// 别的命令带引号的长参数（git commit -m "..."）不拆——那是文本，不是命令
+fn wrapped_script(words: &[String]) -> Option<&str> {
+    let program = words.first()?;
+    let program = program.strip_suffix(".exe").unwrap_or(program);
+    let flag = match program {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" => "-c",
+        "powershell" | "pwsh" => "-command",
+        "cmd" => "/c",
+        _ => return None,
+    };
+    let index = words.iter().position(|word| word == flag)?;
+    words.get(index + 1).map(String::as_str)
+}
+
+fn find_hit(words: &[String], raw: &str) -> Option<&'static DangerPattern> {
+    PATTERNS.iter().find(|p| (p.matcher)(words, raw))
 }
 
 /// 便捷入口：把命中形态转换成检查引擎使用的 Confirm 结论。
@@ -289,5 +379,41 @@ mod tests {
         assert!(assess("git status").is_none());
         assert!(assess("npm run dev").is_none());
         assert!(assess("echo hello").is_none());
+    }
+
+    /// 复合命令按段扫：危险命令藏在连接符、引号、命令替换后面照样命中；
+    /// 合法的复合命令不因「整串里有个 &&」被整体拒绝，引号里的连接符是文本
+    #[test]
+    fn compound_commands_are_assessed_segment_by_segment() {
+        let buried = [
+            "echo hi && rm -rf /",
+            "echo hi;rm -rf /",
+            "cd /tmp; git push --force",
+            "sleep 1 & rm -rf /",
+            "bash -c \"rm -rf /\"",
+            "powershell -Command \"Remove-Item -Recurse -Force dist\"",
+            "$(rm -rf /)",
+            "`rm -rf /`",
+            "echo x > \"/etc/hosts\"",
+        ];
+        for command in buried {
+            assert!(
+                assess(command).is_some(),
+                "复合命令里的危险段要命中: {command}"
+            );
+        }
+        assert!(assess("echo hi && echo ok").is_none(), "合法复合命令放行");
+        assert!(
+            assess("git commit -m \"rm -rf is dangerous\"").is_none(),
+            "提交说明里的引述不是命令，不拆"
+        );
+        assert!(
+            assess("echo \"a; b\" && echo ok").is_none(),
+            "引号里的连接符是文本，不拆段"
+        );
+        assert!(
+            assess("git commit -m 'fix && polish' ; git status").is_none(),
+            "引述里的操作符不构成危险段"
+        );
     }
 }

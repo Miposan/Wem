@@ -84,7 +84,8 @@ impl BackgroundTicker {
                 tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)).await;
                 let now = std::time::Instant::now();
                 if next_report.is_some_and(|report| now >= report) {
-                    // 有新增输出才报：没动静的任务反复报「还是没动静」只是噪音
+                    // 有新增输出落到磁盘才报：没动静的任务反复报「还是没动静」
+                    // 只是噪音；写盘失败的留痕在 write_error，终态通知会说
                     let tail = output
                         .lock()
                         .await

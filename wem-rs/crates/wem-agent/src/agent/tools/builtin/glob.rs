@@ -53,10 +53,6 @@ impl Tool for Glob {
             format!("glob {pattern}：{n} 个文件")
         }
     }
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        true
-    }
-
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: GlobArgs = match parse_tool_args(args) {
             Ok(a) => a,

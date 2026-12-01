@@ -65,10 +65,6 @@ impl Tool for Timer {
         format!("设定 {secs}s 后唤醒")
     }
 
-    fn is_concurrency_safe(&self, _: &Value) -> bool {
-        true
-    }
-
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: TimerArgs = match parse_tool_args(args) {
             Ok(a) => a,

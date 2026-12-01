@@ -23,9 +23,11 @@ pub use context::{
     AskSink, HistoryQuery, HistoryQuerySource, HistoryRecord, HistorySearchHit, SnapshotSink,
     SourceViewSource, ToolContext, ToolEnv, ToolIdent, ToolResources,
 };
-pub use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
+pub(crate) use interface::{FsTool, ShellTool, Tool};
+pub use interface::{parse_tool_args, schema_for};
 pub use layer::mcp::{McpRegistry, McpServerConfig};
-pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
+pub(crate) use registry::ToolEntry;
+pub use registry::{ToolOrigin, ToolRegistry};
 pub use result::{Outcome, ToolResult, plain_summary};
 pub use spec::{SourceStatus, SourceView, ToolOperationView, ToolSpec};
 pub use tool_surface::{AgentToolSet, ToolRole, is_core_source};

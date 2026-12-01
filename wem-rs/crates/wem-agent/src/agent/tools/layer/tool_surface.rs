@@ -203,7 +203,7 @@ impl AgentToolSet {
         }
     }
 
-    pub fn get(&self, name: &str) -> Option<&ToolEntry> {
+    pub(crate) fn get(&self, name: &str) -> Option<&ToolEntry> {
         self.entries.get(name)
     }
 

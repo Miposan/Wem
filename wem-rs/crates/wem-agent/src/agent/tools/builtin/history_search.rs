@@ -74,10 +74,6 @@ impl Tool for HistorySearch {
         }
     }
 
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        true
-    }
-
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args = match parse_tool_args::<HistorySearchArgs>(args) {
             Ok(args) => args,

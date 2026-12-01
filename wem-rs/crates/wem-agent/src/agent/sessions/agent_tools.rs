@@ -232,10 +232,6 @@ impl Tool for AgentList {
         "列出子 agent".into()
     }
 
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
-        true
-    }
-
     async fn execute(&self, _args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         match self.control.list_agents(&ctx.ident.session_id).await {
             Ok(agents) if agents.is_empty() => ToolResult::ok("No sub agents."),

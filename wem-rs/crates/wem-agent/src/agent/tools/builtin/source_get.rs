@@ -45,10 +45,6 @@ impl Tool for SourceGet {
         format!("查询来源 {id}")
     }
 
-    fn is_concurrency_safe(&self, _: &Value) -> bool {
-        true
-    }
-
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: SourceGetArgs = match parse_tool_args(args) {
             Ok(a) => a,
