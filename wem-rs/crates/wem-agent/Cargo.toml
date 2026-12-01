@@ -69,6 +69,9 @@ uuid = { version = "1", features = ["v4"] }
 # MCP 协议客户端（Model Context Protocol）
 rmcp = { version = "0.8", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 
+# 伪终端（Windows 走 ConPTY、Unix 走原生 pty）：shell_exec 的 pty 模式
+portable-pty = "0.9"
+
 # SSE 流解析（provider 层手动解析 LLM 流式响应）
 eventsource-stream = "0.2.3"
 

@@ -102,7 +102,7 @@ impl BackgroundTicker {
                 }
                 if now >= next_reminder {
                     let tail = output.lock().await.tail_text(PROGRESS_TAIL_CHARS);
-                    registry.notify(Notice::task_progress(
+                    registry.notify(Notice::task_attention(
                         &owner,
                         &task_id,
                         format!(
@@ -161,6 +161,7 @@ mod tests {
             .expect("保底提醒应到达")
             .expect("通道不应关闭");
         assert!(first.text.contains("仍无通知送达"), "{}", first.text);
+        assert!(first.wakes(), "静默保底提醒必须唤醒 agent");
         assert!(
             started.elapsed() >= silence,
             "不该在静默阈值之前提醒：{:?}",

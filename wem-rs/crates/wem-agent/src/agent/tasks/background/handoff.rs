@@ -89,17 +89,18 @@ impl ForegroundHandoff {
     }
 }
 
-pub(super) fn foreground_output(exit_code: Option<i32>, stdout: &str, stderr: &str) -> String {
-    if exit_code.unwrap_or(1) == 0 {
-        stdout.to_string()
-    } else {
-        format!(
-            "exit code {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-            exit_code.unwrap_or(-1),
-            stdout,
-            stderr,
-        )
+/// 前台结果正文：两条流分开捕获，先 stdout 后 stderr 拼成一份——成功失败
+/// 是同一份（退出码为 0 时也带着 stderr 的告警）。退出码不在这里拼：
+/// 前台调用方在正文末尾统一追加一行标记，形状只由它决定
+pub(super) fn foreground_output(stdout: &str, stderr: &str) -> String {
+    let mut content = stdout.to_string();
+    if !stderr.is_empty() {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(stderr);
     }
+    content
 }
 
 #[cfg(test)]

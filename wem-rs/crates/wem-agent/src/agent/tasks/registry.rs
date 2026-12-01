@@ -247,13 +247,16 @@ impl TaskGuard {
 ///
 /// text 只放正文——模型侧的来源前缀（[task …] / [timer] / [sub agent …]）
 /// 由 source.label() 统一生成，生产者不各自拼写；
-/// source 同时决定队列优先级与是否唤醒（见 InboundSource 的 priority / wakes）
+/// source 决定队列优先级与默认的唤醒行为；静默保底提醒显式覆盖唤醒位。
 pub struct Notice {
     /// 通知目标 agent；None 表示主 agent
     pub target_agent_id: Option<String>,
     pub text: String,
     /// 来源：决定模型侧前缀、队列优先级与界面渲染（是否进对话流）
     pub source: crate::agent::inbox::InboundSource,
+    /// 空闲时是否启动一轮。通常与 source 一致；静默保底提醒例外——
+    /// 它仍是任务进度来源，但必须主动唤醒 agent 才能起到兜底作用。
+    wakes: bool,
 }
 
 impl Notice {
@@ -263,6 +266,7 @@ impl Notice {
             target_agent_id: None,
             text,
             source: crate::agent::inbox::InboundSource::User,
+            wakes: true,
         }
     }
 
@@ -275,6 +279,7 @@ impl Notice {
             source: crate::agent::inbox::InboundSource::Task {
                 id: task_id.to_string(),
             },
+            wakes: true,
         }
     }
 
@@ -287,6 +292,7 @@ impl Notice {
                 id: agent_id.to_string(),
                 name,
             },
+            wakes: true,
         }
     }
 
@@ -301,6 +307,22 @@ impl Notice {
             source: crate::agent::inbox::InboundSource::TaskProgress {
                 id: task_id.to_string(),
             },
+            wakes: false,
+        }
+    }
+
+    /// 任务长时间没有进度到达：仍按进度消息记录，但主动唤醒 agent。
+    /// 周期进度若也唤醒，会把任务通知变成自激循环；静默保底提醒每次只隔
+    /// 30 分钟，目的正是让模型发现“任务还活着但可能卡住了”。
+    pub fn task_attention(owner: &str, task_id: &str, text: String) -> Self {
+        Self {
+            target_agent_id: (owner != crate::agent::identity::MAIN_AGENT_ID)
+                .then(|| owner.to_string()),
+            text,
+            source: crate::agent::inbox::InboundSource::TaskProgress {
+                id: task_id.to_string(),
+            },
+            wakes: true,
         }
     }
 
@@ -310,6 +332,7 @@ impl Notice {
             target_agent_id,
             text,
             source: crate::agent::inbox::InboundSource::Timer,
+            wakes: true,
         }
     }
 
@@ -319,7 +342,12 @@ impl Notice {
             target_agent_id,
             text,
             source: crate::agent::inbox::InboundSource::System,
+            wakes: true,
         }
+    }
+
+    pub fn wakes(&self) -> bool {
+        self.wakes
     }
 
     /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份

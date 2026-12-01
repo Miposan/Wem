@@ -31,6 +31,41 @@ const PIPE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2
 /// 排空超时补进输出文件的说明：时间序里要留下「这里以后还可能有字节」的事实
 const DRAIN_TRUNCATED_NOTE: &str = "（进程已退出，剩余输出未取完，已截断）";
 
+// ─── 退出事实 ──────────────────────────────────────────────────
+
+/// 进程退出码。被信号杀死时按 shell 惯例折成 128+信号号（SIGTERM → 143）：
+/// 「拿不到退出码」与「被信号杀死」是两件事，只有后者能给出码，
+/// None 因此只剩「真的没有」一种含义
+fn exit_code_of(status: &std::process::ExitStatus) -> Option<i32> {
+    if let Some(code) = status.code() {
+        return Some(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        return status.signal().map(|signal| 128 + signal);
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+/// 起进程失败时的终态与交回前台的正文。io 的 NotFound（系统里找不到这条命令）
+/// 按 shell 惯例算退出码 127——模型看到的形状与命令真跑起来后返回 127 一致；
+/// 其余 io 错误（权限、资源耗尽）仍是执行失败，不假装有个退出码
+fn spawn_failure(error: &std::io::Error, reason: &str, command: &str) -> (TaskStatus, String) {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        (
+            TaskStatus::Done { exit: Some(127) },
+            format!("command not found: {command}"),
+        )
+    } else {
+        (
+            TaskStatus::Failed(TaskFailureReason::command(reason)),
+            format!("Background command failed: {reason}"),
+        )
+    }
+}
+
 /// Session 私有的后台任务管理器。
 /// 执行体 + 持久层（background_tasks 表）；状态与令牌在本会话登记表
 pub struct BackgroundExecutor {
@@ -311,9 +346,11 @@ impl BackgroundExecutor {
             let mut child = match cmd.spawn() {
                 Ok(child) => child,
                 Err(e) => {
-                    // 起进程就失败：没有管道输出，失败说明直接进文件
+                    // 起进程就失败：没有管道输出，失败说明直接进文件。
+                    // 系统里找不到这条命令时按 shell 惯例给退出码 127（见
+                    // spawn_failure），其余 io 错误算执行失败
                     let reason = format!("spawn failed: {e}");
-                    let failure = TaskFailureReason::command(reason.clone());
+                    let (status, text) = spawn_failure(&e, &reason, &command);
                     let notice = format!("Background task failed: {command}\n\nReason:\n{reason}");
                     if finalizer
                         .settle(
@@ -321,13 +358,13 @@ impl BackgroundExecutor {
                             TaskFinalize {
                                 guard,
                                 foreground: foreground.as_ref(),
-                                status: TaskStatus::Failed(failure.clone()),
-                                output: format!("Background command failed: {reason}"),
+                                status: status.clone(),
+                                output: text,
                                 notice: notice.clone(),
                                 notify_after_waiter_drops: true,
                             },
                             Some(&notice),
-                            Some(PersistedOutcome::from_failure(&failure)),
+                            PersistedOutcome::from_status(&status),
                             true,
                         )
                         .await
@@ -372,7 +409,7 @@ impl BackgroundExecutor {
             tokio::select! {
                 o = async { child.wait().await.map_err(|e| format!("wait failed: {e}")) } => match o {
                     Ok(status) => {
-                        let exit_code = status.code();
+                        let exit_code = exit_code_of(&status);
                         // 前台等待者还在等结果：工具结果就是这次命令的输出，得先
                         // 把管道读到上限（读不到 EOF 就带上已收到的部分）。后台
                         // 路径相反——进程退出即落定，管道交给落定之后去排空
@@ -390,7 +427,7 @@ impl BackgroundExecutor {
                             if foreground.as_ref().is_some_and(|handoff| {
                                 handoff.complete(
                                     direct_status.clone(),
-                                    foreground_output(exit_code, &stdout_text, &stderr_text),
+                                    foreground_output(&stdout_text, &stderr_text),
                                 )
                             }) {
                                 guard.settle(direct_status);
@@ -575,6 +612,21 @@ mod tests {
     /// 随返回值删除——必须绑到变量上活到用例结尾
     fn work_dir() -> tempfile::TempDir {
         tempfile::tempdir().expect("系统临时目录不可用")
+    }
+
+    /// 起进程失败分两类：系统里没有这条命令 → 退出码 127（shell 惯例，
+    /// 模型看到的形状与命令真跑起来返回 127 一致）；其他 io 错误 → 执行失败
+    #[test]
+    fn spawn_failure_reports_127_for_a_missing_command() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let (status, text) = spawn_failure(&missing, "spawn failed: not found", "gh auth status");
+        assert_eq!(text, "command not found: gh auth status");
+        assert!(matches!(status, TaskStatus::Done { exit: Some(127) }));
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let (status, text) = spawn_failure(&denied, "spawn failed: denied", "gh auth status");
+        assert!(matches!(status, TaskStatus::Failed(_)));
+        assert_eq!(text, "Background command failed: spawn failed: denied");
     }
 
     /// 出生通道视角：spawn 登记、完成落定（状态只在登记表一份）

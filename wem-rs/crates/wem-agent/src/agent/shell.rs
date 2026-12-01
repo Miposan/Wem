@@ -117,13 +117,19 @@ impl ShellBackend {
     }
 
     pub(crate) fn command_args(&self, command: &str) -> Vec<String> {
+        self.command_args_with(command, false)
+    }
+
+    fn command_args_with(&self, command: &str, interactive: bool) -> Vec<String> {
         match self.kind {
-            ShellBackendKind::PowerShell => vec![
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-Command".into(),
-                self.prepare(command).script,
-            ],
+            ShellBackendKind::PowerShell => {
+                let mut args = vec!["-NoProfile".into()];
+                if !interactive {
+                    args.push("-NonInteractive".into());
+                }
+                args.extend(["-Command".into(), self.prepare(command).script]);
+                args
+            }
             ShellBackendKind::Cmd => {
                 vec!["/D".into(), "/S".into(), "/C".into(), command.to_string()]
             }
@@ -157,8 +163,8 @@ impl ShellBackend {
              itself, so do not call `task_output` to find out whether it finished.\n\
              Reading its output while it still runs is for a concrete need — it looks hung,\n\
              or you must inspect mid-flight output to decide the next step. For progress set\n\
-             `report_every_secs` (1..=3600, background only): it pushes elapsed time + output\n\
-             tail AND wakes you at that cadence. Every background command additionally has a\n\
+             `report_every_secs` (1..=3600, background only): it queues elapsed time + output\n\
+             tail for your next step. Every background command additionally has a\n\
              fallback reminder — if 30 minutes pass with no notice delivered, you are woken\n\
              once to decide whether to stop it; the reminder never kills the task, and any\n\
              delivered notice resets its clock.\n\
@@ -176,6 +182,11 @@ impl ShellBackend {
                `timer` tool.\n\
              - Dangerous commands trigger a confirmation prompt before running — describe the\n\
                consequences when proposing one.\n\
+             - `pty: true` runs the command attached to a terminal (ConPTY / native pty): use it\n\
+               only when the command needs one (ssh first connect, `gh auth login`). Feed one-off\n\
+               answers with `pty_inputs` (a list of lines, each sent with Enter) — there is no live\n\
+               interaction. Without a terminal many tools refuse, and with one their output carries\n\
+               terminal colour codes; the result is cleaned of escape sequences either way.\n\
              - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out.",
             label = self.label(),
             syntax_hint = self.syntax_hint(),
@@ -187,10 +198,24 @@ impl ShellBackend {
         command: &str,
         working_dir: &std::path::Path,
     ) -> tokio::process::Command {
-        let mut cmd = tokio::process::Command::new(&self.exe);
-        cmd.args(self.command_args(command));
+        let (program, args) = self.program_and_args(command);
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(args);
         cmd.current_dir(working_dir);
         cmd
+    }
+
+    /// 解释器与它的参数。普通路径（tokio::process 的管道）与 PTY 路径共用这一份
+    /// 组装：脚本包装、UTF-8 设定、退出码归一必须一模一样，否则同一条命令在两条
+    /// 路上会给出不同的输出与退出码
+    pub(crate) fn program_and_args(&self, command: &str) -> (String, Vec<String>) {
+        (self.exe.clone(), self.command_args(command))
+    }
+
+    /// PTY 路径需要真实交互能力：PowerShell 的 `-NonInteractive` 会让
+    /// Read-Host 等提示直接失败，与 pty_inputs 的用途冲突。
+    pub(crate) fn program_and_args_for_pty(&self, command: &str) -> (String, Vec<String>) {
+        (self.exe.clone(), self.command_args_with(command, true))
     }
 }
 
@@ -339,6 +364,15 @@ mod tests {
         assert_eq!(backend_for(Some("C:/Tools/bash.exe"), true).label(), "bash");
         assert_eq!(backend_for(Some("pwsh.exe"), false).label(), "PowerShell");
         assert_eq!(backend_for(Some("cmd.exe"), false).label(), "cmd");
+    }
+
+    #[test]
+    fn pty_powershell_keeps_interactive_prompts_available() {
+        let backend = backend_for(Some("powershell"), true);
+        let (_, normal) = backend.program_and_args("Read-Host answer");
+        let (_, pty) = backend.program_and_args_for_pty("Read-Host answer");
+        assert!(normal.iter().any(|arg| arg == "-NonInteractive"));
+        assert!(!pty.iter().any(|arg| arg == "-NonInteractive"));
     }
 
     #[test]

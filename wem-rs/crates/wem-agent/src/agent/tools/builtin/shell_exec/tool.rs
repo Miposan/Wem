@@ -33,7 +33,7 @@ impl Tool for ShellExec {
 
     fn description(&self) -> &str {
         "Execute a shell command and return output; on a long background task set \
-         report_every_secs to be woken with periodic progress — every background \
+         report_every_secs to receive periodic progress — every background \
          command also carries a 30-minute silence reminder"
     }
 
@@ -324,6 +324,8 @@ mod tests {
             "run_in_background",
             "report_every_secs",
             "workdir",
+            "pty",
+            "pty_inputs",
         ] {
             assert!(
                 properties.get(key).is_some(),

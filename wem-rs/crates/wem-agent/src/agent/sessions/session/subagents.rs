@@ -744,9 +744,9 @@ impl Session {
         use crate::agent::inbox::DeliveryTiming;
         // 统一入口投递：忙则入队等边界、空闲则起一轮。不再直插上下文——
         // 直插会落进「tool_use 已落、tool_result 未落」的执行窗口，撞散配对
-        // 空闲时要不要起一轮由来源决定（与主 agent 同一判据）：进度报告
-        // 只入队，不叫醒空闲子 agent
-        let wake = notice.source.wakes();
+        // 与主 agent 同一判据：周期进度只入队；静默保底提醒会叫醒空闲
+        // 子 agent，让它有机会检查或停止卡住的任务
+        let wake = notice.wakes();
         let on_done = Some(self.sub_done_callback(&agent_id));
         // 注入消息统一由 Notice::to_message 构造（与主 agent 投递路径同一份拼写）
         let msg = notice.to_message();
