@@ -596,6 +596,75 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
 }
 
+/// 闲置卸载之后接着聊：会话换出内存，下一条消息把它从库重建。订阅者不断、
+/// 纪元不变，两轮的问答都还在历史里
+#[tokio::test]
+async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
+    use std::time::Duration;
+    use wem_agent::agent::sessions::history::HistoryEntry;
+
+    let (_dir, dir) = work_dir();
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::Text("第一轮答复".into()),
+        Step::Text("第二轮答复".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let mut events = session_events(&hub, &id);
+    let epoch = hub.get_event_sender(&id).unwrap().epoch().to_string();
+
+    hub.start_chat_stream(&id, "第一问".into(), None, None, Vec::new())
+        .await
+        .unwrap();
+    let (_, text, error) = drain_until_settled(&mut events, 15).await;
+    assert!(error.is_none(), "不应有错误: {error:?}");
+    assert!(text.contains("第一轮答复"), "第一轮答复应到达: {text:?}");
+
+    // 第一轮收尾之后会话没有活：闲置门放行，runtime 换出内存
+    assert_eq!(hub.unload_idle_sessions(Duration::ZERO).await, 1);
+    assert!(hub.get_session(&id).is_none(), "会话表不再持有它的 runtime");
+
+    // 再来一句：按需从库重建。订阅者还是卸载前那一个，纪元不变
+    hub.start_chat_stream(&id, "第二问".into(), None, None, Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        hub.get_event_sender(&id).unwrap().epoch(),
+        epoch,
+        "重建认领停泊的通道"
+    );
+    let (_, text, error) = drain_until_settled(&mut events, 15).await;
+    assert!(error.is_none(), "不应有错误: {error:?}");
+    assert!(
+        text.contains("第二轮答复"),
+        "重建之后应从卸载前的订阅继续收到答复: {text:?}"
+    );
+    assert_eq!(provider.call_count(), 2, "两轮各一次模型调用");
+
+    // 历史还在：两问两答都能翻到
+    let page = hub
+        .agent_history(&id, "main", None, 100)
+        .await
+        .expect("历史分页");
+    let texts: Vec<String> = page
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            HistoryEntry::Message { message, .. } => message.text_content().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    for expected in ["第一问", "第一轮答复", "第二问", "第二轮答复"] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "历史里应有 {expected}: {texts:?}"
+        );
+    }
+
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
+}
+
 /// 工具调用全链路：模型吐 read_file 调用 → 真实执行 → 结果回灌 → 模型收尾
 #[tokio::test(flavor = "multi_thread")]
 async fn tool_call_roundtrip_end_to_end() {

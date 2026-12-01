@@ -1,7 +1,8 @@
 //! SessionRegistry — 会话表 + 生命周期 + 装配点 + 全局资源与全局操作
 //!
 //! 本文件是 SessionRegistry 概念里「集合」的那一半，按分栏组织：
-//! - 会话表与生命周期：create / load（惰性装载）/ get / destroy / unload / list
+//! - 会话表与生命周期：create / load（惰性装载）/ get / destroy / unload（显式与
+//!   闲置）/ list，外加卸载后停泊的会话通道
 //! - 装配：构造 SessionDeps 与 Session 私有执行资源
 //! - 全局操作：reload_config / list_models / stats
 //!
@@ -10,26 +11,38 @@
 //! 工具回调路由在 control.rs。设计要点：
 //! - 创建写入 agents 当前状态；列表索引行等首条用户消息才物化
 //! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从消息历史派生
+//! - 闲置：超过 idle_timeout 没人碰、又没有活没做完的会话，由维护循环换出内存；
+//!   通道停泊在这里、订阅不断，下次有人来按需重建并认领
 //! - 崩溃中断：轮次边界不写日志，按消息序列尾部推断
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use dashmap::DashMap;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::Mutex;
 
 use crate::agent::context::{ContextLimits, ContextPolicy};
+use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::config::AgentConfig;
 use crate::agent::settings::AgentSettings;
 use crate::repo::agent_repo::main_agent_key;
 
 use super::catalog::SessionCatalog;
+use super::channels::SessionChannels;
 use super::control::SessionControl;
 use super::session::Session;
 use super::session_deps::SessionDeps;
 use super::types::{ReloadSummary, SessionSummary};
-use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::resources::ExecutionResources;
+
+/// 停泊表的容量。停泊只为还挂着的订阅者存在，正常用法下它就是「一条连接打开过、
+/// 且此刻闲置」的会话数；没有上限的话，一个只订阅不退订的客户端能让它无限长。
+/// 每份停泊通道带着一条实时广播缓冲（256 槽，按整条事件的大小预留）和一个
+/// 补发环（512 条），合计百 KB 出头——128 份封顶在十几 MB。到了上限就不卸载
+///（会话照常驻留），而不是挤掉别人的通道：被挤掉的订阅者会静默失联，宁可
+/// 少省这一份内存
+const PARKED_CHANNELS_LIMIT: usize = 128;
 
 /// SessionRegistry 从全局配置接收的运行参数。
 #[derive(Debug, Clone)]
@@ -73,6 +86,11 @@ pub struct SessionRegistry {
     /// 正在门内做装载 / 卸载 / 销毁事务的 id 数量。退休判定看计数而不是
     /// 门表是否非空——空表是常态，计数归零才代表没有生命周期事务在途。
     gates_active: Arc<std::sync::atomic::AtomicUsize>,
+    /// 卸载后留下的会话通道（事件流 + 元数据），按会话 id。订阅归连接所有，
+    /// 不随 Session 对象消亡：停泊在这里，会话重建时认领（同一个纪元、序号
+    /// 接着走），没人订阅的由维护循环回收。表里的会话一定不在内存里
+    ///（装载的第一步就是把它认领走）
+    parked: DashMap<String, SessionChannels>,
     /// 执行上下文：装配源（create/load 注入 Session）+ 全局操作的数据面
     deps: SessionDeps,
 }
@@ -181,6 +199,7 @@ impl SessionRegistry {
             catalog,
             session_gates: Arc::new(DashMap::new()),
             gates_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            parked: DashMap::new(),
             deps,
         }
     }
@@ -192,9 +211,16 @@ impl SessionRegistry {
         self.catalog.shared_map()
     }
 
-    /// 子 Agent 空闲休眠阈值（热重载共享）。
-    pub fn sub_agent_idle_timeout(&self) -> Arc<std::sync::RwLock<u64>> {
-        self.deps.idle_timeout_secs.clone()
+    /// 空闲多久自动释放内存（热重载共享）：子 Agent 休眠与会话闲置卸载共用
+    /// 这一个数——两件事说的是同一句话「闲着就别占内存」
+    pub fn idle_timeout(&self) -> Duration {
+        Duration::from_secs(
+            *self
+                .deps
+                .idle_timeout_secs
+                .read()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// 全局工具池。MCP 等外部来源运行期刷新时复用同一个句柄。
@@ -224,24 +250,43 @@ impl SessionRegistry {
                 .map_err(|e| format!("保存主 Agent 配置失败：{e}"))?;
         }
         let folder = Session::derive_folder(&config);
-        self.assemble_session(id.clone(), config, folder, Vec::new());
+        self.assemble_session(
+            id.clone(),
+            config,
+            folder,
+            Vec::new(),
+            SessionChannels::fresh(self.new_main_stream(&id)),
+        );
         Ok(id)
     }
 
+    /// 主 Agent 的事件流：带着主 Agent 账本的入口，补发工具事件时回账本取正文
+    fn new_main_stream(&self, session_id: &str) -> AgentEventStream {
+        AgentEventStream::new_with_ledger(
+            session_id,
+            crate::agent::identity::MAIN_AGENT_ID,
+            self.deps
+                .main_agent_message_log(&main_agent_key(session_id), session_id)
+                .tool_call_ledger(),
+        )
+    }
+
     /// 装配会话（create/load 共用）：配置规整后的 AgentConfig + 重放产物 →
-    /// 建 runtime + 起事件转发 + 入表
+    /// 建 runtime + 起事件转发 + 入表。通道随传入的来：新会话是全新的纪元，
+    /// 重建的会话认领停泊的那一份。交回的通道里还剩没被认领的子 Agent 流，
+    /// 由调用方接着交给成员恢复
     fn assemble_session(
         &self,
         id: String,
         config: AgentConfig,
         folder: Option<String>,
         viewed: Vec<crate::agent::ledger::LedgerMessage>,
-    ) {
+        channels: SessionChannels,
+    ) -> SessionChannels {
         let session_cancel = tokio_util::sync::CancellationToken::new();
         let main_agent_id = main_agent_key(&id);
-        // 每个 Session 自己拥有事件和元数据通道；daemon 只能显式订阅。
-        let event_tx = AgentEventStream::new(id.clone(), crate::agent::identity::MAIN_AGENT_ID);
-        let (metadata_tx, _) = broadcast::channel(64);
+        let event_tx = channels.main();
+        let metadata_tx = channels.metadata();
         let execution = Arc::new(ExecutionResources::for_session(
             self.deps.db.clone(),
             id.clone(),
@@ -274,6 +319,7 @@ impl SessionRegistry {
         session.start_task_notifications();
         session.watch_tool_changes();
         self.catalog.insert(id, session);
+        channels
     }
 
     /// 惰性装载：DB 有此会话且不在内存 → 重放消息历史恢复 → 驻留。
@@ -414,7 +460,9 @@ impl SessionRegistry {
             (Vec::new(), Vec::new())
         };
         let folder = stored_folder.unwrap_or_else(|| Session::derive_folder(&config));
-        self.assemble_session(id.to_string(), config, folder, viewed);
+        // 认领放在最后一步：前面任何一步失败时停泊的通道原地没动，订阅者不受影响
+        let channels = self.unpark_channels(id);
+        let channels = self.assemble_session(id.to_string(), config, folder, viewed, channels);
         let Some(session) = self.get_session(id) else {
             return false;
         };
@@ -422,9 +470,21 @@ impl SessionRegistry {
             .execution
             .background
             .restore_history(&background_rows);
-        session.restore_sub_agents(agent_rows);
+        session.restore_sub_agents(agent_rows, channels);
+        // 会话回到了内存：名册可能与卸载前不一样（子 Agent 以休眠态恢复），
+        // 推一次全量让还挂着的订阅者对齐
+        session.signal_metadata();
         tracing::info!("会话 {id} 惰性装载完成");
         true
+    }
+
+    /// 认领停泊的通道；没有（第一次装载，或停泊流已经被回收）就当新会话建。
+    /// 幂等：两种来源对调用方没有差别
+    fn unpark_channels(&self, id: &str) -> SessionChannels {
+        self.parked
+            .remove(id)
+            .map(|(_, channels)| channels)
+            .unwrap_or_else(|| SessionChannels::fresh(self.new_main_stream(id)))
     }
 
     /// 参与某个 id 的会话门。users 在持有 DashMap entry 时递增，与
@@ -484,6 +544,49 @@ impl SessionRegistry {
             .sum()
     }
 
+    /// 闲置回收一轮：闲置满 idle、且此刻可以卸载的会话全部换出内存，返回换出的
+    /// 个数。顺手回收没人订阅的停泊通道。由维护循环调用（watchers）
+    ///
+    /// 门外先粗筛，进门再复查一遍：收集句柄到拿到门之间，这个会话可能刚被人
+    /// 碰过、被别的路径卸掉或销毁。「可以卸载」（没有 Run、没有排队输入、没有
+    /// 在途的写入与没到点的提醒）由卸载自己在写租约下判，这里不重复
+    pub async fn unload_idle_sessions(&self, idle: Duration) -> usize {
+        let mut unloaded = 0;
+        for session in self.catalog.list() {
+            if !session.is_idle_for(idle).await {
+                continue;
+            }
+            let ticket = self.begin_session_gate(&session.id);
+            let _gate = ticket.lock().await;
+            let still_resident = self
+                .get_session(&session.id)
+                .is_some_and(|current| Arc::ptr_eq(&current, &session));
+            if !still_resident || !session.is_idle_for(idle).await || !self.has_parking_slot() {
+                continue;
+            }
+            if self.unload_loaded_session(session.clone()).await {
+                tracing::info!(
+                    session = %session.id,
+                    "会话闲置卸载：runtime 已释放、通道停泊，下次访问时从库重建"
+                );
+                unloaded += 1;
+            }
+        }
+        self.prune_parked_channels();
+        unloaded
+    }
+
+    /// 停泊表还有没有位置（满了就不卸载，见 PARKED_CHANNELS_LIMIT）
+    fn has_parking_slot(&self) -> bool {
+        self.parked.len() < PARKED_CHANNELS_LIMIT
+    }
+
+    /// 回收没人看的停泊通道：停泊只为还挂着的订阅者存在，接收端没了它就没有
+    /// 存在的理由
+    fn prune_parked_channels(&self) {
+        self.parked.retain(|_, channels| channels.has_subscribers());
+    }
+
     /// 销毁会话：热会话先关闭入口、取消执行，并等待真实 Run 任务释放读租约；
     /// 取得生命周期写租约后才提交“删 DB + 删内存 + 删数据目录”。冷会话没有
     /// 运行期对象可等待，直接在同一会话门内删除持久事实。
@@ -535,6 +638,8 @@ impl SessionRegistry {
             .catalog
             .remove_if(&id, |_, current| std::sync::Arc::ptr_eq(current, &session))
             .is_some();
+        // 会话从此不存在：停泊的通道一并撤掉，订阅者收到通道关闭
+        self.parked.remove(&id);
         // 事实没删干净时保留数据目录：消息与工具产物还在引用它
         if removed && facts_deleted {
             remove_session_data_dir(&id);
@@ -592,18 +697,28 @@ impl SessionRegistry {
             return false;
         }
         drop(conn);
+        // 会话从此不存在：停泊的通道一并撤掉，订阅者收到通道关闭
+        self.parked.remove(id);
         remove_session_data_dir(id);
         true
     }
 
-    /// 冷卸载：只移除内存里的 Session，消息历史、成员登记和任务事实保留在持久层。
-    /// 有活跃 Run、排队输入、等待确认或运行中的后台任务时拒绝卸载。
+    /// 冷卸载：只把 Session 移出内存，消息历史、成员登记和任务事实保留在持久层；
+    /// 事件流与元数据通道停泊到会话表名下，订阅不断。
+    /// 有活跃 Run、排队输入、等待确认、运行中的后台任务或没到点的提醒时拒绝卸载。
     pub async fn unload_session(&self, id: &str) -> bool {
         let ticket = self.begin_session_gate(id);
         let _gate = ticket.lock().await;
         let Some(session) = self.get_session(id) else {
             return false;
         };
+        self.unload_loaded_session(session).await
+    }
+
+    /// 卸载的事务体（调用方持有会话门）：关门 → 排干在途读者 → 收摊后台 →
+    /// 摘出会话表 → 通道停泊。显式卸载与闲置卸载共用，差别只在进门之前的判据
+    async fn unload_loaded_session(&self, session: Arc<Session>) -> bool {
+        let id = session.id.clone();
         let Some(closing) = session.try_close().await else {
             return false;
         };
@@ -612,17 +727,30 @@ impl SessionRegistry {
         // await shutdown() 会让之后每个读者永久排不上队——通知循环正是
         // 这样被饿死，表现是任务完成不再有人被叫醒，而运行中的一轮照常
         drop(closing);
+        // 会话在内存里的东西全部收摊。还挂着的后台维护（在途的后台压缩）随之
+        // 取消：不取消的话它攥着旧的上下文管理器跑到超时，为一个没人要的
+        // 结果继续花 token
+        session.session_cancel.cancel();
         session.execution.background.shutdown().await;
+        let channels = session.channels().await;
         let Some((_, removed_session)) = self
             .catalog
-            .remove_if(id, |_, current| std::sync::Arc::ptr_eq(current, &session))
+            .remove_if(&id, |_, current| Arc::ptr_eq(current, &session))
         else {
             session.reopen();
             return false;
         };
+        self.parked.insert(id, channels);
         removed_session.stop_task_notifications();
         drop(removed_session);
         true
+    }
+
+    /// 等这个会话正在进行的生命周期事务（装载 / 卸载 / 销毁）在门里收尾。
+    /// 命令入口撞上一个正在关闭的会话时用它：等卸载做完，再从库重建一份接活
+    pub(crate) async fn wait_for_session_gate(&self, id: &str) {
+        let ticket = self.begin_session_gate(id);
+        drop(ticket.lock().await);
     }
 
     // ─── 信息查询（DB 索引行）────────────────────────────────
@@ -962,13 +1090,7 @@ mod tests {
 
     #[tokio::test]
     async fn unload_then_load_restores_persisted_session() {
-        let mgr = SessionRegistry::with_db(
-            crate::repo::init_memory_db(),
-            SessionRegistryConfig::default(),
-            wem_provider::ModelRegistry::empty(),
-            crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
-        );
+        let mgr = registry_with_db();
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
@@ -976,5 +1098,200 @@ mod tests {
         assert!(mgr.unload_session(&id).await);
         assert!(mgr.load_session(&id).await);
         assert!(mgr.session_snapshot(&id).await.is_ok());
+    }
+
+    fn registry_with_db() -> SessionRegistry {
+        SessionRegistry::with_db(
+            crate::repo::init_memory_db(),
+            SessionRegistryConfig::default(),
+            wem_provider::ModelRegistry::empty(),
+            crate::agent::tools::ToolRegistry::new(),
+            crate::agent::hooks::HookEngine::new(Vec::new()),
+        )
+    }
+
+    /// 卸载不断订阅：卸载前挂上的接收端，在会话换出内存、再从库重建之后照常
+    /// 收事件——同一个纪元、序号接着走，断线补发还补得到卸载前的那一条
+    #[tokio::test]
+    async fn unloading_parks_the_channels_and_a_reload_continues_the_same_stream() {
+        let mgr = registry_with_db();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let mut events = mgr
+            .subscribe_agent_events(&id, "main")
+            .await
+            .expect("main events");
+        let mut metadata = mgr.subscribe_session_metadata(&id).await.expect("metadata");
+        let epoch = mgr.get_event_sender(&id).unwrap().epoch().to_string();
+        mgr.get_event_sender(&id)
+            .unwrap()
+            .send(crate::agent::events::AgentUpdate::TextDelta {
+                text: "卸载前".into(),
+            });
+        assert_eq!(events.recv().await.expect("event channel open").seq, 1);
+
+        assert!(mgr.unload_session(&id).await);
+        assert!(mgr.get_session(&id).is_none(), "会话表不再持有它的 runtime");
+
+        assert!(mgr.load_session(&id).await);
+        let stream = mgr.get_event_sender(&id).unwrap();
+        assert_eq!(stream.epoch(), epoch, "重建认领停泊的通道：纪元不变");
+        assert_eq!(stream.last_seq(), 1, "序号从停泊时接着走");
+        assert!(
+            metadata.try_recv().is_ok(),
+            "会话回到内存：推一次全量名册，让还挂着的订阅者对齐"
+        );
+
+        stream.send(crate::agent::events::AgentUpdate::TextDelta {
+            text: "卸载后".into(),
+        });
+        let after = events.recv().await.expect("卸载前挂上的接收端仍然收得到");
+        assert_eq!((after.epoch.as_str(), after.seq), (epoch.as_str(), 2));
+        let replayed = mgr
+            .replay_agent_events(&id, "main", &epoch, 0)
+            .await
+            .expect("同一个纪元，卸载前的那一条补得回来");
+        assert_eq!(
+            replayed.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            [1, 2]
+        );
+    }
+
+    /// 闲置回收的闸门：有 Run 在跑的、闲置未满的、还等着定时提醒的都不卸；
+    /// 三样都不占的才换出内存
+    #[tokio::test]
+    async fn idle_unload_takes_only_sessions_that_are_idle_and_free() {
+        use crate::agent::runtime::AgentRunState;
+        use crate::agent::tasks::Notice;
+        use std::time::Duration;
+
+        let mgr = registry_with_db();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let runtime = mgr.get_session(&id).unwrap().runtime();
+        let idle = Duration::ZERO;
+
+        runtime.lock().await.set_state(AgentRunState::Running);
+        assert_eq!(mgr.unload_idle_sessions(idle).await, 0, "有 Run 在跑");
+
+        runtime.lock().await.set_state(AgentRunState::Idle);
+        assert_eq!(
+            mgr.unload_idle_sessions(Duration::from_secs(3600)).await,
+            0,
+            "闲置未满"
+        );
+        assert!(mgr.get_session(&id).is_some());
+
+        let session = mgr.get_session(&id).unwrap();
+        session.execution.tasks.notify_after(
+            Duration::from_secs(3600),
+            Notice::timer(None, "回来看构建".into()),
+            session.session_cancel.clone(),
+        );
+        assert_eq!(mgr.unload_idle_sessions(idle).await, 0, "有提醒还没到点");
+        assert!(
+            !mgr.unload_session(&id).await,
+            "显式卸载同样不放行：换了内存，这个提醒就没了"
+        );
+
+        // 测试里直接撤销提醒（正式路径是到点投递或销毁），等它退出登记
+        session.session_cancel.cancel();
+        for _ in 0..100 {
+            if !session.execution.tasks.has_pending_notices() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(mgr.unload_idle_sessions(idle).await, 1);
+        assert!(mgr.get_session(&id).is_none());
+    }
+
+    /// 停泊表有上限：满了之后闲置的会话照常驻留，不挤掉别人的通道——
+    /// 被挤掉的订阅者会静默失联
+    #[tokio::test]
+    async fn a_full_parking_table_stops_unloading_instead_of_evicting_subscribers() {
+        use std::time::Duration;
+
+        let mgr = registry_with_db();
+        let mut watchers = Vec::new();
+        let mut ids = Vec::new();
+        for _ in 0..=PARKED_CHANNELS_LIMIT {
+            let id = mgr
+                .create_session(AgentConfig::default())
+                .expect("create session");
+            watchers.push(mgr.subscribe_session_metadata(&id).await.expect("metadata"));
+            ids.push(id);
+        }
+
+        assert_eq!(
+            mgr.unload_idle_sessions(Duration::ZERO).await,
+            PARKED_CHANNELS_LIMIT
+        );
+        let resident: Vec<&String> = ids
+            .iter()
+            .filter(|id| mgr.get_session(id).is_some())
+            .collect();
+        assert_eq!(resident.len(), 1, "超出上限的那一个留在内存里");
+        assert_eq!(mgr.parked.len(), PARKED_CHANNELS_LIMIT);
+        assert!(
+            mgr.parked.iter().all(|entry| entry.has_subscribers()),
+            "先到的订阅者一个都没被挤掉"
+        );
+    }
+
+    /// 销毁一个已卸载的会话：停泊的通道一并撤掉，订阅者收到的是通道关闭
+    #[tokio::test]
+    async fn destroying_an_unloaded_session_closes_its_parked_channels() {
+        let mgr = registry_with_db();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let mut events = mgr
+            .subscribe_agent_events(&id, "main")
+            .await
+            .expect("main events");
+        assert!(mgr.unload_session(&id).await);
+        assert!(mgr.parked.contains_key(&id));
+
+        assert!(mgr.destroy_session(&id).await);
+        assert!(mgr.parked.is_empty());
+        assert!(matches!(
+            events.recv().await,
+            Err(tokio::sync::broadcast::error::RecvError::Closed)
+        ));
+    }
+
+    /// 停泊只为还挂着的订阅者存在：最后一个接收端没了，下一轮回收就把通道清掉；
+    /// 之后再装载就当第一次建（新的纪元），不报错
+    #[tokio::test]
+    async fn parked_channels_are_reclaimed_once_nobody_is_watching() {
+        use std::time::Duration;
+
+        let mgr = registry_with_db();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let events = mgr
+            .subscribe_agent_events(&id, "main")
+            .await
+            .expect("main events");
+        let epoch = mgr.get_event_sender(&id).unwrap().epoch().to_string();
+        assert!(mgr.unload_session(&id).await);
+
+        assert_eq!(mgr.unload_idle_sessions(Duration::ZERO).await, 0);
+        assert!(mgr.parked.contains_key(&id), "还有订阅者：留着");
+
+        drop(events);
+        assert_eq!(mgr.unload_idle_sessions(Duration::ZERO).await, 0);
+        assert!(!mgr.parked.contains_key(&id), "没人看了：回收");
+
+        assert!(mgr.load_session(&id).await);
+        assert_ne!(
+            mgr.get_event_sender(&id).unwrap().epoch(),
+            epoch,
+            "停泊流没了就新建：认领是幂等的"
+        );
     }
 }

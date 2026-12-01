@@ -9,6 +9,8 @@
 //! - 到点后经 Session 通知管线投递一条消息（steer 档位：下一个 step 边界
 //!   进入上下文），来源标记为 timer，模型一眼看出是自己设的提醒；
 //! - 会话销毁时随 session_cancel 取消，不再投递；
+//! - 到点之前它是这个会话的一笔未了之事：闲置卸载的门检看得到它，不会把一个
+//!   还等着被叫醒的会话换出内存；
 //! - 来源是 Timer：到点必唤醒（不像任务进度那样只入队、等下次本来要动起来的边界）。
 
 use async_trait::async_trait;
@@ -84,19 +86,14 @@ impl Tool for Timer {
         // 主 agent 用 None（通知循环按 MAIN_AGENT_ID 路由），子 agent 投给自己
         let target = (ctx.ident.agent_id != crate::agent::identity::MAIN_AGENT_ID)
             .then(|| ctx.ident.agent_id.clone());
-        let tasks = ctx.resources.tasks.clone();
-        let cancel = ctx.env.session_cancel.clone();
         // 来源前缀（[timer]）由 InboundSource::label 统一生成，这里只给正文
         let text = note.clone();
         let after = std::time::Duration::from_secs(a.after_secs);
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = cancel.cancelled() => {} // 会话销毁：不再打扰
-                _ = tokio::time::sleep(after) => {
-                    tasks.notify(Notice::timer(target, text));
-                }
-            }
-        });
+        ctx.resources.tasks.notify_after(
+            after,
+            Notice::timer(target, text),
+            ctx.env.session_cancel.clone(),
+        );
 
         ToolResult::ok(format!(
             "timer set · {}s 后唤醒（note: {}）",

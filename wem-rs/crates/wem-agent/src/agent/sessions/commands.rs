@@ -29,15 +29,31 @@ impl<'a> SessionCommandService<'a> {
     /// 「这条命令要不要透明装载」是命令自己的属性——由它调 load 还是
     /// live 表达，不再散落成三种手写组合
     pub async fn load(&self, session_id: &str) -> Option<Arc<Session>> {
-        self.manager.load_session(session_id).await;
-        self.manager.get_session(session_id)
+        loop {
+            if !self.manager.load_session(session_id).await {
+                return None;
+            }
+            match self.manager.get_session(session_id) {
+                Some(session) if !session.is_closing() => {
+                    // 有人在用：闲置计时从这里重新起算，读命令也算
+                    session.touch();
+                    return Some(session);
+                }
+                // 闲置卸载恰好抢在装载与取句柄之间：正在关闭的会话不能接活，
+                // 等那笔卸载在会话门里收尾，下一轮从库重建
+                Some(_) => self.manager.wait_for_session_gate(session_id).await,
+                None => return None,
+            }
+        }
     }
 
     /// 只对活着的执行现场有意义的命令（中止 / 应答审批与提问 / 取消子
     /// agent / 更新用户上下文）：会话未装载时没有可作用的现场，不装载、
     /// 直接报未找到——装载一份空 runtime 去「中止」反而掩盖调用错误
     pub fn live(&self, session_id: &str) -> Option<Arc<Session>> {
-        self.manager.get_session(session_id)
+        let session = self.manager.get_session(session_id)?;
+        session.touch();
+        Some(session)
     }
 }
 
@@ -286,6 +302,18 @@ impl SessionRegistry {
             .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?
             .agent_history(agent_id, cursor, limit)
             .await
+    }
+
+    /// 某个成员下一步的上下文预览（agent.context）。按需装载：闲置卸载过的
+    /// 会话照样看得到——只读的观察不该因为会话换出过内存就报不存在。
+    /// None = 会话不存在；Err = 成员没有运行时（子 Agent 休眠中）这一类请求错误
+    pub async fn agent_context(
+        &self,
+        id: &str,
+        agent_id: &str,
+    ) -> Option<Result<crate::agent::context::ContextView, String>> {
+        let session = self.commands().load(id).await?;
+        Some(session.context_view(agent_id).await)
     }
 
     pub async fn list_permissions(

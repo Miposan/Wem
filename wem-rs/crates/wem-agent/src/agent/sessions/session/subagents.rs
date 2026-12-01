@@ -12,6 +12,7 @@ use crate::agent::ledger::LedgerMessage;
 
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
+use crate::agent::sessions::channels::SessionChannels;
 
 use super::state::{AgentEntry, AgentTransition, Session};
 
@@ -29,10 +30,15 @@ impl Session {
 
     /// 装载时的成员恢复：DB 里该会话的登记行以休眠态入成员表（不建 runtime——
     /// 唤醒时从执行流重放重建）。不做这步的话重启后模型看不到自己名下的子
-    /// agent，cancel / release / 派活全部失败。
+    /// agent，cancel / release / 派活全部失败。事件流先认领停泊的那一份（上次
+    /// 卸载时留下的，同一个纪元），没有才新建。
     ///
     /// pub(crate)：装载是集合的事（manager），恢复成员表是会话自己的事。
-    pub(crate) fn restore_sub_agents(&self, rows: Vec<crate::repo::agent_repo::AgentRow>) {
+    pub(crate) fn restore_sub_agents(
+        &self,
+        rows: Vec<crate::repo::agent_repo::AgentRow>,
+        mut channels: SessionChannels,
+    ) {
         for row in rows {
             if row.kind != "sub" || row.status == "released" {
                 continue;
@@ -46,7 +52,8 @@ impl Session {
                     runtime: None,
                     name: row.name,
                     summary: row.summary,
-                    event_tx: AgentEventStream::new(self.id.clone(), row.id.clone()),
+                    event_tx: channels
+                        .take_member_stream(&row.id, || self.new_member_stream(&row.id)),
                     last_active: std::time::Instant::now(),
                     run: None,
                     transition: None,
@@ -210,7 +217,7 @@ impl Session {
                 (cp.config.clone(), context, Some(cp))
             }
         };
-        let event_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
+        let event_tx = self.new_member_stream(&agent_id);
         let runtime = match checkpointed {
             Some(mut cp) => {
                 cp.id = agent_id.clone();
@@ -561,7 +568,7 @@ impl Session {
         cp.id = agent_id.clone();
         cp.parent = MAIN_AGENT_ID.to_string();
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
-        let sub_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
+        let sub_tx = self.new_member_stream(&agent_id);
         let deps = self.deps.runtime_deps(
             sub_tx.clone(),
             self.deps.sub_persist_fn(agent_id.clone()),

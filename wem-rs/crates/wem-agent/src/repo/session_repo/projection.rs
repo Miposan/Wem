@@ -40,31 +40,64 @@ pub fn load_messages(
         "SELECT seq, created_at, created_at_ms, payload FROM agent_messages
          WHERE agent_id = ?1 ORDER BY seq",
     )?;
-    let rows = stmt.query_map(params![agent_id], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, String>(3)?,
-        ))
-    })?;
+    let rows = stmt.query_map(params![agent_id], message_columns)?;
     let mut out = Vec::new();
-    for r in rows {
-        let (seq, created_at, created_at_ms, payload) = r?;
-        // 损坏行要告警。静默跳过会留下孤儿 tool_use（协议 400）且无从排查
-        match serde_json::from_str::<LedgerMessage>(&payload) {
-            Ok(message) => out.push(MessageRow {
-                seq,
-                created_at,
-                created_at_ms,
-                message,
-            }),
-            Err(e) => {
-                tracing::warn!(seq, error = %e, "session LedgerMessage 反序列化失败，已跳过（旧数据或损坏行）")
-            }
+    for row in rows {
+        if let Some(message) = message_row(row?) {
+            out.push(message);
         }
     }
     Ok(out)
+}
+
+/// 最近 limit 条带工具块的消息（assistant 的 tool_use、tool_result 的结果），新的在前。
+/// 事件补发按调用 id 回账本取正文时用：能被补发的调用都在事件环里，只读环够得着
+/// 的这一段，更早的历史不必整份读进来
+pub fn load_recent_tool_calls(
+    conn: &Connection,
+    agent_id: &str,
+    limit: usize,
+) -> Result<Vec<MessageRow>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, created_at, created_at_ms, payload FROM agent_messages
+         WHERE agent_id = ?1 AND type IN ('assistant', 'tool_result')
+         ORDER BY seq DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![agent_id, limit as i64], message_columns)?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Some(message) = message_row(row?) {
+            out.push(message);
+        }
+    }
+    Ok(out)
+}
+
+fn message_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, String, i64, String)> {
+    Ok((
+        row.get::<_, i64>(0)?,
+        row.get::<_, String>(1)?,
+        row.get::<_, i64>(2)?,
+        row.get::<_, String>(3)?,
+    ))
+}
+
+/// 一行 → 一条消息。损坏行要告警：静默跳过会留下孤儿 tool_use（协议 400）且无从排查
+fn message_row(
+    (seq, created_at, created_at_ms, payload): (i64, String, i64, String),
+) -> Option<MessageRow> {
+    match serde_json::from_str::<LedgerMessage>(&payload) {
+        Ok(message) => Some(MessageRow {
+            seq,
+            created_at,
+            created_at_ms,
+            message,
+        }),
+        Err(e) => {
+            tracing::warn!(seq, error = %e, "session LedgerMessage 反序列化失败，已跳过（旧数据或损坏行）");
+            None
+        }
+    }
 }
 
 pub fn load_actions(

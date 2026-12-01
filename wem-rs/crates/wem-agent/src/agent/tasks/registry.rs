@@ -9,9 +9,14 @@
 //! 对话伙伴，不在这里登记（见 sessions/agent_tools.rs）；子 Agent 起的后台
 //! 命令仍登记在这里，完成通知回给发起它的子 Agent。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::agent::inbox::InboundSource;
 use wem_provider::ContentBlock;
@@ -404,7 +409,13 @@ pub struct TaskRegistry {
     owner_session_id: String,
     tasks: Mutex<Vec<Arc<TaskRecord>>>,
     notify_tx: mpsc::UnboundedSender<Notice>,
-    receiver: tokio::sync::Mutex<Option<mpsc::UnboundedReceiver<Notice>>>,
+    receiver: tokio::sync::Mutex<Option<NoticeReceiver>>,
+    /// 已投递、通知循环还没取走的条数。通道自己不暴露队列长度，而卸载门检
+    /// 要知道「完成通知排着没人消费」——这笔账由投递端加、接收端减
+    undelivered: Arc<AtomicUsize>,
+    /// 还没到点的定时提醒（timer 工具设的）。它们不是执行单元——没有输出、不进
+    /// 任务清单——但占着「这个会话还有事没发生」：卸载门检要知道它们在
+    wakeups: Mutex<TaskTracker>,
     /// 名册变化广播（载荷 session_id）：登记 / 落定 / 淘汰 / 销毁时发。
     /// 消费方（daemon）重算 roster 推给客户端——执行单元条的数据源。
     /// 只管「集合与状态变了」，不携带内容（消费方自己重算）
@@ -423,11 +434,17 @@ impl TaskRegistry {
         change_tx: broadcast::Sender<String>,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
+        let undelivered = Arc::new(AtomicUsize::new(0));
         Self {
             owner_session_id,
             tasks: Mutex::new(Vec::new()),
             notify_tx: tx,
-            receiver: tokio::sync::Mutex::new(Some(rx)),
+            receiver: tokio::sync::Mutex::new(Some(NoticeReceiver {
+                receiver: rx,
+                undelivered: undelivered.clone(),
+            })),
+            undelivered,
+            wakeups: Mutex::new(TaskTracker::new()),
             change_tx,
         }
     }
@@ -438,7 +455,7 @@ impl TaskRegistry {
     }
 
     /// 一次性交出通知接收端（所属 Session 的通知循环拿走）
-    pub async fn take_receiver(&self) -> Option<mpsc::UnboundedReceiver<Notice>> {
+    pub async fn take_receiver(&self) -> Option<NoticeReceiver> {
         self.receiver.lock().await.take()
     }
 
@@ -499,23 +516,42 @@ impl TaskRegistry {
     /// 发通知（本 Session 的通知循环消费 → 注入/唤醒主 Agent）。
     /// 完成通知必须保序到达；接收端已关闭时登记表仍保留最终状态。
     pub fn notify(&self, notice: Notice) {
-        tracing::debug!(
-            session = %self.owner_session_id,
-            source = ?notice.source,
-            text = %notice.text,
-            "任务通知入总线"
+        dispatch(
+            &self.notify_tx,
+            &self.undelivered,
+            &self.owner_session_id,
+            notice,
         );
-        if let Err(error) = self.notify_tx.send(notice) {
-            // 接收端没了 = 这个会话此后收不到任何任务完成通知。静默丢弃会让
-            // 模型只能靠轮询发现结果，必须留痕——而且要能看出是哪条任务的
-            // 通知（来源标签里带 task id）、为什么丢
-            tracing::warn!(
-                session = %self.owner_session_id,
-                source = %error.0.source.label(),
-                reason = "通知接收端已关闭（会话通知循环已退出）",
-                "任务通知未送达，已被丢弃"
-            );
-        }
+    }
+
+    /// 定时投递：after 之后把 notice 送进通知总线；cancel 先到（会话销毁）就不投。
+    /// 到点之前它是这个会话的一笔未了之事，见 has_pending_notices
+    pub fn notify_after(&self, after: Duration, notice: Notice, cancel: CancellationToken) {
+        let tx = self.notify_tx.clone();
+        let undelivered = self.undelivered.clone();
+        let owner_session_id = self.owner_session_id.clone();
+        self.wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spawn(async move {
+                tokio::select! {
+                    _ = cancel.cancelled() => {}
+                    _ = tokio::time::sleep(after) => {
+                        dispatch(&tx, &undelivered, &owner_session_id, notice);
+                    }
+                }
+            });
+    }
+
+    /// 通知总线上还有没送达的东西：投了还没被通知循环取走的，或定时提醒还没到点的。
+    /// 都只在内存里——卸载门检据此不放行
+    pub fn has_pending_notices(&self) -> bool {
+        self.undelivered.load(Ordering::Acquire) > 0
+            || !self
+                .wakeups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
     }
 
     /// 查单条：登记行 id 精确匹配，别的写法一律算不存在。
@@ -620,6 +656,63 @@ impl TaskRegistry {
         drop(tasks);
         self.announce();
         Some(removed)
+    }
+}
+
+/// 通知总线的接收端（所属 Session 的通知循环拿着它）。取走一条就销一笔「未送达」
+/// 的账——卸载门检据此知道完成通知已经有人接手
+pub struct NoticeReceiver {
+    receiver: mpsc::UnboundedReceiver<Notice>,
+    undelivered: Arc<AtomicUsize>,
+}
+
+impl NoticeReceiver {
+    pub async fn recv(&mut self) -> Option<Notice> {
+        let taken = self.receiver.recv().await;
+        self.settle(taken.is_some());
+        taken
+    }
+
+    pub fn try_recv(&mut self) -> Result<Notice, mpsc::error::TryRecvError> {
+        let taken = self.receiver.try_recv();
+        self.settle(taken.is_ok());
+        taken
+    }
+
+    /// 取走一条就销一笔账：总线上「还没人接手」的条数减一
+    fn settle(&self, taken: bool) {
+        if taken {
+            self.undelivered.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// 一条通知入总线。先记账再投递：投递与「有没有人在路上」之间不留一个
+/// 「已投出去、账上还没有」的窗口。接收端没了就销账、留痕，不中断
+fn dispatch(
+    tx: &mpsc::UnboundedSender<Notice>,
+    undelivered: &AtomicUsize,
+    owner_session_id: &str,
+    notice: Notice,
+) {
+    tracing::debug!(
+        session = %owner_session_id,
+        source = ?notice.source,
+        text = %notice.text,
+        "任务通知入总线"
+    );
+    undelivered.fetch_add(1, Ordering::AcqRel);
+    if let Err(error) = tx.send(notice) {
+        undelivered.fetch_sub(1, Ordering::AcqRel);
+        // 接收端没了 = 这个会话此后收不到任何任务完成通知。静默丢弃会让
+        // 模型只能靠轮询发现结果，必须留痕——而且要能看出是哪条任务的
+        // 通知（来源标签里带 task id）、为什么丢
+        tracing::warn!(
+            session = %owner_session_id,
+            source = %error.0.source.label(),
+            reason = "通知接收端已关闭（会话通知循环已退出）",
+            "任务通知未送达，已被丢弃"
+        );
     }
 }
 
@@ -907,6 +1000,51 @@ mod tests {
         main_guard.finish(TaskStatus::Done { exit: Some(0) }, "done".into());
         let notice = rx.recv().await.expect("主 agent 应收到通知");
         assert_eq!(notice.target_agent_id, None, "主 agent 的任务用 None 路由");
+    }
+
+    /// 定时提醒到点之前是这个会话的未了之事：总线上看得到它；到点投递，
+    /// 会话销毁（cancel）则不投。卸载门检靠它才知道「还有提醒没到点」
+    #[tokio::test]
+    async fn scheduled_wakeup_is_pending_until_it_fires_or_is_cancelled() {
+        let reg = TaskRegistry::new_for_test();
+        let mut rx = reg.take_receiver().await.unwrap();
+        assert!(!reg.has_pending_notices(), "空总线没有未送达的东西");
+
+        reg.notify_after(
+            Duration::from_millis(20),
+            Notice::timer(None, "回来看构建".into()),
+            CancellationToken::new(),
+        );
+        assert!(reg.has_pending_notices(), "没到点的提醒算未送达");
+
+        let fired = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("到点应投递")
+            .expect("通道开");
+        assert_eq!(fired.text, "回来看构建");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while reg.has_pending_notices() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("投递完任务退出，总线回到空闲");
+
+        let cancel = CancellationToken::new();
+        reg.notify_after(
+            Duration::from_secs(3600),
+            Notice::timer(None, "不会到点".into()),
+            cancel.clone(),
+        );
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while reg.has_pending_notices() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("会话销毁：提醒随之撤销");
+        assert!(rx.try_recv().is_err(), "被撤销的提醒不投递");
     }
 
     /// 任务视图按 agent 隔离：task_list / task_output / task_terminate 只看得到

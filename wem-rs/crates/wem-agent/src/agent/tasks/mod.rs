@@ -15,6 +15,6 @@ pub mod registry;
 
 pub use background::BackgroundExecutor;
 pub use registry::{
-    Notice, TaskFailureReason, TaskGuard, TaskKind, TaskRecord, TaskRegistry, TaskSpawn,
-    TaskStatus, interruption_notice,
+    Notice, NoticeReceiver, TaskFailureReason, TaskGuard, TaskKind, TaskRecord, TaskRegistry,
+    TaskSpawn, TaskStatus, interruption_notice,
 };

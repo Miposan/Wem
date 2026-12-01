@@ -46,12 +46,8 @@ pub(crate) async fn init() -> DaemonContext {
     mcp.clone().spawn_refresh(hub.tool_registry());
     // 热重载引起的对齐交给后台的一条循环：保存配置的人不等连接
     let mcp_align = crate::mcp_align::McpAligner::spawn(mcp, hub.tool_registry());
-    // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
-    wem_agent::agent::sessions::watchers::MaintenanceScheduler::new(
-        hub.sessions_map(),
-        hub.sub_agent_idle_timeout(),
-    )
-    .spawn();
+    // 闲置回收循环（子 agent 空闲休眠 + 会话闲置卸载）
+    wem_agent::agent::sessions::watchers::MaintenanceScheduler::new(hub.clone()).spawn();
     let daemon_state = build_daemon_state(hub, &cfg, mcp_align);
 
     let asset_data_root = derive_asset_root(&cfg.database.path);

@@ -8,7 +8,9 @@
 //! 私有字段在这里标 pub(super)：兄弟文件同属一个模块、共享同一份不变量，
 //! 模块外仍然看不见（对外只有 pub 字段与 pub 方法）。
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use tokio::sync::{Mutex, RwLock, broadcast};
@@ -19,6 +21,7 @@ use crate::repo::agent_repo::main_agent_key;
 use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, ExecutionResources, RunHandle, WorkLease};
 use crate::agent::sessions::agent_message_log::AgentMessageLog;
+use crate::agent::sessions::channels::SessionChannels;
 use crate::agent::sessions::session_deps::SessionDeps;
 
 /// 成员登记表的一行。子 agent 池语义：持久执行体，待机 / 运行 / 休眠三态。
@@ -63,6 +66,9 @@ pub struct Session {
     /// 的后台维护任务挂它。住这里而非 AgentRuntime——每个 agent 若各自
     /// new 一个，destroy 只取消了主 agent 的，子 agent 的取消不到
     pub session_cancel: tokio_util::sync::CancellationToken,
+    /// 最后一次有人在用是什么时候（命令入口刷新它）：闲置卸载从这一时刻起算。
+    /// 事件流不刷新它——每条流另记自己上一条事件的时刻，两处一起判闲置
+    last_active: std::sync::Mutex<Instant>,
     /// Session 独占的执行资源：任务、进程、后台任务和文件追踪
     pub(crate) execution: Arc<ExecutionResources>,
     /// 停止本 Session 的任务通知消费循环；卸载或销毁时触发
@@ -118,6 +124,7 @@ impl Session {
             id,
             folder,
             session_cancel,
+            last_active: std::sync::Mutex::new(Instant::now()),
             execution,
             task_notifications_cancel: tokio_util::sync::CancellationToken::new(),
             main_agent,
@@ -153,6 +160,22 @@ impl Session {
         self.main_agent.event_tx.clone()
     }
 
+    /// 一个子 Agent 的新事件流：带着它自己账本的入口，补发工具事件时回账本取正文。
+    /// 新成员出生时建；重建的成员先认领停泊的流（见 SessionChannels）
+    pub(crate) fn new_member_stream(&self, agent_id: &str) -> AgentEventStream {
+        AgentEventStream::new_with_ledger(
+            self.id.clone(),
+            agent_id,
+            self.deps.agent_message_log(agent_id).tool_call_ledger(),
+        )
+    }
+
+    /// 有人在用：闲置计时的起点挪到现在。命令入口调它——外部的一次触碰，
+    /// 不论读写，都说明这个会话此刻不该被换出内存
+    pub(crate) fn touch(&self) {
+        *self.last_active.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
     pub async fn agent_stream(&self, agent_id: &str) -> Option<AgentEventStream> {
         if agent_id == MAIN_AGENT_ID {
             return Some(self.main_agent.event_tx.clone());
@@ -161,9 +184,25 @@ impl Session {
         Some(entry.lock().await.event_tx.clone())
     }
 
+    /// 驻留会话的通道快照（卸载时收拢去停泊，见 SessionChannels）
+    pub(crate) async fn channels(&self) -> SessionChannels {
+        let entries: Vec<(String, Arc<Mutex<AgentEntry>>)> = self
+            .sub_agents
+            .iter()
+            .map(|entry| (entry.key().clone(), entry.value().clone()))
+            .collect();
+        let mut sub_agents = HashMap::with_capacity(entries.len());
+        for (agent_id, entry) in entries {
+            sub_agents.insert(agent_id, entry.lock().await.event_tx.clone());
+        }
+        SessionChannels::collected(self.event_sender(), self.metadata_tx.clone(), sub_agents)
+    }
+
     // ─── 生命周期门（工作租约 / 关闭）─────────────
 
-    /// 冷卸载前的门检：没有活跃 Run、没有排队输入、没有等待确认、没有运行中的后台任务。
+    /// 冷卸载前的门检：没有活跃 Run、没有排队输入、没有等待确认、没有运行中的后台
+    /// 任务，通知总线上也没有还没送达的东西（任务刚落定、完成通知排着没人消费，
+    /// 或定时提醒还没到点——这些都在内存里，卸了就没了）。
     pub async fn can_unload(&self) -> bool {
         let mut runtimes = vec![self.runtime()];
         let entries: Vec<Arc<Mutex<AgentEntry>>> = self
@@ -189,11 +228,41 @@ impl Session {
         if self.execution.background.has_active_tasks() {
             return false;
         }
+        if self.execution.tasks.has_pending_notices() {
+            return false;
+        }
         self.execution
             .tasks
             .list()
             .iter()
             .all(|task| task.status.is_terminal())
+    }
+
+    /// 闲置满 timeout 了：这么久没人碰过它，也没有任何成员在往外发事件。
+    /// 「正在推流」看事件流自己的判据（最近一条够久、订阅者都取走了）——
+    /// 卸载门检只管「有没有活」，这一条管「有没有人在路上」，两件事分开判
+    pub(crate) async fn is_idle_for(&self, timeout: Duration) -> bool {
+        if self
+            .last_active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+            < timeout
+            || !self.main_agent.event_tx.is_idle_for(timeout)
+        {
+            return false;
+        }
+        let entries: Vec<Arc<Mutex<AgentEntry>>> = self
+            .sub_agents
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect();
+        for entry in entries {
+            if !entry.lock().await.event_tx.is_idle_for(timeout) {
+                return false;
+            }
+        }
+        true
     }
 
     /// 尝试取得关闭租约。写租约与所有工作读租约互斥，因此一旦返回，

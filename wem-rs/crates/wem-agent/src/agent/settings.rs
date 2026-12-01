@@ -21,7 +21,7 @@ pub struct AgentSettings {
     pub max_tokens: u32,
     /// 主 agent 名下的子 agent 池上限（待机 + 休眠都算）
     pub max_sub_agents: usize,
-    /// 子 agent 空闲多久自动休眠（秒；checkpoint 到磁盘释放内存）
+    /// 空闲多久释放内存（秒）：子 agent 空闲休眠与会话闲置卸载共用
     pub idle_timeout_secs: u64,
     pub reasoning_effort: Option<String>,
     pub thinking_enabled: Option<bool>,

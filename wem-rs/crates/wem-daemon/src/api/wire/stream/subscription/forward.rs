@@ -152,7 +152,9 @@ pub(crate) async fn push_chat(
 
 #[cfg(test)]
 mod tests {
-    use super::{SnapshotWatermark, forward_agent_events};
+    use std::sync::Arc;
+
+    use super::{SnapshotWatermark, forward_agent_events, forward_session_metadata};
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
     use wem_agent::agent::event_stream::SequencedUpdate;
@@ -254,5 +256,106 @@ mod tests {
         assert!(outbox.try_recv().is_err(), "和补发重叠的那一条不该再发");
         closed.cancel();
         let _ = task.await;
+    }
+
+    /// 订阅归连接，不随会话对象消亡：会话闲置卸载、再从库重建，转发任务手里
+    /// 那条通道没断过——重建之后的事件接着送到客户端，纪元与序号都接得上
+    #[tokio::test]
+    async fn forward_keeps_delivering_across_session_unload_and_reload() {
+        let sessions = hub_with_db();
+        let id = sessions
+            .create_session(wem_agent::agent::runtime::AgentConfig::default())
+            .expect("建会话");
+        let events = sessions
+            .subscribe_agent_events(&id, "main")
+            .await
+            .expect("订阅主 agent");
+        let stream = sessions.get_event_sender(&id).expect("事件流");
+        let epoch = stream.epoch().to_string();
+        let (sink, mut outbox) = mpsc::channel(8);
+        let closed = CancellationToken::new();
+        let task = tokio::spawn(forward_agent_events(
+            events,
+            SnapshotWatermark::new(epoch.clone(), stream.last_seq()),
+            Vec::new(),
+            id.clone(),
+            "main".into(),
+            sink,
+            closed.clone(),
+        ));
+
+        assert!(sessions.unload_session(&id).await, "闲置卸载");
+        assert!(sessions.load_session(&id).await, "按需重建");
+        sessions
+            .get_event_sender(&id)
+            .expect("重建后的事件流")
+            .send(AgentUpdate::TextDelta {
+                text: "重建之后".into(),
+            });
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outbox.recv())
+            .await
+            .expect("重建之后的事件应经原来那条转发任务送达")
+            .expect("通道开");
+        assert_eq!(frame_seq(frame), 1, "序号从停泊时接着走");
+        assert!(
+            !task.is_finished(),
+            "会话换出内存不是转发任务退出的理由：订阅还挂在连接上"
+        );
+        closed.cancel();
+        let _ = task.await;
+    }
+
+    /// 名册的转发同理：会话回到内存时推一次全量，还挂着的订阅者据此对齐
+    ///（卸载期间子 Agent 以休眠态恢复，状态与卸载前不同）
+    #[tokio::test]
+    async fn metadata_forward_pushes_the_fresh_roster_after_a_reload() {
+        let sessions = hub_with_db();
+        let id = sessions
+            .create_session(wem_agent::agent::runtime::AgentConfig::default())
+            .expect("建会话");
+        let metadata = sessions
+            .subscribe_session_metadata(&id)
+            .await
+            .expect("订阅元数据");
+        let (sink, mut outbox) = mpsc::channel(8);
+        let closed = CancellationToken::new();
+        let task = tokio::spawn(forward_session_metadata(
+            metadata,
+            sessions.clone(),
+            id.clone(),
+            sink,
+            closed.clone(),
+        ));
+
+        assert!(sessions.unload_session(&id).await, "闲置卸载");
+        assert!(sessions.load_session(&id).await, "按需重建");
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outbox.recv())
+            .await
+            .expect("会话回到内存应推一次全量名册")
+            .expect("通道开");
+        let axum::extract::ws::Message::Text(text) = frame else {
+            panic!("应为文本帧");
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).expect("JSON 帧");
+        assert_eq!(
+            value["method"],
+            wem_protocol::wire::rpc::notifications::SESSION_METADATA
+        );
+        assert_eq!(value["params"]["session_id"], id.as_str());
+        closed.cancel();
+        let _ = task.await;
+    }
+
+    /// 一个带库的会话表：卸载之后要能从库重建，才谈得上订阅跨卸载
+    fn hub_with_db() -> Arc<wem_agent::agent::SessionRegistry> {
+        Arc::new(wem_agent::agent::SessionRegistry::with_db(
+            wem_agent::repo::init_memory_db(),
+            Default::default(),
+            wem_provider::ModelRegistry::empty(),
+            wem_agent::agent::tools::ToolRegistry::new(),
+            wem_agent::agent::hooks::HookEngine::new(Vec::new()),
+        ))
     }
 }

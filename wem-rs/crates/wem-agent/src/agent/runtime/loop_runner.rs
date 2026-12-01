@@ -45,7 +45,7 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
-use crate::agent::events::{AgentUpdate, LoopPhase};
+use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
 use crate::agent::identity::AgentKind;
 use crate::agent::ledger::MessageSender;
 use crate::agent::permission::PermissionEngine;
@@ -61,7 +61,7 @@ use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
 use super::agent::RuntimeDeps;
 use super::tool_gate::ToolCallOutcome;
 use crate::agent::tools::{
-    ToolResult, ToolRole,
+    ToolRole,
     result::{SPILL_PREVIEW_CHARS, tool_message_budget},
 };
 
@@ -99,22 +99,6 @@ fn batch_spill_plan(lengths: &[usize], spillable: &[bool], budget: usize) -> Vec
             }
         })
         .collect()
-}
-
-fn tool_result_event_summary(result: &ToolResult) -> String {
-    let cap = result
-        .content
-        .floor_char_boundary(result.content.len().min(16_000));
-    let mut summary = if result.is_error() {
-        format!("Error: {}", &result.content[..cap])
-    } else {
-        result.content[..cap].to_string()
-    };
-    if let Some(artifact) = &result.artifact {
-        summary.push('\n');
-        summary.push_str(&artifact.model_reference());
-    }
-    summary
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1247,12 +1231,16 @@ impl AgentLoop {
             self.persist_message(msg).await?;
         }
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
-        // result_summary 是截断的内容（16KB 上限覆盖 apply_patch 的完整 diff；
-        // 恢复会话时 UI 侧另从持久化消息取全量）
+        // result_summary 是截断的内容（见 tool_call_end_summary）。结果先落盘、
+        // 事件后发：补发时从账本重建这一条，取到的就是这次的结果
         for o in results {
             let _ = self.deps.event_tx.send(AgentUpdate::ToolCallEnd {
                 id: o.id,
-                result_summary: tool_result_event_summary(&o.result),
+                result_summary: tool_call_end_summary(
+                    &o.result.content,
+                    o.result.is_error(),
+                    o.result.artifact.as_ref(),
+                ),
                 summary: o.summary,
                 is_error: o.result.is_error(),
             });
@@ -1462,6 +1450,7 @@ impl AgentLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::tools::ToolResult;
 
     /// panic 隔离的提取器：&str 与 String 两种 payload 都还原为可读文案
     #[test]
@@ -1546,7 +1535,8 @@ mod tests {
             original_bytes: 42_000,
         });
 
-        let summary = tool_result_event_summary(&result);
+        let summary =
+            tool_call_end_summary(&result.content, result.is_error(), result.artifact.as_ref());
 
         assert!(summary.contains("preview"));
         assert!(summary.contains("/tmp/tool-result.txt"));

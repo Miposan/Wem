@@ -1,7 +1,11 @@
 //! AgentMessageLog — 一个 Agent 的 append-only LedgerMessage 历史门面。
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use wem_provider::ContentBlock;
 
+use crate::agent::event_stream::{ToolCallBodies, ToolCallLedger, ToolDeclaration, ToolResultBody};
 use crate::agent::ledger::{HistoryWrite, InputCommand, LedgerMessage};
 use crate::repo::Db;
 
@@ -211,6 +215,67 @@ impl AgentMessageLog {
             .map_err(|error| error.to_string())?;
         Ok(search_rows(&rows, query, limit, context))
     }
+
+    /// 事件流补发取正文的入口：按工具调用 id 回这个 agent 的账本查声明与结果。
+    /// 事件流拿着它，不认识存储
+    pub(crate) fn tool_call_ledger(&self) -> ToolCallLedger {
+        let log = self.clone();
+        Arc::new(move |call_ids| log.tool_calls(call_ids))
+    }
+
+    /// 批量查一次工具调用的两半。只读最近的一段：每个调用至多一行声明、一行结果，
+    /// 读「2 × 调用数」条带工具块的消息就够。更早的调用取不到，补发退回快照
+    fn tool_calls(&self, call_ids: &[String]) -> HashMap<String, ToolCallBodies> {
+        let Some(db) = self.db.as_ref() else {
+            return HashMap::new();
+        };
+        let conn = crate::repo::init::lock_db(db);
+        let rows = match crate::repo::session_repo::load_recent_tool_calls(
+            &conn,
+            &self.agent_id,
+            call_ids.len().saturating_mul(2),
+        ) {
+            Ok(rows) => rows,
+            Err(error) => {
+                // 读不出来就当取不到：补发整段放弃、退回快照，不拿半份正文凑数
+                tracing::warn!(agent = %self.agent_id, %error, "补发取工具事件正文：读账本失败");
+                return HashMap::new();
+            }
+        };
+        let wanted: HashSet<&str> = call_ids.iter().map(String::as_str).collect();
+        let mut bodies: HashMap<String, ToolCallBodies> = HashMap::new();
+        // 读回来的新的在前：倒着走，同一个调用以更晚的账本行为准
+        for row in rows.iter().rev() {
+            for block in row.message.content() {
+                match block {
+                    ContentBlock::ToolUse { id, name, input } if wanted.contains(id.as_str()) => {
+                        bodies.entry(id.clone()).or_default().declaration = Some(ToolDeclaration {
+                            name: name.clone(),
+                            input: input.clone(),
+                        });
+                    }
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        artifact,
+                        ..
+                    } if wanted.contains(tool_use_id.as_str()) => {
+                        // 工具正文落在首个文字子块（图片另成子块，不进事件）
+                        let Some(ContentBlock::Text { text }) = content.first() else {
+                            continue;
+                        };
+                        bodies.entry(tool_use_id.clone()).or_default().result =
+                            Some(ToolResultBody {
+                                text: text.clone(),
+                                artifact: artifact.clone(),
+                            });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        bodies
+    }
 }
 
 fn search_rows(
@@ -392,5 +457,69 @@ mod tests {
 
     fn archive_hits(log: &AgentMessageLog, query: &str) -> Vec<MessageSearchHit> {
         log.search_archive(query, 10, 0).unwrap()
+    }
+
+    /// 按调用 id 取账本里的两半：声明取自 tool_use 块，结果取自 tool_result 块
+    /// （正文与落盘引用）；没查的 id 不出现。只读最近一段——被更新的调用挤出
+    /// 那一段之后就取不到，补发据此退回快照
+    #[test]
+    fn tool_calls_are_looked_up_by_call_id_within_the_recent_rows() {
+        let db = crate::repo::init_memory_db();
+        let log = AgentMessageLog::new("agent-main".into(), Some(db));
+        let call = |id: &str| {
+            LedgerMessage::assistant_blocks(
+                MessageSender::new(MessageSender::ASSISTANT),
+                vec![ContentBlock::ToolUse {
+                    id: id.into(),
+                    name: "read_file".into(),
+                    input: serde_json::json!({"path": format!("{id}.rs")}),
+                }],
+            )
+        };
+        let result = |id: &str| {
+            let mut blocks = vec![ContentBlock::Text {
+                text: format!("{id} 的输出"),
+            }];
+            blocks.push(ContentBlock::Image {
+                path: "shot.png".into(),
+            });
+            LedgerMessage::tool_results(
+                MessageSender::new(MessageSender::TOOL),
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: id.into(),
+                    content: blocks,
+                    is_error: true,
+                    artifact: Some(wem_provider::ToolArtifactRef {
+                        path: "out.log".into(),
+                        original_bytes: 9,
+                    }),
+                }],
+            )
+        };
+        log.append(&call("old")).unwrap();
+        log.append(&result("old")).unwrap();
+        log.append(&call("new-1")).unwrap();
+        log.append(&call("new-2")).unwrap();
+        log.append(&result("new-1")).unwrap();
+        log.append(&result("new-2")).unwrap();
+
+        let found = log.tool_calls(&["new-1".to_string(), "new-2".to_string()]);
+        assert_eq!(found.len(), 2, "查了两个就回两个，没查的 old 不出现");
+        let ToolCallBodies {
+            declaration,
+            result,
+        } = &found["new-1"];
+        assert_eq!(declaration.as_ref().unwrap().name, "read_file");
+        assert_eq!(declaration.as_ref().unwrap().input["path"], "new-1.rs");
+        let result = result.as_ref().unwrap();
+        assert_eq!(
+            result.text, "new-1 的输出",
+            "正文取首个文字子块，图片子块不进事件"
+        );
+        assert_eq!(result.artifact.as_ref().unwrap().path, "out.log");
+
+        // 窗口按调用数算：只查 old 一个时读最近两行（new-1、new-2 的结果），
+        // 它的声明与结果早在窗口之外——取不到，补发据此退回快照
+        assert!(log.tool_calls(&["old".to_string()]).is_empty());
     }
 }

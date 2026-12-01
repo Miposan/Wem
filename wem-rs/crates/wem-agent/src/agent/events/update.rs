@@ -17,6 +17,7 @@ use wem_provider::Usage;
 use crate::agent::context::CompactStatus;
 use crate::agent::ledger::MessageKind;
 use crate::agent::question::Question;
+use wem_provider::ToolArtifactRef;
 
 use super::LoopPhase;
 
@@ -94,4 +95,28 @@ pub enum AgentUpdate {
     RunSettled { outcome: RunOutcome },
     /// 出了什么事（原因）。收口信号随后由 RunSettled 发，两者职责不重叠
     Error { message: String },
+}
+
+/// 工具结束事件里的 result_summary：截断的结果内容（16KB 上限盖得住 apply_patch 的
+/// 完整 diff；更长的全文在落盘产物里，恢复会话时界面另从持久化消息取）。
+/// 错误结果带 Error 前缀，有落盘产物就附上引用。
+///
+/// 只认账本里也有的三样（正文、是否标红、产物引用）：实时发事件与断线补发
+/// 从账本重建事件，走的必须是同一个式子，补回来的才和当时发出去的一样
+pub(crate) fn tool_call_end_summary(
+    content: &str,
+    is_error: bool,
+    artifact: Option<&ToolArtifactRef>,
+) -> String {
+    let cap = content.floor_char_boundary(content.len().min(16_000));
+    let mut summary = if is_error {
+        format!("Error: {}", &content[..cap])
+    } else {
+        content[..cap].to_string()
+    };
+    if let Some(artifact) = artifact {
+        summary.push('\n');
+        summary.push_str(&artifact.model_reference());
+    }
+    summary
 }

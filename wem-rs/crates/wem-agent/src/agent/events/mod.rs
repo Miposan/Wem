@@ -9,3 +9,4 @@ mod update;
 
 pub use loop_phase::LoopPhase;
 pub use update::AgentUpdate;
+pub(crate) use update::tool_call_end_summary;

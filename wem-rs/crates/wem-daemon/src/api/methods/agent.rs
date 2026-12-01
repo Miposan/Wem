@@ -75,14 +75,12 @@ pub(crate) async fn context(params: &Value, state: &WsState) -> Result<Value, Ap
         agent_id: String,
     }
     let p: ContextParams = decode(params)?;
-    let session = state
+    let view = state
         .daemon
         .session_manager
-        .get_session(&p.session_id)
-        .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
-    let view = session
-        .context_view(&p.agent_id)
+        .agent_context(&p.session_id, &p.agent_id)
         .await
+        .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?
         .map_err(AppError::BadRequest)?;
     to_value(context_view(&view, &p.session_id, &p.agent_id))
 }
