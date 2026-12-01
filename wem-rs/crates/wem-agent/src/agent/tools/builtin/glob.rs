@@ -22,6 +22,10 @@ struct GlobArgs {
 
 #[async_trait]
 impl Tool for Glob {
+    fn aliases(&self) -> &'static [&'static str] {
+        &["find", "findfiles", "globsearch", "list"]
+    }
+
     fn name(&self) -> &str {
         "glob"
     }

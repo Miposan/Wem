@@ -29,6 +29,15 @@ pub(crate) trait Tool: Send + Sync {
         ""
     }
 
+    /// 名字的其它写法，比较前先小写、去掉分隔符。只做名字容错，不做参数名容错：
+    /// 别名只在「名字不同、参数语义相同」时成立（read/cat 对 read_file），参数
+    /// 形状不同的工具不许借名（模型的 edit 与 apply_patch 不是一回事）。
+    /// 注册时收进注册表的别名表；两个工具撞同一个别名、或别名撞上别人的规范名，
+    /// 注册当场失败
+    fn aliases(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// 统一模型可见规格。工具可覆盖以补充标题、摘要和标签；默认值由现有
     /// 声明生成，保证所有内置、MCP 与插件 operation 使用同一格式。
     fn spec(&self) -> ToolSpec {

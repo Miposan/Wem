@@ -37,6 +37,10 @@ struct GrepArgs {
 
 #[async_trait]
 impl Tool for Grep {
+    fn aliases(&self) -> &'static [&'static str] {
+        &["search", "ripgrep", "rg", "grepsearch", "searchfiles"]
+    }
+
     fn name(&self) -> &str {
         "grep"
     }

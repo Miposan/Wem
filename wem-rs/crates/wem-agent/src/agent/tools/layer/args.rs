@@ -9,83 +9,30 @@
 //! 模型下一轮自己改对，而不是把一次本可执行的调用判死。救不回来才
 //! 判错（半截 JSON 通常是输出被截断，执行结果不可预期）。
 //!
-//! 工具名同理：「read」「bash」这类别名先映射到本工具集里的真名再执行。
-//! 映射只在「名字不同、参数语义相同」时成立（见 aliases，edit 就不收）。
+//! 工具名同理：别名由各工具自己声明（Tool::aliases），注册表在注册时收成一张
+//! 「别名 → 规范名」的表，撞了就拒绝注册；这里只留名字归一的写法。
+
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
 use super::interface::Tool;
 
-/// 常见别名 → 本工具集的规范名。只收参数语义相同的对：read/cat 读文件与
-/// read_file 同形；edit 不收——模型的 edit（old/new 串替换）与
-/// apply_patch（补丁格式）参数语义不同，硬映射会执行出错误结果
-const ALIASES: &[(&str, &str)] = &[
-    // 旧名/别家写法统一收进来：模型在不同框架的训练下会把读/写叫成
-    // file_read、FileRead、readFile……入口映射一次，下游只见规范名
-    ("fileread", "read_file"),
-    ("filewrite", "write_file"),
-    ("read", "read_file"),
-    ("cat", "read_file"),
-    ("view", "read_file"),
-    ("write", "write_file"),
-    ("createfile", "write_file"),
-    ("savefile", "write_file"),
-    ("bash", "shell_exec"),
-    ("sh", "shell_exec"),
-    ("shell", "shell_exec"),
-    ("exec", "shell_exec"),
-    ("execute", "shell_exec"),
-    ("executecommand", "shell_exec"),
-    ("runshellcommand", "shell_exec"),
-    ("runcommand", "shell_exec"),
-    ("terminal", "shell_exec"),
-    ("run", "shell_exec"),
-    ("search", "grep"),
-    ("ripgrep", "grep"),
-    ("rg", "grep"),
-    ("grepsearch", "grep"),
-    ("searchfiles", "grep"),
-    ("find", "glob"),
-    ("findfiles", "glob"),
-    ("globsearch", "glob"),
-    ("list", "glob"),
-    // 改名前的旧名：目录查询三个工具从 app_* 改成 source_* 之后，
-    // 模型可能照着旧会话里的写法调用
-    ("applist", "source_list"),
-    ("appget", "source_get"),
-    ("appsetenabled", "source_set_enabled"),
-];
-
 /// 名字归一：小写、去掉分隔符（read-file / ReadFile / READ_FILE 同义）
-fn normalize_name(name: &str) -> String {
+pub(super) fn normalize_name(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '-' && *c != '_' && *c != ' ')
         .flat_map(char::to_lowercase)
         .collect()
 }
 
-/// 把一份工具名清单（例如 spawn_agent 的 tools 参数）归一成注册表里的规范名。
-///
-/// 为什么需要：清单是模型写的，模型在不同框架的训练下会把读/写叫成
-/// file_read、readFile……直接拿去做集合求交会被静默剔除，子 agent 因此
-/// 丢掉读文件这类工具（实测：一次工具改名之后，只有名字没动过的工具活了下来）。
-/// 归一放在求交之前做，旧写法自愈。注册表里确实没有的名字仍然剔除
-///（拼写错误 / 已下架）。
-pub(crate) fn canonicalize_names(names: &[String], available: &[String]) -> Vec<String> {
-    names
-        .iter()
-        .filter_map(|name| resolve_tool_name(name, available).map(|(canonical, _)| canonical))
-        .collect()
-}
-
-/// 把模型给的工具名映射到本工具集里的规范名。
-///
-/// 先认拼写差异（大小写 / - / _），再查别名表；都不中返回 None
-///（调用方按「未知工具」处理，附最近邻建议）。命中别名时返回说明文字，
-/// 执行成功后会随结果回灌给模型——下一轮它直接用规范名
-pub(crate) fn resolve_tool_name(
+/// 把模型给的工具名映射到这批工具里的规范名：先认拼写差异（大小写 / - / _），
+/// 再查别名表；都不中返回 None（调用方按「未知工具」处理）。命中别名时带一句
+/// 说明，执行成功后随结果回灌给模型——下一轮它直接用规范名
+pub(super) fn resolve_tool_name(
     name: &str,
     available: &[String],
+    aliases: &BTreeMap<String, String>,
 ) -> Option<(String, Option<String>)> {
     let wanted = normalize_name(name);
     if let Some(hit) = available
@@ -96,12 +43,12 @@ pub(crate) fn resolve_tool_name(
             .then(|| format!("工具名 {name} 不是本工具集的写法，已按 {hit} 执行"));
         return Some((hit.clone(), note));
     }
-    let (_, target) = ALIASES.iter().find(|(alias, _)| *alias == wanted)?;
+    let target = aliases.get(&wanted)?;
     // 目标工具不一定在本 step 可用（按权限/角色过滤）：不可用就不映射，
     // 走「未知工具」路径——否则等于给出「已知但不可用」的错误答案
     available
         .iter()
-        .find(|candidate| candidate.as_str() == *target)
+        .find(|candidate| candidate.as_str() == target.as_str())
         .map(|hit| {
             (
                 hit.clone(),
@@ -351,19 +298,27 @@ mod tests {
             .collect()
     }
 
+    /// 本用例的别名表：read 是 read_file 的别名（生产里由各工具声明、注册表收集）
+    fn aliases() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("read".to_string(), "read_file".to_string()),
+            ("fileread".to_string(), "read_file".to_string()),
+        ])
+    }
+
     /// 别名与拼写差异都映射到规范名，并带回说明（执行后回灌给模型）
     #[test]
     fn alias_and_spelling_map_to_the_canonical_name() {
         let names = available();
-        let (name, note) = resolve_tool_name("read", &names).expect("read 别名");
+        let (name, note) = resolve_tool_name("read", &names, &aliases()).expect("read 别名");
         assert_eq!(name, "read_file");
         assert!(note.unwrap().contains("read_file"));
 
-        let (name, note) = resolve_tool_name("FileRead", &names).expect("拼写差异");
+        let (name, note) = resolve_tool_name("FileRead", &names, &aliases()).expect("拼写差异");
         assert_eq!(name, "read_file");
         assert!(note.is_some(), "拼写不同也要说明");
 
-        let (name, note) = resolve_tool_name("read_file", &names).expect("规范名");
+        let (name, note) = resolve_tool_name("read_file", &names, &aliases()).expect("规范名");
         assert_eq!(name, "read_file");
         assert!(note.is_none(), "规范名不该产生说明");
     }
@@ -372,7 +327,7 @@ mod tests {
     #[test]
     fn alias_target_missing_from_the_set_is_not_mapped() {
         let only_read = vec!["read_file".to_string()];
-        assert!(resolve_tool_name("bash", &only_read).is_none());
+        assert!(resolve_tool_name("bash", &only_read, &aliases()).is_none());
     }
 
     /// 单数路径搬进 files[0]，offset/limit 一并带走——模型常给单数形状

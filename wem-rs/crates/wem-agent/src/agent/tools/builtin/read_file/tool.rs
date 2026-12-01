@@ -51,6 +51,11 @@ struct FileReadEntry {
 
 #[async_trait]
 impl Tool for FileRead {
+    /// 模型在不同框架的训练下会把读文件叫成 read / cat / view / file_read
+    fn aliases(&self) -> &'static [&'static str] {
+        &["fileread", "read", "cat", "view"]
+    }
+
     fn name(&self) -> &str {
         "read_file"
     }

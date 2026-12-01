@@ -19,6 +19,11 @@ struct SourceGetArgs {
 
 #[async_trait]
 impl Tool for SourceGet {
+    /// 改名前的旧名（app_* → source_*）：模型可能照着旧会话里的写法调用
+    fn aliases(&self) -> &'static [&'static str] {
+        &["appget"]
+    }
+
     fn name(&self) -> &str {
         "source_get"
     }

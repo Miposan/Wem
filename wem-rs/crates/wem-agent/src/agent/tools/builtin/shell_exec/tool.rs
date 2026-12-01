@@ -27,6 +27,21 @@ fn summary_label(result: &ToolResult) -> &'static str {
 
 #[async_trait]
 impl Tool for ShellExec {
+    fn aliases(&self) -> &'static [&'static str] {
+        &[
+            "bash",
+            "sh",
+            "shell",
+            "exec",
+            "execute",
+            "executecommand",
+            "runshellcommand",
+            "runcommand",
+            "terminal",
+            "run",
+        ]
+    }
+
     fn name(&self) -> &str {
         "shell_exec"
     }

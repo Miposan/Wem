@@ -27,6 +27,10 @@ struct FileWriteArgs {
 
 #[async_trait]
 impl Tool for FileWrite {
+    fn aliases(&self) -> &'static [&'static str] {
+        &["filewrite", "write", "createfile", "savefile"]
+    }
+
     fn name(&self) -> &str {
         "write_file"
     }

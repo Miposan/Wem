@@ -105,6 +105,92 @@ mod tests {
         }
     }
 
+    /// 带别名的探针工具：别名由工具自己声明（Tool::aliases）
+    struct AliasedTool {
+        name: &'static str,
+        aliases: &'static [&'static str],
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for AliasedTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn description(&self) -> &str {
+            "aliased"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({})
+        }
+        fn aliases(&self) -> &'static [&'static str] {
+            self.aliases
+        }
+        fn summary(&self, _: &serde_json::Value, _: &ToolResult) -> String {
+            "aliased".to_string()
+        }
+        async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> ToolResult {
+            ToolResult::ok("ok")
+        }
+    }
+
+    /// 别名命中规范名：模型写 read 解析到 read_file，拼写差异（Read）也认；
+    /// 注册表里没有的名字仍然剔除
+    #[test]
+    fn alias_resolves_to_the_canonical_name() {
+        let registry = ToolRegistry::new();
+        assert_eq!(
+            registry.aliases().get("read").map(String::as_str),
+            Some("read_file")
+        );
+        assert_eq!(
+            registry.canonicalize_names(&["Read".into(), "rg".into(), "nope".into()]),
+            ["read_file", "grep"]
+        );
+    }
+
+    /// 别名撞上别人的规范名、或两个工具声明同一个别名，注册失败并点名双方，
+    /// 整批不装——静默的话，模型写 read 会跑到别的工具上
+    #[test]
+    fn alias_conflicts_are_rejected_at_registration() {
+        let registry = ToolRegistry::new();
+        let error = registry
+            .replace_mcp_tools(
+                "a",
+                vec![Arc::new(AliasedTool {
+                    name: "mcp__a__x",
+                    aliases: &["read"],
+                })],
+                vec![None],
+            )
+            .expect_err("别名撞上 read_file 的规范名");
+        assert!(
+            error.contains("mcp__a__x") && error.contains("read_file"),
+            "错误要点名双方: {error}"
+        );
+
+        let error = registry
+            .replace_mcp_tools(
+                "a",
+                vec![
+                    Arc::new(AliasedTool {
+                        name: "mcp__a__x",
+                        aliases: &["zzz"],
+                    }),
+                    Arc::new(AliasedTool {
+                        name: "mcp__a__y",
+                        aliases: &["zzz"],
+                    }),
+                ],
+                vec![None, None],
+            )
+            .expect_err("两个工具声明同一个别名");
+        assert!(
+            error.contains("mcp__a__x") && error.contains("mcp__a__y") && error.contains("zzz"),
+            "错误要点名双方与撞上的别名: {error}"
+        );
+        assert!(registry.get("mcp__a__x").is_none(), "撞了整批不装");
+    }
+
     #[test]
     fn registry_tracks_builtin_and_mcp_origins() {
         let registry = ToolRegistry::new();
@@ -377,6 +463,35 @@ impl ToolOrigin {
 struct RegistryState {
     tools: HashMap<String, ToolEntry>,
     origins: BTreeMap<String, ToolOrigin>,
+    /// 别名 → 规范名（两边都已归一）。注册时从各工具的 aliases() 收集，撞了就拒绝
+    aliases: BTreeMap<String, String>,
+}
+
+/// 从一批工具收集「别名 → 规范名」。两个工具声明同一个别名、或别名撞上别人的
+/// 规范名，都拒绝并点名双方：静默的话，模型写 read 会跑到别的工具上，比报错难查十倍
+fn collect_aliases(tools: &HashMap<String, ToolEntry>) -> Result<BTreeMap<String, String>, String> {
+    let mut canonical: BTreeMap<String, &str> = BTreeMap::new();
+    for name in tools.keys() {
+        canonical.insert(super::args::normalize_name(name), name);
+    }
+    let mut aliases = BTreeMap::new();
+    for (name, entry) in tools {
+        for alias in entry.handler.tool().aliases() {
+            let key = super::args::normalize_name(alias);
+            if let Some(&owner) = canonical.get(&key) {
+                return Err(format!(
+                    "工具别名冲突：{name} 的别名 {alias} 撞上 {owner} 的规范名"
+                ));
+            }
+            if let Some(owner) = aliases.get(&key) {
+                return Err(format!(
+                    "工具别名冲突：{name} 与 {owner} 同时声明了别名 {alias}"
+                ));
+            }
+            aliases.insert(key, name.clone());
+        }
+    }
+    Ok(aliases)
 }
 
 pub struct ToolRegistry {
@@ -402,6 +517,7 @@ impl ToolRegistry {
             state: RwLock::new(RegistryState {
                 tools: HashMap::new(),
                 origins: BTreeMap::from([("builtin".to_string(), ToolOrigin::BuiltIn)]),
+                aliases: BTreeMap::new(),
             }),
             failures: RwLock::new(BTreeMap::new()),
             generation: AtomicU64::new(0),
@@ -551,6 +667,17 @@ impl ToolRegistry {
         let installed = !staged.is_empty();
         let removed = {
             let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            // 别名先验后写：撞了整批不装，注册表保持原样
+            let mut prospective: HashMap<String, ToolEntry> = state
+                .tools
+                .iter()
+                .filter(|(_, entry)| entry.origin != origin)
+                .map(|(name, entry)| (name.clone(), entry.clone()))
+                .collect();
+            for entry in &staged {
+                prospective.insert(entry.spec.name.clone(), entry.clone());
+            }
+            let aliases = collect_aliases(&prospective)?;
             let removed = Self::remove_origin_entries(&mut state, &origin);
             if !staged.is_empty() {
                 state.origins.insert(origin.key(), origin.clone());
@@ -558,6 +685,7 @@ impl ToolRegistry {
             for entry in staged {
                 state.tools.insert(entry.spec.name.clone(), entry);
             }
+            state.aliases = aliases;
             removed
         };
         if removed || installed {
@@ -576,6 +704,8 @@ impl ToolRegistry {
         let spec = handler.tool().spec();
         let name = spec.name.clone();
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let previous = state.tools.get(&name).cloned();
+        let key = name.clone();
         state.origins.insert(origin.key(), origin.clone());
         state.tools.insert(
             name,
@@ -587,8 +717,53 @@ impl ToolRegistry {
                 spec,
             },
         );
+        // 别名撞了就把刚放进去的条目撤回来，注册表保持原样
+        match collect_aliases(&state.tools) {
+            Ok(aliases) => state.aliases = aliases,
+            Err(error) => {
+                match previous {
+                    Some(entry) => {
+                        state.tools.insert(entry.spec.name.clone(), entry);
+                    }
+                    None => {
+                        state.tools.remove(&key);
+                    }
+                }
+                drop(state);
+                // 内置与运行时工具的别名表是编译期定下的：撞了是编程错误，没有
+                // 可恢复的处理办法；MCP 来源走 replace_mcp_tools，那边交回 Err
+                panic!("{error}");
+            }
+        }
         drop(state);
         self.changed();
+    }
+
+    /// 别名 → 规范名的快照：某个 Step 的工具集按它解析模型写的名字
+    pub(crate) fn aliases(&self) -> BTreeMap<String, String> {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .aliases
+            .clone()
+    }
+
+    /// 把一份工具名清单（例如 spawn_agent 的 tools 参数）归一成注册表里的规范名。
+    ///
+    /// 为什么需要：清单是模型写的，模型在不同框架的训练下会把读/写叫成
+    /// file_read、readFile……直接拿去做集合求交会被静默剔除，子 agent 因此
+    /// 丢掉读文件这类工具（实测：一次工具改名之后，只有名字没动过的工具活了下来）。
+    /// 归一放在求交之前做，旧写法自愈。注册表里确实没有的名字仍然剔除
+    ///（拼写错误 / 已下架）。
+    pub(crate) fn canonicalize_names(&self, names: &[String]) -> Vec<String> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let all: Vec<String> = state.tools.keys().cloned().collect();
+        names
+            .iter()
+            .filter_map(|name| {
+                super::args::resolve_tool_name(name, &all, &state.aliases).map(|(c, _)| c)
+            })
+            .collect()
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<ToolEntry> {
@@ -761,6 +936,10 @@ impl ToolRegistry {
     fn remove_origin_entries(state: &mut RegistryState, origin: &ToolOrigin) -> bool {
         let before = state.tools.len();
         state.tools.retain(|_, entry| entry.origin != *origin);
+        // 别名跟着工具走：卸载来源后它的别名不能再指向空处（收不回来的冲突也一并解除）
+        state
+            .aliases
+            .retain(|_, target| state.tools.contains_key(target));
         state.origins.remove(&origin.key()).is_some() || before != state.tools.len()
     }
 

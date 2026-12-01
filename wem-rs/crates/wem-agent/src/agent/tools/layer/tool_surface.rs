@@ -69,20 +69,16 @@ pub fn is_core_source(source: &str) -> bool {
 /// 此前主 agent 也按白名单裁剪，而白名单是创建会话时物化的「当时的全部工具」
 /// 快照，结果后加的内置工具（history_search / timer / source_list …）对老会话
 /// 永远不可见。显式列表里不在注册表中的名字照旧静默剔除（拼写错误 / 已下架）
+/// allowed 进来之前已由调用方按注册表的别名表归一成规范名
 fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<String> {
     let mut v: Vec<String> = match role {
         ToolRole::Main => all.to_vec(),
         ToolRole::SubAgent if allowed.is_empty() => all.to_vec(),
-        // 白名单先归一到注册表里的规范名再求交：会话配置是持久化的，里面有
-        // 改名前的旧写法（file_read 一类），不归一就会被静默剔除，子 agent
-        // 因此丢掉读文件工具（见 args::canonicalize_names 的说明）
-        ToolRole::SubAgent => {
-            let allowed = super::args::canonicalize_names(allowed, all);
-            all.iter()
-                .filter(|n| allowed.iter().any(|a| a == *n))
-                .cloned()
-                .collect()
-        }
+        ToolRole::SubAgent => all
+            .iter()
+            .filter(|n| allowed.iter().any(|a| a == *n))
+            .cloned()
+            .collect(),
     };
     // 协议通道始终在（前提是注册表里有），再按角色去掉不该有的
     for name in PROTOCOL_TOOLS {
@@ -113,6 +109,8 @@ pub struct AgentToolSet {
     generation: u64,
     discoverable_sources: BTreeSet<String>,
     deferred_sources: Vec<String>,
+    /// 注册表别名表的快照：模型写的名字按它归一到本快照里的规范名
+    aliases: BTreeMap<String, String>,
 }
 
 impl AgentToolSet {
@@ -125,7 +123,7 @@ impl AgentToolSet {
     ) -> Self {
         // 白名单归一一次，后面「裁剪」和「可选来源点名」都用同一份规范名
         let all = registry.all_names();
-        let allowed = super::args::canonicalize_names(allowed, &all);
+        let allowed = registry.canonicalize_names(allowed);
         let names = effective_tools(role, &allowed, &all);
         let candidates: BTreeMap<String, ToolEntry> = names
             .into_iter()
@@ -200,7 +198,15 @@ impl AgentToolSet {
             generation: registry.generation(),
             discoverable_sources,
             deferred_sources,
+            aliases: registry.aliases(),
         }
+    }
+
+    /// 模型写的工具名 → 本快照里的规范名。先认拼写差异，再查别名；目标不在本
+    /// 快照里就不映射，走「未知工具」。命中别名时带一句说明，执行后回灌给模型
+    pub(crate) fn resolve_name(&self, name: &str) -> Option<(String, Option<String>)> {
+        let available: Vec<String> = self.defs.iter().map(|def| def.name.clone()).collect();
+        super::args::resolve_tool_name(name, &available, &self.aliases)
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&ToolEntry> {
@@ -324,8 +330,10 @@ mod tests {
     /// 白名单里写的是 file_read，交集后只剩名字没动过的工具
     #[test]
     fn stale_allowlist_names_are_canonicalized_for_sub_agent() {
+        let registry = ToolRegistry::new();
         let all = s(&["read_file", "write_file", "shell_exec", "send_to_main"]);
-        let stale = s(&["file_read", "file_write", "shell_exec"]);
+        // 归一在 AgentToolSet::resolve 里按注册表的别名表做（file_read 是 read_file 声明的别名）
+        let stale = registry.canonicalize_names(&s(&["file_read", "file_write", "shell_exec"]));
         let got = effective_tools(ToolRole::SubAgent, &stale, &all);
         assert_eq!(
             got,
