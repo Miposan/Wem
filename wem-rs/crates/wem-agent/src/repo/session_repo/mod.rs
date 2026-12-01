@@ -24,8 +24,8 @@ pub(crate) use projection::tool_pairs_complete;
 pub use projection::{
     MessageRow, RewindCandidate, effective_messages, effective_messages_up_to, exists,
     has_messages, history_page, list_folders, list_session_summaries, load_actions, load_messages,
-    load_recent_tool_calls, max_seq, rewind_candidates, rewind_committed_after,
-    rewind_target_visible, session_folder, timeline_rows,
+    load_messages_after, load_recent_tool_calls, max_seq, rewind_candidates,
+    rewind_committed_after, rewind_target_visible, session_folder, timeline_rows,
 };
 
 pub use purge::delete_session_facts;

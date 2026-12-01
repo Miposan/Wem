@@ -84,7 +84,7 @@ pub struct SessionDeps {
     pub context_limits: Arc<RwLock<ContextLimits>>,
     /// 子 agent 池上限（热重载共享）
     pub max_sub_agents: Arc<RwLock<usize>>,
-    /// 子 agent 空闲多久自动休眠（秒；热重载共享）
+    /// 空闲多久释放内存（秒；热重载共享）：子 agent 空闲休眠与会话闲置卸载共用
     pub idle_timeout_secs: Arc<RwLock<u64>>,
 }
 

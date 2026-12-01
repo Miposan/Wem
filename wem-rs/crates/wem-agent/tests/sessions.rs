@@ -201,7 +201,7 @@ fn build_hub_with_models(
     let registry = ModelRegistry::from_providers_with(
         vec![(ProviderConfig::default(), info)],
         default_model,
-        Arc::new(move |_| provider.clone()),
+        Arc::new(move |_: &ProviderConfig| provider.clone() as Arc<dyn Provider>),
     )
     .expect("装配测试用的模型登记表");
     let db = wem_agent::repo::init_memory_db();
@@ -660,6 +660,90 @@ async fn an_idle_unloaded_session_reloads_and_continues_the_conversation() {
             "历史里应有 {expected}: {texts:?}"
         );
     }
+
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();
+}
+
+/// 压缩过的会话闲置卸载再重建：模型视图从折叠下界装载，与卸载前内存里的那份
+/// 逐条相同——重建不再读已被压缩掉的原始历史，视图却一字不差；界面历史照旧
+/// 从全量读，被压缩掉的原文仍翻得到
+#[tokio::test]
+async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
+    use std::time::Duration;
+    use wem_agent::agent::context::{ContextEntry, ContextView};
+    use wem_agent::agent::ledger::MessageKind;
+
+    let (_dir, dir) = work_dir();
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::Text("第一轮答复".into()),
+        Step::Text("第二轮答复".into()),
+        Step::Text("第三轮答复".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let mut events = session_events(&hub, &id);
+    for i in 0..3 {
+        hub.start_chat_stream(&id, format!("问题{i}"), None, None, Vec::new())
+            .await
+            .unwrap();
+        let (_, _, error) = drain_until_settled(&mut events, 15).await;
+        assert!(error.is_none(), "不应有错误: {error:?}");
+    }
+    let session = hub.get_session(&id).unwrap();
+    session.force_compact().await.unwrap();
+
+    // 模型视角的对话条目。环境注入随会话是否已有环境基线而变，不参与比较
+    let conversation = |view: &ContextView| -> Vec<String> {
+        view.entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ContextEntry::Message(message) if message.kind() != MessageKind::Environment => {
+                    Some(format!("{message:?}"))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let before = conversation(&session.context_view("main").await.unwrap());
+    assert!(
+        before
+            .iter()
+            .any(|message| message.contains("mock compact summary")),
+        "前提：历史已压缩"
+    );
+    assert_eq!(before.len(), 5, "前提：压缩后视图 = 摘要 + 保留的 4 条尾部");
+
+    assert_eq!(hub.unload_idle_sessions(Duration::ZERO).await, 1);
+    assert!(hub.load_session(&id).await);
+    let after = conversation(
+        &hub.get_session(&id)
+            .unwrap()
+            .context_view("main")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(after, before, "重建后的模型视图与卸载前逐条相同");
+
+    // 界面历史照旧从全量读：被压缩掉的原文仍翻得到
+    let page = hub
+        .agent_history(&id, "main", None, 100)
+        .await
+        .expect("历史分页");
+    let texts: Vec<String> = page
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            wem_agent::agent::sessions::history::HistoryEntry::Message { message, .. } => {
+                message.text_content().map(str::to_string)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "问题0"),
+        "压缩只影响模型视图，不影响界面历史: {texts:?}"
+    );
 
     std::fs::remove_dir_all(dir).ok();
     std::fs::remove_dir_all(wem_layout::session_dir(&id)).ok();

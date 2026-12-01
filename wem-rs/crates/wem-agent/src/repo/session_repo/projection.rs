@@ -36,18 +36,23 @@ pub fn load_messages(
     conn: &Connection,
     agent_id: &str,
 ) -> Result<Vec<MessageRow>, rusqlite::Error> {
+    load_messages_after(conn, agent_id, -1)
+}
+
+/// 读 after_seq 之后的 LedgerMessage（按 seq 升序；坏行容错跳过）。只有模型视图的
+/// 折叠从下界起读（见 fold_start）；界面历史、检索、回退点与压缩边界的换算照旧
+/// 读全量——它们要的正是全部原始行
+pub fn load_messages_after(
+    conn: &Connection,
+    agent_id: &str,
+    after_seq: i64,
+) -> Result<Vec<MessageRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT seq, created_at, created_at_ms, payload FROM agent_messages
-         WHERE agent_id = ?1 ORDER BY seq",
+         WHERE agent_id = ?1 AND seq > ?2 ORDER BY seq",
     )?;
-    let rows = stmt.query_map(params![agent_id], message_columns)?;
-    let mut out = Vec::new();
-    for row in rows {
-        if let Some(message) = message_row(row?) {
-            out.push(message);
-        }
-    }
-    Ok(out)
+    let rows = stmt.query_map(params![agent_id, after_seq], message_columns)?;
+    collect_messages(rows)
 }
 
 /// 最近 limit 条带工具块的消息（assistant 的 tool_use、tool_result 的结果），新的在前。
@@ -64,6 +69,13 @@ pub fn load_recent_tool_calls(
          ORDER BY seq DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![agent_id, limit as i64], message_columns)?;
+    collect_messages(rows)
+}
+
+fn collect_messages<I>(rows: I) -> Result<Vec<MessageRow>, rusqlite::Error>
+where
+    I: Iterator<Item = rusqlite::Result<(i64, String, i64, String)>>,
+{
     let mut out = Vec::new();
     for row in rows {
         if let Some(message) = message_row(row?) {
@@ -194,13 +206,62 @@ pub fn rewind_committed_after(
 /// 折叠派生消息视图（全会话视角）：按 seq 顺序应用 LedgerMessage / 压缩边界 /
 /// 清空边界 / 对话回退，得到「当前有效」的消息窗口。tool 配对不变量由
 /// 写入侧保证（boundary 只落在配对完整边界）。重放产物喂给 ContextManager。
+///
+/// 从折叠下界起读（见 fold_start）：下界之前的原始行已被折叠掉，全量折叠的结果里
+/// 不会有它们，读进来只是白读
 pub fn effective_messages(
     conn: &Connection,
     agent_id: &str,
 ) -> Result<Vec<LedgerMessage>, rusqlite::Error> {
-    let rows = load_messages(conn, agent_id)?;
     let actions = load_actions(conn, agent_id)?;
+    let rows = load_messages_after(conn, agent_id, fold_start(&actions))?;
     Ok(fold_messages(&rows, &actions))
+}
+
+/// 模型视图从哪条之后读起：返回 seq，装载只读 seq 比它大的行（-1 = 从头读）。
+///
+/// 压缩只发生在内存视图上：Compact 记着「折到哪条」，被折掉的原始历史模型永远
+/// 看不到。从第 1 条读起，读进来的正是这批作废数据，然后还得再折叠一遍——同一件
+/// 事每次重建都重做，长会话里作废的部分往往还是大头。
+///
+/// 下界顺着历史操作算，不能只看最后一次压缩。每一步之后记下当时的水位（最早的
+/// 可能可见位置）：压缩取「边界之后」与「摘要」里靠前的，清空取清空点之后；回退
+/// 是「截到目标处，再接上回退点之后的消息」，目标处当时的视图会整个回来——所以
+/// 取「目标时刻的水位」与「回退点」里靠前的。压缩之后回退到边界之前，水位就跟着
+/// 退回去。没有回退时，它就是最后一次压缩的边界。
+///
+/// 不变量：全量折叠的结果里不会有 seq 不大于水位的行。依据是每种操作之后可见
+/// 的行都落在水位之后（压缩只留边界之后的行与摘要；清空之后只有清空点之后的行；
+/// 回退之后是目标时刻的视图加回退点之后的行），而操作之间新推进来的行又都排在
+/// 刚触发它的那一行之后。下界装载因此与全量装载折叠出同一份视图
+///
+/// 这份等价以行没有损坏为前提：下界之前的坏行（反序列化失败、被跳过的行）不再
+/// 被读到，锚在它上面的历史操作会改在开头触发；压缩摘要本身是坏行时，水位会
+/// 多裁掉一段。那是库已损坏的场景，这里不兜
+pub(crate) fn fold_start(actions: &[HistoryActionRow]) -> i64 {
+    let mut after = -1;
+    // 每一步之后的水位，按 at_seq 记：回退要查「目标时刻」的那一个
+    let mut levels: Vec<(i64, i64)> = Vec::with_capacity(actions.len());
+    for HistoryActionRow { at_seq, action, .. } in actions {
+        after = match action {
+            HistoryAction::Compact {
+                summary_seq,
+                replaced_through_seq,
+            } => (*summary_seq - 1).min(after.max(*replaced_through_seq)),
+            HistoryAction::Clear => after.max(*at_seq),
+            HistoryAction::Rewind { target_seq, .. } => {
+                let at_target = levels
+                    .iter()
+                    .rev()
+                    .find(|(at, _)| *at <= *target_seq)
+                    .map_or(-1, |(_, level)| *level);
+                at_target.min(*at_seq)
+            }
+            HistoryAction::RunEnded { .. } => after,
+        };
+        levels.push((*at_seq, after));
+    }
+    after
 }
 
 /// 截至某序号（含）的折叠派生——rewind 边界校验用（回退后的模型视角先算
@@ -1359,5 +1420,314 @@ mod tests {
         let texts = view_texts(&derived);
         assert_eq!(texts, vec!["A"], "多条回退按序折叠: {derived:?}");
         assert!(seq_c > seq_b, "测试前提：seq 单调递增");
+    }
+
+    // ─── 下界装载 ──────────────────────────────────────────────────
+
+    /// 对照口径：读全部原始行再折叠（下界装载之前的做法）
+    fn full_fold(conn: &Connection, agent_id: &str) -> Vec<LedgerMessage> {
+        fold_messages(
+            &load_messages(conn, agent_id).unwrap(),
+            &load_actions(conn, agent_id).unwrap(),
+        )
+    }
+
+    fn user(conn: &Connection, agent_id: &str, text: &str) {
+        append(conn, agent_id, None, &LedgerMessage::user(text), "t").unwrap();
+    }
+
+    fn compact(conn: &Connection, agent_id: &str, replaced_messages: usize) {
+        write_history(
+            conn,
+            agent_id,
+            None,
+            &HistoryWrite::Compact {
+                summary: LedgerMessage::compact(MessageSender::new(MessageSender::USER), "摘要"),
+                replaced_messages,
+            },
+            "t",
+        )
+        .unwrap();
+    }
+
+    fn rewind(conn: &Connection, agent_id: &str, target_seq: i64) {
+        write_history(
+            conn,
+            agent_id,
+            None,
+            &HistoryWrite::Rewind {
+                target_seq,
+                snapshot_point: None,
+                reason: "test".into(),
+                notice: LedgerMessage::notice(MessageSender::new(MessageSender::SYSTEM), "已回退"),
+            },
+            "t",
+        )
+        .unwrap();
+    }
+
+    fn start_of(conn: &Connection, agent_id: &str) -> i64 {
+        fold_start(&load_actions(conn, agent_id).unwrap())
+    }
+
+    /// 下界装载折叠出的视图必须与全量装载逐条相同；交回下界装载实际读了几行
+    fn assert_same_view(conn: &Connection, agent_id: &str) -> usize {
+        let bounded = effective_messages(conn, agent_id).unwrap();
+        let full = full_fold(conn, agent_id);
+        assert_eq!(
+            format!("{bounded:?}"),
+            format!("{full:?}"),
+            "下界装载与全量装载折叠出的视图分叉"
+        );
+        load_messages_after(conn, agent_id, start_of(conn, agent_id))
+            .unwrap()
+            .len()
+    }
+
+    /// 验收：6 条历史压缩到第 4 条。视图 = 摘要接在最前 + 下界之后的 2 条，与
+    /// 「全量装载再折叠」逐条相同；读进来的只有摘要与那 2 条，作废的 4 条不读
+    #[test]
+    fn bounded_load_matches_a_full_load_after_one_compaction() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..6 {
+            user(&conn, "s1", &format!("m{i}"));
+        }
+        compact(&conn, "s1", 4);
+
+        assert_eq!(
+            start_of(&conn, "s1"),
+            3,
+            "下界 = 最后一次压缩的 replaced_through_seq"
+        );
+        assert_eq!(
+            assert_same_view(&conn, "s1"),
+            3,
+            "只读摘要与下界之后的 2 条"
+        );
+        assert_eq!(
+            load_messages(&conn, "s1").unwrap().len(),
+            7,
+            "对照：全量装载要读 7 行"
+        );
+        assert_eq!(
+            view_texts(&effective_messages(&conn, "s1").unwrap()),
+            vec!["摘要", "m4", "m5"]
+        );
+    }
+
+    /// 下界跟着历史操作走：没压缩过就是从头读（与从前的行为一字不差）；压缩多次
+    /// 以最后一次为准；下界之后的新消息不动它；清空取清空点
+    #[test]
+    fn fold_start_follows_the_latest_compaction_and_the_clear() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..6 {
+            user(&conn, "s1", &format!("m{i}"));
+        }
+        assert_eq!(start_of(&conn, "s1"), -1, "没压缩过：从头读");
+        assert_eq!(assert_same_view(&conn, "s1"), 6);
+
+        compact(&conn, "s1", 4);
+        assert_eq!(assert_same_view(&conn, "s1"), 3);
+
+        user(&conn, "s1", "m6");
+        user(&conn, "s1", "m7");
+        assert_eq!(
+            assert_same_view(&conn, "s1"),
+            5,
+            "下界不动，新消息接在后面一起读进来"
+        );
+        assert_eq!(
+            view_texts(&effective_messages(&conn, "s1").unwrap()),
+            vec!["摘要", "m4", "m5", "m6", "m7"]
+        );
+
+        // 第二次压缩取代到 m4（视图前 2 条）：以它为准，从 m5 起读
+        compact(&conn, "s1", 2);
+        assert_eq!(start_of(&conn, "s1"), 4);
+        assert_eq!(
+            assert_same_view(&conn, "s1"),
+            5,
+            "m5、m6、m7 与两份摘要：旧摘要读得进来，但已被第二次压缩折掉"
+        );
+        assert_eq!(
+            view_texts(&effective_messages(&conn, "s1").unwrap()),
+            vec!["摘要", "m5", "m6", "m7"]
+        );
+
+        write_history(&conn, "s1", None, &HistoryWrite::Clear, "t").unwrap();
+        assert_eq!(assert_same_view(&conn, "s1"), 0, "清空之后没有可见的行");
+        assert!(effective_messages(&conn, "s1").unwrap().is_empty());
+
+        user(&conn, "s1", "m8");
+        assert_eq!(assert_same_view(&conn, "s1"), 1);
+        assert_eq!(
+            view_texts(&effective_messages(&conn, "s1").unwrap()),
+            vec!["m8"]
+        );
+    }
+
+    /// 压缩之后回退到边界之前：回退是「截到目标处，再接上回退点之后的消息」，
+    /// 目标处当时的视图整个回来，下界必须跟着退回去。只看最后一次压缩的话，
+    /// 装载的行里没有目标行，折叠找不到目标就把视图清空
+    #[test]
+    fn rewind_before_the_compaction_boundary_pulls_the_start_back() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..6 {
+            user(&conn, "s1", &format!("m{i}"));
+        }
+        compact(&conn, "s1", 4);
+        assert_eq!(start_of(&conn, "s1"), 3);
+
+        rewind(&conn, "s1", 0);
+        assert_eq!(start_of(&conn, "s1"), -1, "目标在一切操作之前：退回从头读");
+        assert_same_view(&conn, "s1");
+        assert_eq!(
+            view_texts(&effective_messages(&conn, "s1").unwrap()),
+            vec!["m0", "已回退"],
+            "模型重新看到 m0：压缩对回退到的位置不再生效"
+        );
+    }
+
+    /// 回退落在压缩摘要之后：目标处当时的视图以摘要打头，下界仍是压缩边界，
+    /// 读的行不增
+    #[test]
+    fn rewind_after_the_compaction_summary_keeps_the_start() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..6 {
+            user(&conn, "s1", &format!("m{i}"));
+        }
+        compact(&conn, "s1", 4);
+        user(&conn, "s1", "m6");
+        user(&conn, "s1", "m7");
+
+        rewind(&conn, "s1", 7);
+        assert_eq!(start_of(&conn, "s1"), 3, "目标在摘要之后：下界仍是压缩边界");
+        assert_eq!(assert_same_view(&conn, "s1"), 6);
+        assert_eq!(
+            view_texts(&effective_messages(&conn, "s1").unwrap()),
+            vec!["摘要", "m4", "m5", "m6", "已回退"]
+        );
+    }
+
+    /// 随机历史下的差分：消息、压缩、清空、回退、Run 收尾随机混排几百条历史，每写
+    /// 一步就比较一次——下界装载折叠出的视图与全量装载逐条相同。单点用例钉不住
+    /// 这些边界的全部组合，这条能
+    #[test]
+    fn bounded_load_folds_the_same_view_as_a_full_load_on_random_histories() {
+        use crate::agent::sessions::history::{RunEnded, RunOutcome};
+
+        /// 确定性的小伪随机数（xorshift64）：样本可复现，不为一条测试引入 rand
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+
+            fn below(&mut self, bound: u64) -> u64 {
+                self.next() % bound
+            }
+        }
+
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let (mut compactions, mut clears, mut rewinds) = (0, 0, 0);
+        for history in 0..300 {
+            let agent_id = format!("rand-{history}");
+            for _ in 0..(6 + rng.below(30)) {
+                let last_seq = max_seq(&conn, &agent_id).unwrap().unwrap_or(-1);
+                match rng.below(100) {
+                    // 消息：用户与助手交替；少数是环境注入（折叠时跳过不进视图，
+                    // 但它的 seq 可以是历史操作的锚点）
+                    roll if roll < 4 => {
+                        append(
+                            &conn,
+                            &agent_id,
+                            None,
+                            &LedgerMessage::environment(format!("env {}", last_seq + 1)),
+                            "t",
+                        )
+                        .unwrap();
+                    }
+                    roll if roll < 62 => {
+                        let text = format!("m{}", last_seq + 1);
+                        let message = if last_seq % 2 == 0 {
+                            LedgerMessage::user(text)
+                        } else {
+                            LedgerMessage::assistant(text)
+                        };
+                        append(&conn, &agent_id, None, &message, "t").unwrap();
+                    }
+                    // 压缩：取代当前有效视图里随机的条数（0 = 只写摘要）。条数按全量
+                    // 折叠数，不借助被测的下界装载
+                    roll if roll < 80 => {
+                        compactions += 1;
+                        let view_len = full_fold(&conn, &agent_id).len();
+                        write_history(
+                            &conn,
+                            &agent_id,
+                            None,
+                            &HistoryWrite::Compact {
+                                summary: LedgerMessage::compact(
+                                    MessageSender::new(MessageSender::USER),
+                                    format!("摘要 {history}"),
+                                ),
+                                replaced_messages: rng.below(view_len as u64 + 1) as usize,
+                            },
+                            "t",
+                        )
+                        .unwrap();
+                    }
+                    roll if roll < 88 => {
+                        clears += 1;
+                        write_history(&conn, &agent_id, None, &HistoryWrite::Clear, "t").unwrap();
+                    }
+                    roll if roll < 97 => {
+                        rewinds += 1;
+                        // 目标多数落在已有消息上，偶尔越界：演一个找不到目标的回退
+                        let target_seq = if last_seq >= 0 && rng.below(8) == 0 {
+                            last_seq + 1 + rng.below(3) as i64
+                        } else {
+                            rng.below((last_seq + 2) as u64) as i64 - 1
+                        };
+                        rewind(&conn, &agent_id, target_seq);
+                    }
+                    _ => {
+                        write_history(
+                            &conn,
+                            &agent_id,
+                            None,
+                            &HistoryWrite::RunEnded {
+                                run: RunEnded {
+                                    outcome: RunOutcome::Completed,
+                                    error: None,
+                                    at: "t".into(),
+                                },
+                            },
+                            "t",
+                        )
+                        .unwrap();
+                    }
+                }
+                let bounded = effective_messages(&conn, &agent_id).unwrap();
+                let full = full_fold(&conn, &agent_id);
+                assert_eq!(
+                    format!("{bounded:?}"),
+                    format!("{full:?}"),
+                    "历史 {agent_id}：这一步之后两种装载分叉"
+                );
+            }
+        }
+        assert!(
+            compactions >= 300 && clears >= 100 && rewinds >= 200,
+            "样本要真的覆盖到每种操作：压缩 {compactions} 清空 {clears} 回退 {rewinds}"
+        );
     }
 }

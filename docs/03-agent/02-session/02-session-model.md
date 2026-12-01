@@ -344,7 +344,7 @@ Session 装载时按下面的顺序重建：
 
 1. 读取 `sessions` 索引和主 Agent 配置。
 2. 处理未完成的 rewind 文件恢复意向。
-3. 从 `agent_messages` 和 `agent_history_ops` 计算当前有效消息。
+3. 从 `agent_messages` 和 `agent_history_ops` 计算当前有效消息。消息只从折叠下界读起：压缩只发生在内存视图上，被折叠掉的原始历史模型永远看不到，装载不读它们；下界顺着历史操作算（最后一次压缩的边界，回退把它拉回目标时刻的水位），见 `projection.rs` 的 `fold_start`。
 4. 把 `agent_inputs` 中尚未消费的主 Agent 输入转成正式用户消息。
 5. 读取后台任务和子 Agent 登记。
 6. 创建 Session、主 AgentRuntime，并把子 Agent 以休眠成员放回成员表。

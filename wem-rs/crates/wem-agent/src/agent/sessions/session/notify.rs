@@ -82,7 +82,7 @@ impl Session {
                 );
             }
             Err(payload) => {
-                let reason = crate::agent::runtime::loop_runner::panic_message(&payload);
+                let reason = crate::agent::runtime::error::panic_message(&payload);
                 tracing::error!(
                     session = %self.id,
                     %source,
