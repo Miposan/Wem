@@ -9,8 +9,8 @@ use wem_protocol::wire::agent::session::{CreateSessionRequest, CreatedSession, S
 use super::session::SessionIdParams;
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
-use crate::api::wire::inbound;
-use crate::api::wire::projection::session_summary_view;
+use crate::api::wire::projection::inbound;
+use crate::api::wire::projection::outbound::session_summary_view;
 use crate::api::wire::reply::{decode, to_value};
 
 /// 会话模型设置（一个概念一个入口：模型与思考档位可一起或单独更新）。

@@ -12,8 +12,8 @@ use wem_protocol::wire::knowledge::{
 };
 
 use crate::api::error::AppError;
+use crate::api::wire::projection::{inbound, outbound};
 use crate::api::wire::reply::{decode, to_value};
-use crate::api::wire::{inbound, projection};
 use crate::knowledge::Knowledge;
 
 #[derive(Deserialize)]
@@ -71,7 +71,7 @@ struct SearchParams {
 /// blocks.insert：在文档里插一个块
 pub(crate) fn insert(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: InsertBlockParams = decode(params)?;
-    to_value(projection::document_snapshot_view(knowledge.insert_block(
+    to_value(outbound::document_snapshot_view(knowledge.insert_block(
         &p.workspace,
         &p.doc_id,
         p.version.as_deref(),
@@ -83,7 +83,7 @@ pub(crate) fn insert(params: &Value, knowledge: &Knowledge) -> Result<Value, App
 /// blocks.update：改一个块的内容或属性
 pub(crate) fn update(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: UpdateBlockParams = decode(params)?;
-    to_value(projection::document_snapshot_view(knowledge.update_block(
+    to_value(outbound::document_snapshot_view(knowledge.update_block(
         &p.workspace,
         &p.doc_id,
         p.version.as_deref(),
@@ -95,7 +95,7 @@ pub(crate) fn update(params: &Value, knowledge: &Knowledge) -> Result<Value, App
 /// blocks.move：把一个块挪到另一个位置
 pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: MoveBlockParams = decode(params)?;
-    to_value(projection::document_snapshot_view(knowledge.move_block(
+    to_value(outbound::document_snapshot_view(knowledge.move_block(
         &p.workspace,
         &p.doc_id,
         p.version.as_deref(),
@@ -107,7 +107,7 @@ pub(crate) fn r#move(params: &Value, knowledge: &Knowledge) -> Result<Value, App
 /// blocks.delete：删掉一个块
 pub(crate) fn delete(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: DeleteBlockParams = decode(params)?;
-    to_value(projection::document_snapshot_view(knowledge.delete_block(
+    to_value(outbound::document_snapshot_view(knowledge.delete_block(
         &p.workspace,
         &p.doc_id,
         p.version.as_deref(),
@@ -120,7 +120,7 @@ pub(crate) fn search(params: &Value, knowledge: &Knowledge) -> Result<Value, App
     let p: SearchParams = decode(params)?;
     let hits = knowledge.search_blocks(&p.workspace, &p.query, p.doc_id.as_deref(), p.limit)?;
     to_value(BlockSearch {
-        hits: hits.into_iter().map(projection::search_hit_view).collect(),
+        hits: hits.into_iter().map(outbound::search_hit_view).collect(),
     })
 }
 
@@ -137,7 +137,7 @@ pub(crate) fn refs(params: &Value, knowledge: &Knowledge) -> Result<Value, AppEr
         }
     };
     to_value(BlocksRefsResult {
-        refs: refs.into_iter().map(projection::backlink_view).collect(),
+        refs: refs.into_iter().map(outbound::backlink_view).collect(),
     })
 }
 
@@ -148,7 +148,7 @@ pub(crate) fn lookup(params: &Value, knowledge: &Knowledge) -> Result<Value, App
         blocks: knowledge
             .lookup_blocks(&p.workspace, &p.block_ids)?
             .into_iter()
-            .map(projection::block_lookup_view)
+            .map(outbound::block_lookup_view)
             .collect(),
     })
 }

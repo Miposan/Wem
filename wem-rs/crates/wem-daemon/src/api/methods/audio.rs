@@ -15,7 +15,7 @@ use wem_protocol::wire::agent::audio::{
 use super::secrets::{mask_secrets, restore_api_keys};
 use crate::DaemonState;
 use crate::api::error::AppError;
-use crate::api::wire::projection::{audio_status_view, transcribe_segment_view};
+use crate::api::wire::projection::outbound::{audio_status_view, transcribe_segment_view};
 use crate::api::wire::reply::{decode, decode_base64, to_value};
 
 /// audio.status：当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）

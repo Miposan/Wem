@@ -16,8 +16,8 @@ use wem_protocol::wire::commands::CommandList;
 
 use crate::api::error::AppError;
 use crate::api::wire::connection::WsState;
-use crate::api::wire::inbound;
-use crate::api::wire::projection::{
+use crate::api::wire::projection::inbound;
+use crate::api::wire::projection::outbound::{
     file_entry_view, permission_snapshot_view, rewind_point_view, task_output_view,
 };
 use crate::api::wire::reply::{decode, to_value};

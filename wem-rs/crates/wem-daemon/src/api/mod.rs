@@ -18,7 +18,8 @@ mod wire;
 pub(crate) use error::AppError;
 pub(crate) use server::run_server;
 pub(crate) use wire::connection::{WsState, ws_handler};
-pub(crate) use wire::stream::{WsSink, spawn_knowledge_broadcaster};
+pub(crate) use wire::projection::events::spawn_knowledge_broadcaster;
+pub(crate) use wire::stream::WsSink;
 
 use wem_protocol::wire::jsonrpc::{Request, Response};
 use wem_protocol::wire::rpc::methods as m;

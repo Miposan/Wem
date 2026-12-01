@@ -5,7 +5,7 @@ use serde_json::Value;
 use wem_protocol::wire::knowledge::AssetsPutParams;
 
 use crate::api::error::AppError;
-use crate::api::wire::projection;
+use crate::api::wire::projection::outbound;
 use crate::api::wire::reply::{decode, decode_base64, to_value};
 use crate::knowledge::Knowledge;
 
@@ -15,7 +15,7 @@ pub(crate) fn put(params: &Value, knowledge: &Knowledge) -> Result<Value, AppErr
     let p: AssetsPutParams = decode(params)?;
     let bytes = decode_base64(&p.data)
         .map_err(|error| AppError::BadRequest(format!("data 解不开 base64: {error}")))?;
-    to_value(projection::assets_put_result_view(knowledge.put_asset(
+    to_value(outbound::assets_put_result_view(knowledge.put_asset(
         &p.workspace,
         &p.doc_id,
         p.version.as_deref(),
