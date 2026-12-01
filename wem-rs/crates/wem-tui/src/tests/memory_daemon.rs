@@ -1,7 +1,7 @@
 //! MemoryDaemon — DaemonApi 的内存实现（测试用，不连网）
 //!
 //! 包装 AgentRuntime，让 App 的单测不依赖真实 daemon。
-//! 与 crate::ws_client::AgentClient（WS 实现）共享同一 DaemonApi 契约。
+//! 与 crate::ws_client::AgentClient（WS 实现）实现同一个 DaemonApi。
 
 use std::sync::Arc;
 
@@ -312,7 +312,7 @@ impl DaemonApi for MemoryDaemon {
 
 /// 线上回执 → 内核形状：真实 daemon 在接入层做同一件事
 ///（wem-daemon 的 api::methods::session::question_reply）。内存替身没有那一层，
-/// 就地补一次——这张契约一端说线上话，另一端认内核的提问词汇
+/// 就地补一次——这个接口对象一端说线上话，另一端认内核的提问词汇
 fn question_reply(
     reply: &wem_protocol::wire::agent::event::QuestionReply,
 ) -> wem_agent::agent::question::QuestionReply {

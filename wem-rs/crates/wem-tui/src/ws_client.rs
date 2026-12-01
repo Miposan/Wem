@@ -7,6 +7,9 @@
 //! - 通用 AgentClient::rpc：发 JSON-RPC 请求，按 id 匹配响应
 //! - AgentClient::subscribe_events：订阅 agent.event notification（转成 broadcast）
 //! - 业务方法：agent（session/chat/model/stats）
+//! - 订阅归连接：daemon 侧为这条连接订过的每个会话各留一条转发，直到有人退订。
+//!   焦点换会话、回到启动页时退掉上一个（session.unsubscribe / agent.unsubscribe）；
+//!   断线不用管，订阅随连接销毁，重连只重订焦点会话
 //!
 //! 事件流：后端 agent.chat 立即返回 ok，随后每个 AgentEvent 通过 agent.event
 //! notification 推送，这里转成 broadcast::Sender<AgentEvent>，App 的 agent_rx 逻辑复用。
@@ -30,8 +33,8 @@ use wem_protocol::wire::agent::event::AgentStreamEvent;
 use wem_protocol::wire::agent::permission::ApprovalDecision;
 use wem_protocol::wire::agent::rewind::RewindPointsResponse;
 use wem_protocol::wire::agent::session::{
-    CreateSessionRequest, SessionMetadataNotification, SessionRoster, SessionSnapshot,
-    SessionSummary,
+    AgentErrorNotification, CreateSessionRequest, SessionMetadataNotification, SessionRoster,
+    SessionSnapshot, SessionSummary,
 };
 use wem_protocol::wire::agent::snapshot::{AgentHistoryPage, TaskOutputResult};
 
@@ -120,21 +123,43 @@ struct ConnState {
     sub_events_tx: broadcast::Sender<(String, AgentEvent)>,
     /// Session 元数据推送 → roster broadcast
     roster_tx: broadcast::Sender<(String, SessionRoster)>,
-    /// 当前观察的会话（daemon 广播所有会话的事件，TUI 单会话视角按此过滤；
-    /// start_chat 发起时设置。同步锁：读路径在 async 读 task 里但无 await）
+    /// 当前观察的会话：读循环按它过滤事件，焦点换人时上一个会话的订阅随之退掉。
+    /// 同步锁：读路径在 async 读 task 里但无 await
     focus: std::sync::RwLock<Option<String>>,
-    /// 已订阅的子 agent（去重集合）。名册推送是全量的——若每次推送都重订阅
-    /// 全部成员，daemon 侧转发任务会被反复取消重建（窗口期事件丢失），且
-    /// N 个 RPC 挤同一把写锁拖慢所有请求：多 agent 时表现为界面卡顿
-    subscribed_agents: Mutex<HashSet<String>>,
+    /// 焦点会话里已订阅的子 agent（去重集合）。名册推送是全量的——若每次推送都
+    /// 重订阅全部成员，daemon 侧转发任务会被反复取消重建（窗口期事件丢失），且
+    /// N 个 RPC 挤同一把写锁拖慢所有请求：多 agent 时表现为界面卡顿。
+    /// 同步锁：与 focus 同一把逻辑锁里改，没有 await
+    subscribed_agents: std::sync::Mutex<HashSet<String>>,
     /// 最近一次名册里的子 agent id（重连后按它重订阅——旧连接的订阅随
-    /// 连接销毁，不重订就再也收不到子 agent 事件）
-    roster_agents: Mutex<Vec<String>>,
+    /// 连接销毁，不重订就再也收不到子 agent 事件）。只记焦点会话的
+    roster_agents: std::sync::Mutex<Vec<String>>,
     /// 主 agent 的事件看到第几条了（纪元，序号）。断线重连时带上它，内核从下一条
     /// 接着补。同步锁：读循环里写，没有 await
     cursor: std::sync::RwLock<Option<(String, u64)>>,
     /// 连接健康标志（header 状态点数据源）
     connected: AtomicBool,
+}
+
+impl ConnState {
+    /// write 为 None 表示还没连上（测试也用它：只测分发，不开 socket）
+    fn new(url: String, write: Option<WsWrite>) -> Arc<Self> {
+        Arc::new(Self {
+            url,
+            write: Arc::new(Mutex::new(write)),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            queued: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(1),
+            events_tx: broadcast::channel::<AgentEvent>(256).0,
+            sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
+            roster_tx: broadcast::channel::<(String, SessionRoster)>(64).0,
+            focus: std::sync::RwLock::new(None),
+            subscribed_agents: std::sync::Mutex::new(HashSet::new()),
+            roster_agents: std::sync::Mutex::new(Vec::new()),
+            cursor: std::sync::RwLock::new(None),
+            connected: AtomicBool::new(true),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -147,22 +172,7 @@ impl AgentClient {
     pub async fn connect(url: &str) -> Result<Self, String> {
         let (ws, _) = connect_async(url).await.map_err(|e| e.to_string())?;
         let (write, read) = ws.split();
-
-        let state = Arc::new(ConnState {
-            url: url.to_string(),
-            write: Arc::new(Mutex::new(Some(write))),
-            pending: Arc::new(Mutex::new(HashMap::new())),
-            queued: Mutex::new(Vec::new()),
-            next_id: AtomicU64::new(1),
-            events_tx: broadcast::channel::<AgentEvent>(256).0,
-            sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
-            roster_tx: broadcast::channel::<(String, SessionRoster)>(64).0,
-            focus: std::sync::RwLock::new(None),
-            subscribed_agents: Mutex::new(HashSet::new()),
-            roster_agents: Mutex::new(Vec::new()),
-            cursor: std::sync::RwLock::new(None),
-            connected: AtomicBool::new(true),
-        });
+        let state = ConnState::new(url.to_string(), Some(write));
 
         tokio::spawn(supervise(state.clone(), read));
         tokio::spawn(keepalive(state.clone()));
@@ -215,8 +225,15 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
                     resubscribe_focus(&state, &session_id).await;
                     // 旧连接的 per-connection 订阅随连接销毁：按最近名册把
                     // 子 agent 订阅重新建立（订阅集合清零重来）
-                    let agents = state.roster_agents.lock().await.clone();
-                    let mut known = state.subscribed_agents.lock().await;
+                    let agents = state
+                        .roster_agents
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    let mut known = state
+                        .subscribed_agents
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     known.clear();
                     for agent_id in agents {
                         known.insert(agent_id.clone());
@@ -287,62 +304,93 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
         else if let Some(params) = v.get_mut("params").map(serde_json::Value::take)
             && let Some(method) = v.get("method").and_then(|m| m.as_str())
         {
-            // error 分支放最前：后面 agent.event 会 move 掉 params
-            if method == wem_protocol::wire::rpc::notifications::AGENT_ERROR
-                && let Some(msg) = params.get("error").and_then(|e| e.as_str())
-            {
-                let _ = state.events_tx.send(AgentEvent::Error {
-                    message: msg.to_string(),
-                });
-            } else if method == wem_protocol::wire::rpc::notifications::SESSION_METADATA
-                && let Ok(n) = serde_json::from_value::<SessionMetadataNotification>(params.clone())
-            {
-                let session_id = n.session_id.clone();
-                // daemon 广播所有会话的名册：只跟当前观察的会话——否则会把
-                // 别的会话的子 agent 也订进来（观察流/条上出幽灵成员）
-                let focused = state
-                    .focus
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if focused.as_deref() != Some(session_id.as_str()) {
-                    let _ = state.roster_tx.send((n.session_id, n.roster));
-                    continue;
-                }
-                let agent_ids: Vec<String> =
-                    n.roster.sub_agents.iter().map(|a| a.id.clone()).collect();
-                *state.roster_agents.lock().await = agent_ids.clone();
-                let _ = state.roster_tx.send((n.session_id, n.roster));
-                // 只对「新出现」的子 agent 订阅一次（去重）。此前每次名册推送
-                // 都无条件重订阅全部成员：daemon 侧转发任务被反复取消重建、
-                // 窗口期事件丢失，订阅 RPC 风暴还挤占写锁拖慢所有请求
-                let fresh: Vec<String> = {
-                    let mut known = state.subscribed_agents.lock().await;
-                    known.retain(|id| agent_ids.iter().any(|a| a == id));
-                    agent_ids
-                        .iter()
-                        .filter(|id| known.insert((*id).clone()))
-                        .cloned()
-                        .collect()
-                };
-                for agent_id in fresh {
-                    spawn_agent_subscription(state, &session_id, &agent_id);
-                }
-            } else if method == wem_protocol::wire::rpc::notifications::AGENT_EVENT
-                && let Ok(n) = serde_json::from_value::<AgentStreamEvent>(params)
-            {
-                // 显式订阅已经把流隔开；这里仍按 agent_id 分流，主对话
-                // 不可能收到子 Agent 事件。
-                if n.agent_id == wem_protocol::wire::agent::kind::MAIN_AGENT_ID {
-                    // 记下看到第几条了：断线重连时带上它，内核从下一条接着补
-                    *state.cursor.write().unwrap_or_else(|e| e.into_inner()) =
-                        Some((n.epoch.clone(), n.seq));
-                    let _ = state.events_tx.send(n.event);
-                } else {
-                    let _ = state.sub_events_tx.send((n.agent_id, n.event));
-                }
+            dispatch_notification(state, method, params).await;
+        }
+    }
+}
+
+/// 一条 notification 的去向。daemon 把这条连接订过的会话的事件都推过来，所以
+/// 先按 session_id 认焦点会话，再按 agent_id 分主从——只按 agent_id 分，订过的
+/// 每个会话的主 agent 事件都会并进当前视图
+async fn dispatch_notification(state: &Arc<ConnState>, method: &str, params: Value) {
+    let focused = state
+        .focus
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match method {
+        wem_protocol::wire::rpc::notifications::AGENT_ERROR => {
+            let Ok(n) = serde_json::from_value::<AgentErrorNotification>(params) else {
+                return;
+            };
+            if focused.as_deref() == Some(n.session_id.as_str()) {
+                let _ = state.events_tx.send(AgentEvent::Error { message: n.error });
             }
         }
+        wem_protocol::wire::rpc::notifications::SESSION_METADATA => {
+            let Ok(n) = serde_json::from_value::<SessionMetadataNotification>(params) else {
+                return;
+            };
+            // 名册驱动的子 agent 订阅只跟当前观察的会话——否则会把别的会话的
+            // 子 agent 也订进来（观察流/条上出幽灵成员）；别的会话的名册照旧转给 roster 广播
+            if focused.as_deref() != Some(n.session_id.as_str()) {
+                let _ = state.roster_tx.send((n.session_id, n.roster));
+                return;
+            }
+            sync_agent_subscriptions(state, &n.session_id, &n.roster).await;
+            let _ = state.roster_tx.send((n.session_id, n.roster));
+        }
+        wem_protocol::wire::rpc::notifications::AGENT_EVENT => {
+            let Ok(n) = serde_json::from_value::<AgentStreamEvent>(params) else {
+                return;
+            };
+            if focused.as_deref() != Some(n.session_id.as_str()) {
+                return;
+            }
+            if n.agent_id == wem_protocol::wire::agent::kind::MAIN_AGENT_ID {
+                // 记下看到第几条了：断线重连时带上它，内核从下一条接着补
+                *state.cursor.write().unwrap_or_else(|e| e.into_inner()) =
+                    Some((n.epoch.clone(), n.seq));
+                let _ = state.events_tx.send(n.event);
+            } else {
+                let _ = state.sub_events_tx.send((n.agent_id, n.event));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 名册推全量，子 agent 的订阅按它对齐：新出现的订一次、消失的退一次（去重集合）
+async fn sync_agent_subscriptions(
+    state: &Arc<ConnState>,
+    session_id: &str,
+    roster: &SessionRoster,
+) {
+    let agent_ids: Vec<String> = roster.sub_agents.iter().map(|a| a.id.clone()).collect();
+    *state
+        .roster_agents
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = agent_ids.clone();
+    let (fresh, gone) = {
+        let mut known = state
+            .subscribed_agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let in_roster = |id: &String| agent_ids.iter().any(|a| a == id);
+        let gone: Vec<String> = known.iter().filter(|id| !in_roster(id)).cloned().collect();
+        known.retain(in_roster);
+        let fresh: Vec<String> = agent_ids
+            .iter()
+            .filter(|id| known.insert((*id).clone()))
+            .cloned()
+            .collect();
+        (fresh, gone)
+    };
+    for agent_id in gone {
+        spawn_agent_unsubscription(state, session_id, &agent_id);
+    }
+    for agent_id in fresh {
+        spawn_agent_subscription(state, session_id, &agent_id);
     }
 }
 
@@ -511,8 +559,9 @@ async fn resubscribe_focus(state: &Arc<ConnState>, session_id: &str) {
     });
 }
 
-/// 发送不需要等待应答的订阅请求。用于重连恢复和 roster 新增成员时自动订阅。
-async fn send_subscription(state: &Arc<ConnState>, method: &str, params: Value) {
+/// 发送不需要等待应答的请求（订阅的增减都走这里）。不登记 pending：答复来了
+/// 读循环认不出 id，直接丢弃
+async fn send_fire_and_forget(state: &Arc<ConnState>, method: &str, params: Value) {
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let request = wem_protocol::wire::jsonrpc::Request::new(
         wem_protocol::wire::jsonrpc::Id::Num(id as i64),
@@ -523,15 +572,75 @@ async fn send_subscription(state: &Arc<ConnState>, method: &str, params: Value) 
 }
 
 /// 新成员订阅（发完即忘）：名册只能推全量，订阅按去重集合增量发。
-/// 独立 spawn 是为了不阻塞读循环——写锁在 send_subscription 内等待
+/// 独立 spawn 是为了不阻塞读循环——写锁在发送内等待
 fn spawn_agent_subscription(state: &Arc<ConnState>, session_id: &str, agent_id: &str) {
+    spawn_subscription(
+        state,
+        wem_protocol::wire::rpc::methods::AGENT_SUBSCRIBE,
+        session_id,
+        agent_id,
+    );
+}
+
+/// 名册里消失的成员退订（发完即忘）：没人退，它在 daemon 侧的转发会挂到连接关闭
+fn spawn_agent_unsubscription(state: &Arc<ConnState>, session_id: &str, agent_id: &str) {
+    spawn_subscription(
+        state,
+        wem_protocol::wire::rpc::methods::AGENT_UNSUBSCRIBE,
+        session_id,
+        agent_id,
+    );
+}
+
+fn spawn_subscription(
+    state: &Arc<ConnState>,
+    method: &'static str,
+    session_id: &str,
+    agent_id: &str,
+) {
     let state = state.clone();
     let params = json!({ "session_id": session_id, "agent_id": agent_id });
     tokio::spawn(async move {
-        send_subscription(
+        send_fire_and_forget(&state, method, params).await;
+    });
+}
+
+/// 焦点离开一个会话：退掉它在这条连接上的全部转发，子 agent 的订阅集合与
+/// 重订名单一并清空——它们记的都是那个会话的成员
+fn release_focus(state: &Arc<ConnState>, session_id: &str) {
+    let agents = std::mem::take(
+        &mut *state
+            .subscribed_agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+    state
+        .roster_agents
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    release_session(state, session_id, agents.into_iter().collect());
+}
+
+/// 退掉一个会话在这条连接上的转发：它的子 agent 各一条，再是它自己的两路
+///（元数据 + 主 agent 事件）。订阅归连接、不随视图释放，离开视图的一方要自己退。
+/// 发完即忘，没连上就不发：旧连接上的订阅随连接销毁，重连只重订焦点会话
+fn release_session(state: &Arc<ConnState>, session_id: &str, agents: Vec<String>) {
+    let state = state.clone();
+    let session_id = session_id.to_string();
+    tokio::spawn(async move {
+        for agent_id in &agents {
+            send_fire_and_forget(
+                &state,
+                wem_protocol::wire::rpc::methods::AGENT_UNSUBSCRIBE,
+                json!({ "session_id": session_id, "agent_id": agent_id }),
+            )
+            .await;
+        }
+        send_fire_and_forget(
             &state,
-            wem_protocol::wire::rpc::methods::AGENT_SUBSCRIBE,
-            params,
+            wem_protocol::wire::rpc::methods::SESSION_UNSUBSCRIBE,
+            json!({ "session_id": session_id }),
         )
         .await;
     });
@@ -564,12 +673,33 @@ impl DaemonApi for AgentClient {
     }
 
     fn set_focus(&self, session_id: &str) {
-        *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = Some(session_id.to_string());
+        let previous = self
+            .state
+            .focus
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(session_id.to_string());
+        if previous.as_deref() == Some(session_id) {
+            return;
+        }
+        // 纪元与序号是上一个会话的：留着会让重连带着它去续传新会话，纪元对不上、白问一次
+        *self.state.cursor.write().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(previous) = previous {
+            release_focus(&self.state, &previous);
+        }
     }
 
     fn clear_focus(&self) {
-        *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = None;
         *self.state.cursor.write().unwrap_or_else(|e| e.into_inner()) = None;
+        let previous = self
+            .state
+            .focus
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(previous) = previous {
+            release_focus(&self.state, &previous);
+        }
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
@@ -1039,5 +1169,201 @@ impl DaemonApi for AgentClient {
 
     fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)> {
         self.state.roster_tx.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wem_protocol::wire::rpc::notifications;
+
+    /// 一条没有 socket 的连接，焦点在 session_id 上
+    fn state_focused_on(session_id: &str) -> Arc<ConnState> {
+        let state = ConnState::new(String::new(), None);
+        *state.focus.write().unwrap_or_else(|e| e.into_inner()) = Some(session_id.to_string());
+        state
+    }
+
+    /// 主 agent 的一条文本事件（线上形状）
+    fn main_text_event(session_id: &str, agent_id: &str, text: &str) -> Value {
+        serde_json::to_value(AgentStreamEvent {
+            session_id: session_id.into(),
+            agent_id: agent_id.into(),
+            epoch: "e1".into(),
+            seq: 1,
+            event: AgentEvent::TextDelta { text: text.into() },
+        })
+        .expect("事件可序列化")
+    }
+
+    /// 两个会话都订着时，只有焦点会话的事件进视图：先按 session_id 认会话，再按
+    /// agent_id 分主从。只按 agent_id 分，另一个会话的主 agent 事件会并进当前视图
+    #[tokio::test]
+    async fn only_the_focused_sessions_events_reach_the_view() {
+        let state = state_focused_on("s1");
+        let mut events = state.events_tx.subscribe();
+        let mut sub_events = state.sub_events_tx.subscribe();
+
+        dispatch_notification(
+            &state,
+            notifications::AGENT_EVENT,
+            main_text_event(
+                "s2",
+                wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
+                "别的会话",
+            ),
+        )
+        .await;
+        assert!(
+            events.try_recv().is_err(),
+            "别的会话的主 agent 事件不进当前视图"
+        );
+        assert!(
+            state
+                .cursor
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "水位也只记焦点会话的"
+        );
+        dispatch_notification(
+            &state,
+            notifications::AGENT_EVENT,
+            main_text_event("s2", "a1", "别的会话的子 agent"),
+        )
+        .await;
+        assert!(
+            sub_events.try_recv().is_err(),
+            "别的会话的子 agent 事件不进观察流"
+        );
+
+        dispatch_notification(
+            &state,
+            notifications::AGENT_EVENT,
+            main_text_event(
+                "s1",
+                wem_protocol::wire::agent::kind::MAIN_AGENT_ID,
+                "当前会话",
+            ),
+        )
+        .await;
+        assert!(
+            matches!(
+                events.try_recv(),
+                Ok(AgentEvent::TextDelta { text }) if text == "当前会话"
+            ),
+            "焦点会话的主 agent 事件进当前视图"
+        );
+        assert_eq!(
+            *state.cursor.read().unwrap_or_else(|e| e.into_inner()),
+            Some(("e1".to_string(), 1))
+        );
+        dispatch_notification(
+            &state,
+            notifications::AGENT_EVENT,
+            main_text_event("s1", "a1", "当前会话的子 agent"),
+        )
+        .await;
+        assert!(
+            matches!(
+                sub_events.try_recv(),
+                Ok((agent_id, AgentEvent::TextDelta { text })) if agent_id == "a1" && text == "当前会话的子 agent"
+            ),
+            "焦点会话的子 agent 事件进观察流"
+        );
+
+        dispatch_notification(
+            &state,
+            notifications::AGENT_ERROR,
+            json!({ "session_id": "s2", "error": "别处出错" }),
+        )
+        .await;
+        assert!(events.try_recv().is_err(), "别的会话的错误不进当前视图");
+        dispatch_notification(
+            &state,
+            notifications::AGENT_ERROR,
+            json!({ "session_id": "s1", "error": "这里出错" }),
+        )
+        .await;
+        assert!(
+            matches!(
+                events.try_recv(),
+                Ok(AgentEvent::Error { message }) if message == "这里出错"
+            ),
+            "焦点会话的错误进当前视图"
+        );
+    }
+
+    /// 切走就退订上一个：焦点换人，上一个会话的子 agent 订阅集合与重订名单一并清空，
+    /// 水位也不留给新会话。同一个会话再设焦点（断线恢复 / 滞后重取）不算切走
+    #[tokio::test]
+    async fn switching_focus_releases_the_previous_session() {
+        let state = state_focused_on("s1");
+        state
+            .subscribed_agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("a1".into());
+        *state
+            .roster_agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = vec!["a1".into()];
+        *state.cursor.write().unwrap_or_else(|e| e.into_inner()) = Some(("e1".into(), 7));
+        let client = AgentClient {
+            state: state.clone(),
+        };
+
+        client.set_focus("s2");
+        assert_eq!(
+            *state.focus.read().unwrap_or_else(|e| e.into_inner()),
+            Some("s2".to_string())
+        );
+        assert!(
+            state
+                .subscribed_agents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+        );
+        assert!(
+            state
+                .roster_agents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+        );
+        assert!(
+            state
+                .cursor
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+        );
+
+        state
+            .subscribed_agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("a1".into());
+        client.set_focus("s2");
+        assert_eq!(
+            state
+                .subscribed_agents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+            1,
+            "同会话重设焦点不动订阅集合"
+        );
+
+        client.clear_focus();
+        assert!(
+            state
+                .subscribed_agents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "回到启动页：焦点会话的订阅一并退掉"
+        );
     }
 }

@@ -2,7 +2,7 @@
  * SettingsApp — 供应商设置与配置面板
  *
  * 三区：左栏供应商列表（+添加）、右区选中供应商表单（连接信息 + 模型列表）、
- * 底栏默认模型 / max_tokens / 保存。表单状态全在这里，与 daemon 的读写契约
+ * 底栏默认模型 / max_tokens / 保存。表单状态全在这里，与 daemon 的读写接口
  * 在 settingsApi.ts；dirty 靠「当前表单 vs 上次读/存后的快照」比对。
  */
 import { useEffect, useState, type ReactNode } from 'react'

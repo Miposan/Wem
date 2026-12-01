@@ -1,5 +1,5 @@
 /**
- * 设置面板的数据契约：wem.json 的 [agent] 段 ←→ 表单状态
+ * 设置面板与 daemon 的接口：wem.json 的 [agent] 段 ←→ 表单状态
  *
  * 三个后端方法（wem-rs：ws/agent_rpc.rs + protocol/provider.rs）：
  * - agent.config.read：读 [agent] 段，api_key 打码成 ***尾4（原文不出 daemon）

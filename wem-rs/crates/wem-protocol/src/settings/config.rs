@@ -47,7 +47,7 @@ pub struct AgentSettings {
     pub max_tokens: u32,
     /// 主 agent 名下的子 agent 池上限（待机 + 休眠都算；到顶新建需先释放；默认 10）
     pub max_sub_agents: usize,
-    /// 子 agent 空闲多久自动休眠（秒；checkpoint 到磁盘释放内存；默认 300）
+    /// 空闲多久释放内存（秒）：子 agent 空闲休眠与会话闲置卸载共用；默认 300
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     /// 采样温度（全局默认；provider 可用 temperature 覆盖）

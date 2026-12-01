@@ -295,3 +295,61 @@ pub(crate) async fn agent_unsubscribe(id: Id, params: &Value, conn: &Connection)
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+    use wem_agent::agent::events::AgentUpdate;
+
+    use super::super::forward::forward_agent_events;
+    use super::super::watermark::SnapshotWatermark;
+    use super::ConnectionSubscriptions;
+    use crate::tests::hub_with_db;
+
+    /// 退订停的是订阅表里那把令牌：cancel 之后转发任务退出，这条连接订过的事件
+    /// 再来也不投递——订阅归连接、不随视图释放，客户端退订就得真的停
+    #[tokio::test]
+    async fn unsubscribed_forward_stops_delivering() {
+        let sessions = hub_with_db();
+        let id = sessions
+            .create_session(wem_agent::agent::runtime::AgentConfig::default())
+            .expect("建会话");
+        let events = sessions
+            .subscribe_agent_events(&id, "main")
+            .await
+            .expect("订阅主 agent");
+        let stream = sessions.get_event_sender(&id).expect("事件流");
+        let (sink, mut outbox) = mpsc::channel(8);
+        let subscriptions = ConnectionSubscriptions::new();
+        let token = CancellationToken::new();
+        let key = format!("agent:{id}:main");
+        subscriptions.replace(key.clone(), token.clone()).await;
+        let task = tokio::spawn(forward_agent_events(
+            events,
+            SnapshotWatermark::new(stream.epoch().to_string(), stream.last_seq()),
+            Vec::new(),
+            id.clone(),
+            "main".into(),
+            sink,
+            token,
+        ));
+
+        assert!(subscriptions.cancel(&key).await, "退订要找到并停掉那条转发");
+        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("退订后转发任务应退出")
+            .expect("任务不 panic");
+        stream.send(AgentUpdate::TextDelta {
+            text: "退订之后".into(),
+        });
+        assert!(
+            outbox.try_recv().is_err(),
+            "退订之后的事件不该再送达这条连接"
+        );
+        assert!(
+            !subscriptions.cancel(&key).await,
+            "退过的再退一次：本来就没了"
+        );
+    }
+}

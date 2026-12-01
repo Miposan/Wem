@@ -152,9 +152,8 @@ pub(crate) async fn push_chat(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::{SnapshotWatermark, forward_agent_events, forward_session_metadata};
+    use crate::tests::hub_with_db;
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
     use wem_agent::agent::event_stream::SequencedUpdate;
@@ -346,16 +345,5 @@ mod tests {
         assert_eq!(value["params"]["session_id"], id.as_str());
         closed.cancel();
         let _ = task.await;
-    }
-
-    /// 一个带库的会话表：卸载之后要能从库重建，才谈得上订阅跨卸载
-    fn hub_with_db() -> Arc<wem_agent::agent::SessionRegistry> {
-        Arc::new(wem_agent::agent::SessionRegistry::with_db(
-            wem_agent::repo::init_memory_db(),
-            Default::default(),
-            wem_provider::ModelRegistry::empty(),
-            wem_agent::agent::tools::ToolRegistry::new(),
-            wem_agent::agent::hooks::HookEngine::new(Vec::new()),
-        ))
     }
 }

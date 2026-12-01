@@ -10,6 +10,8 @@ import {
   cancelAgent,
   subscribeAgent,
   subscribeSession,
+  unsubscribeAgent,
+  unsubscribeSession,
   listModels,
   listSessions,
   resolveApproval,
@@ -148,7 +150,20 @@ export function ChatApp(): React.ReactElement {
     return summaries
   }
 
+  /** 离开当前会话视图（切会话、回列表、新建、删除）：退掉它在 daemon 侧的转发——
+   *  订阅归连接、不随视图释放。选中成员不是主 agent 时它另有一条事件流，一并退；
+   *  下一个还是同一个会话时只退成员那条，会话本身马上重订 */
+  const leaveCurrentView = async (nextSessionId?: string): Promise<void> => {
+    const sessionId = chatRef.current.sessionId
+    if (!sessionId) return
+    if (selectedAgentRef.current !== 'main') {
+      await unsubscribeAgent(sessionId, selectedAgentRef.current).catch(() => {})
+    }
+    if (sessionId !== nextSessionId) await unsubscribeSession(sessionId).catch(() => {})
+  }
+
   const openSession = async (sessionId: string) => {
+    await leaveCurrentView(sessionId)
     const snapshot = await subscribeSession(sessionId)
     resetChatIds()
     settingsSyncRef.current = Promise.resolve(true)
@@ -166,6 +181,10 @@ export function ChatApp(): React.ReactElement {
   const switchAgent = async (agentId: string) => {
     const sessionId = chatRef.current.sessionId
     if (!sessionId) return
+    // 上一个选中成员的事件流不再看：退掉，别让它挂到连接关闭
+    if (selectedAgentRef.current !== 'main') {
+      await unsubscribeAgent(sessionId, selectedAgentRef.current).catch(() => {})
+    }
     const snapshot = await subscribeAgent(sessionId, agentId)
     resetChatIds()
     setChat({
@@ -292,6 +311,7 @@ export function ChatApp(): React.ReactElement {
   async function newSession(): Promise<void> {
     const folder = folderRef.current
     if (!folder) return
+    await leaveCurrentView()
     const sessionId = await createSession({
       folder,
       model: model || modelsRef.current[0],
@@ -308,6 +328,7 @@ export function ChatApp(): React.ReactElement {
   }
 
   async function removeSession(id: string): Promise<void> {
+    if (chatRef.current.sessionId === id) await leaveCurrentView()
     await destroySession(id)
     const folder = folderRef.current
     if (folder) {
@@ -327,6 +348,7 @@ export function ChatApp(): React.ReactElement {
   }
 
   async function goHome(): Promise<void> {
+    await leaveCurrentView()
     setScreen('home')
     if (folderRef.current) await refreshSessions(folderRef.current)
   }

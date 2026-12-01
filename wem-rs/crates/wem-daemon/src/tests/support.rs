@@ -5,6 +5,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use wem_agent::agent::SessionRegistry;
+use wem_agent::agent::hooks::HookEngine;
+use wem_agent::agent::tools::ToolRegistry;
+
 use crate::api::methods::{blocks, documents};
 use crate::knowledge::Knowledge;
 
@@ -32,6 +36,17 @@ pub(crate) fn init_test_data_root() {
         }
         dir
     });
+}
+
+/// 一个带库的会话表：卸载之后要能从库重建，才谈得上订阅跨卸载
+pub(crate) fn hub_with_db() -> Arc<SessionRegistry> {
+    Arc::new(SessionRegistry::with_db(
+        wem_agent::repo::init_memory_db(),
+        Default::default(),
+        wem_provider::ModelRegistry::empty(),
+        ToolRegistry::new(),
+        HookEngine::new(Vec::new()),
+    ))
 }
 
 /// 一个建在临时目录里的知识库，那个目录自己就是一个工作空间。

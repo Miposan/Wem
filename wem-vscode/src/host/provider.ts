@@ -7,18 +7,22 @@
  *   {kind:'host', state}（连接状态与 folder）/ {kind:'ide-context'} / {kind:'prefill'}
  *
  * 宿主薄：不持有会话状态、不做方法级分发——只转发、采集（编辑器上下文）、
- * 托管（daemon 进程，见 daemon.ts）。
+ * 托管（daemon 进程，见 daemon.ts）。唯一的例外是订阅账本：订阅归连接、不随
+ * 视图释放，而 webview 没有可靠的卸载时机，视图销毁时只能由宿主替它退。
  */
 import * as vscode from 'vscode'
 import { RpcClient } from '../rpc'
 import { webviewHtml } from './html'
 import { forwardRpc, hostState } from './webview_message'
+import { rpcMethods } from '../webview-ui/generated/rpcMethods'
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'wem.chat'
 
   private view?: vscode.WebviewView
   private offlineError?: string
+  /** 对话视图在这条连接上还挂着的订阅：键是 session_id + agent_id，值是它的退订请求 */
+  private readonly subscriptions = new Map<string, { method: string; params: unknown }>()
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -48,8 +52,45 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     view.webview.onDidReceiveMessage((msg: unknown) => void this.onMessage(msg))
     view.onDidDispose(() => {
       this.view = undefined
+      this.releaseSubscriptions()
     })
     this.rpc.connect()
+  }
+
+  /** 视图销毁：替它退掉还挂着的订阅。连接没开就没什么可退（订阅随连接销毁） */
+  private releaseSubscriptions(): void {
+    for (const { method, params } of this.subscriptions.values()) {
+      this.rpc.rpc(method, params).catch(() => {})
+    }
+    this.subscriptions.clear()
+  }
+
+  /** webview 发过的订阅记下它的退订请求，退订时销掉——账本只记「还挂着的」 */
+  private trackSubscription(msg: { method?: string; params?: unknown }): void {
+    const { session_id, agent_id } = (msg.params ?? {}) as {
+      session_id?: string
+      agent_id?: string
+    }
+    const key = `${session_id}:${agent_id ?? ''}`
+    switch (msg.method) {
+      case rpcMethods.session_subscribe:
+        this.subscriptions.set(key, {
+          method: rpcMethods.session_unsubscribe,
+          params: { session_id },
+        })
+        break
+      case rpcMethods.agent_subscribe:
+        this.subscriptions.set(key, {
+          method: rpcMethods.agent_unsubscribe,
+          params: { session_id, agent_id },
+        })
+        break
+      case rpcMethods.session_unsubscribe:
+      case rpcMethods.agent_unsubscribe:
+        this.subscriptions.delete(key)
+        break
+      default:
+    }
   }
 
   /** daemon 未在运行时前端会收到明确错误（不静默 pending） */
@@ -70,6 +111,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     switch (msg.kind) {
       case 'rpc': {
         await forwardRpc(msg, this.rpc, (m) => this.post(m))
+        this.trackSubscription(msg)
         break
       }
       case 'ready':

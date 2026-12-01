@@ -230,6 +230,16 @@ export async function subscribeAgent(
   return snapshot
 }
 
+/** 退订会话：停掉 daemon 侧为这条连接转发的名册与主 agent 事件。订阅归连接、不随视图释放 */
+export async function unsubscribeSession(sessionId: string): Promise<void> {
+  await wsClient.rpc(rpcMethods.session_unsubscribe, { session_id: sessionId })
+}
+
+/** 退订单个成员的事件流（选中成员切走之后） */
+export async function unsubscribeAgent(sessionId: string, agentId: string): Promise<void> {
+  await wsClient.rpc(rpcMethods.agent_unsubscribe, { session_id: sessionId, agent_id: agentId })
+}
+
 // ─── Chat ───
 
 export async function abortSession(sessionId: string): Promise<void> {

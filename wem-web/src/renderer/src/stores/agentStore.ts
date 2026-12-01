@@ -16,6 +16,8 @@ import {
   listSessionSummaries,
   subscribeAgent,
   subscribeSession,
+  unsubscribeAgent,
+  unsubscribeSession,
   sendMessage,
   sendSubAgentMessage,
   abortSession,
@@ -94,6 +96,13 @@ function showAgent(
     },
     selectedAgent: agentId,
   })
+}
+
+/** 离开一个会话视图：停掉 daemon 侧为这条连接转发的它的流（订阅归连接、不随视图
+ *  释放）。选中成员不是主 agent 时它另有一条事件流，一并退 */
+async function releaseSession(sessionId: string, selectedAgent: string): Promise<void> {
+  if (selectedAgent !== 'main') await unsubscribeAgent(sessionId, selectedAgent).catch(() => {})
+  await unsubscribeSession(sessionId).catch(() => {})
 }
 
 interface AgentStore {
@@ -191,6 +200,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   async newSession() {
     // 只是界面上的一个空白对话：会话在第一句话发出时才建立（见 send）
+    const { ctx, selectedAgent } = get()
+    if (ctx.sessionId) void releaseSession(ctx.sessionId, selectedAgent)
     set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
   },
 
@@ -213,17 +224,24 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     if (sessions.length > 0) {
       await get().switchSession(sessions[0].id)
     } else {
+      const { ctx, selectedAgent } = get()
+      if (ctx.sessionId) void releaseSession(ctx.sessionId, selectedAgent)
       set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
     }
   },
 
   async switchSession(id) {
+    const { ctx, selectedAgent } = get()
+    // 切走就退订上一个；同一个会话重开（断线恢复、滞后重取）不动它的订阅
+    if (ctx.sessionId && ctx.sessionId !== id) void releaseSession(ctx.sessionId, selectedAgent)
     showSession(set, id, await subscribeSession(id), get().model)
   },
 
   async selectAgent(agentId) {
     const { ctx, selectedAgent } = get()
     if (!ctx.sessionId || agentId === selectedAgent) return
+    // 上一个选中成员的事件流不再看：退掉，别让它挂到连接关闭
+    if (selectedAgent !== 'main') void unsubscribeAgent(ctx.sessionId, selectedAgent).catch(() => {})
     showAgent(set, ctx.sessionId, agentId, await subscribeAgent(ctx.sessionId, agentId))
   },
 
@@ -245,11 +263,12 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   async destroySession(id) {
     await destroySession(id).catch(() => {})
-    const { ctx, sessions } = get()
+    const { ctx, sessions, selectedAgent } = get()
     const rest = sessions.filter((s) => s.id !== id)
     set({ sessions: rest })
     // 删的是当前会话：回到「最近一条或空」
     if (ctx.sessionId === id) {
+      void releaseSession(id, selectedAgent)
       if (rest.length > 0) await get().switchSession(rest[0].id)
       else set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
     }
