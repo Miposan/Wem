@@ -1242,13 +1242,15 @@ mod tests {
     }
 
     /// 最小执行门夹具：deps 全用空实现，只有工具箱与权限引擎由用例给。
-    /// 不真起 provider / 执行服务——execute_tools 用不到它们
+    /// 不真起 provider / 执行服务——execute_tools 用不到它们。交回的会话 id
+    /// 本用例独一份：工具产物落在它的会话目录下，用例拿它喂 execute_tools
     async fn gate_fixture(
         registry: Arc<ToolRegistry>,
         engine: PermissionEngine,
         working_dir: &std::path::Path,
-    ) -> (AgentLoop, AgentToolSet) {
+    ) -> (AgentLoop, AgentToolSet, String) {
         crate::tests::init_test_data_root();
+        let session = crate::tests::unique_session_id("gate");
         let deps = RuntimeDeps {
             models: Arc::new(std::sync::RwLock::new(ModelRegistry::empty())),
             tools: registry.clone(),
@@ -1256,7 +1258,7 @@ mod tests {
             execution: Arc::new(ExecutionResources::new_for_test(None)),
             hooks: Arc::new(std::sync::RwLock::new(HookEngine::new(vec![]))),
             stats: Arc::new(AgentStats::new()),
-            event_tx: AgentEventStream::new("test-session", "main"),
+            event_tx: AgentEventStream::new(session.clone(), "main"),
             persist_fn: Arc::new(|_| Ok(())),
             input_persist_fn: Arc::new(|_| Ok(())),
             history: Arc::new(NoHistory),
@@ -1282,7 +1284,7 @@ mod tests {
             )
         };
         let agent_loop = AgentLoop::new(
-            "test-session".to_string(),
+            session.clone(),
             None,
             deps,
             cancel,
@@ -1291,7 +1293,7 @@ mod tests {
             runtime.clone(),
         );
         let tool_set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &[], 0);
-        (agent_loop, tool_set)
+        (agent_loop, tool_set, session)
     }
 
     /// 会改文件或起进程的工具，执行必须先过权限门。
@@ -1331,7 +1333,7 @@ mod tests {
         rules.add_session(RuleValue::tool("probe_write"), Behavior::Deny);
         rules.add_session(RuleValue::tool("probe_shell"), Behavior::Deny);
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
-        let (agent_loop, tool_set) = gate_fixture(
+        let (agent_loop, tool_set, session) = gate_fixture(
             registry,
             PermissionEngine::with_rules(rules, false),
             dir.path(),
@@ -1343,9 +1345,7 @@ mod tests {
             pending("call-shell", "probe_shell"),
             pending("call-time", "current_time"),
         ];
-        let outcomes = agent_loop
-            .execute_tools(&calls, "test-session", &tool_set)
-            .await;
+        let outcomes = agent_loop.execute_tools(&calls, &session, &tool_set).await;
 
         assert_eq!(
             writes.load(Ordering::SeqCst),
@@ -1392,7 +1392,7 @@ mod tests {
     async fn a_batch_of_read_only_commands_runs_in_parallel() {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let registry = Arc::new(ToolRegistry::new());
-        let (agent_loop, tool_set) = gate_fixture(
+        let (agent_loop, tool_set, session) = gate_fixture(
             registry,
             PermissionEngine::with_rules(RuleSet::default(), false),
             dir.path(),
@@ -1421,9 +1421,7 @@ mod tests {
             })
             .collect();
 
-        let outcomes = agent_loop
-            .execute_tools(&calls, "test-session", &tool_set)
-            .await;
+        let outcomes = agent_loop.execute_tools(&calls, &session, &tool_set).await;
 
         let blocked: Vec<&str> = outcomes
             .iter()
@@ -1447,7 +1445,7 @@ mod tests {
     async fn a_batch_sharing_a_path_runs_in_declaration_order() {
         let dir = tempfile::tempdir().expect("系统临时目录不可用");
         let registry = Arc::new(ToolRegistry::new());
-        let (agent_loop, tool_set) = gate_fixture(
+        let (agent_loop, tool_set, session) = gate_fixture(
             registry,
             PermissionEngine::with_rules(RuleSet::default(), false),
             dir.path(),
@@ -1466,9 +1464,7 @@ mod tests {
                 serde_json::json!({"path": "shared.txt"}),
             ),
         ];
-        let outcomes = agent_loop
-            .execute_tools(&calls, "test-session", &tool_set)
-            .await;
+        let outcomes = agent_loop.execute_tools(&calls, &session, &tool_set).await;
 
         let by_id = |id: &str| {
             outcomes

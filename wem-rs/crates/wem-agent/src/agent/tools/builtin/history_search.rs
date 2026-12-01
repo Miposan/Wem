@@ -243,12 +243,15 @@ mod tests {
     use crate::agent::tools::HistoryQuerySource;
     use std::sync::Arc;
 
-    struct FixedHistory;
+    /// 记下调用自己的会话：检索必须按上下文里的会话路由，不能写死或串到别的会话
+    struct FixedHistory {
+        session_id: String,
+    }
 
     impl HistoryQuerySource for FixedHistory {
         fn search(&self, query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
             assert_eq!(query.agent_id, "main");
-            assert_eq!(query.session_id, "test");
+            assert_eq!(query.session_id, self.session_id);
             assert_eq!(query.query, "decision");
             assert_eq!(query.context, 1);
             Ok(vec![HistorySearchHit {
@@ -274,7 +277,8 @@ mod tests {
     #[tokio::test]
     async fn history_search_returns_sequence_and_context() {
         let (_work_dir, mut ctx) = crate::tests::test_ctx_in_temp_dir();
-        ctx.resources.history = Arc::new(FixedHistory);
+        let session_id = ctx.ident.session_id.clone();
+        ctx.resources.history = Arc::new(FixedHistory { session_id });
         let result = HistorySearch
             .execute(serde_json::json!({"query": "decision", "context": 1}), &ctx)
             .await;

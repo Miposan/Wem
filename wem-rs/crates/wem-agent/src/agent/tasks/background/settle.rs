@@ -322,11 +322,14 @@ mod tests {
 
     #[tokio::test]
     async fn pruning_removes_memory_db_and_output_together() {
+        // 输出文件落在数据根的会话目录下：先指到临时目录，会话 id 本用例独一份
+        crate::tests::init_test_data_root();
+        let session = crate::tests::unique_session_id("prune");
         let registry = TaskRegistry::new_for_test();
         let db = crate::repo::init_memory_db();
         for i in 0..22 {
             let id = format!("t{i:02}");
-            let path = output_path_for("session-1", "main", &id);
+            let path = output_path_for(&session, "main", &id);
             let mut output = OutputState::new(path);
             output.push_notice("ok").await;
             output.close().await;
@@ -341,32 +344,25 @@ mod tests {
                 started_at: format!("10:{i:02}"),
                 updated_at: format!("10:{i:02}"),
             });
-            crate::repo::background_repo::insert_running(
-                &db,
-                &id,
-                "session-1",
-                "main",
-                &id,
-                "10:00",
-            );
+            crate::repo::background_repo::insert_running(&db, &id, &session, "main", &id, "10:00");
             crate::repo::background_repo::settle(&db, &id, "done", "exit 0", "10:01");
         }
 
-        prune_background_tasks(&registry, &Some(db.clone()), "session-1").await;
+        prune_background_tasks(&registry, &Some(db.clone()), &session).await;
 
         assert_eq!(registry.list().len(), MAX_TERMINAL_TASKS);
         assert_eq!(
-            crate::repo::background_repo::list_by_session(&db, "session-1")
+            crate::repo::background_repo::list_by_session(&db, &session)
                 .unwrap()
                 .len(),
             MAX_TERMINAL_TASKS
         );
         for i in 0..2 {
-            let path = output_path_for("session-1", "main", &format!("t{i:02}"));
+            let path = output_path_for(&session, "main", &format!("t{i:02}"));
             assert!(!tokio::fs::try_exists(path).await.unwrap());
         }
         assert!(
-            tokio::fs::try_exists(output_path_for("session-1", "main", "t21"))
+            tokio::fs::try_exists(output_path_for(&session, "main", "t21"))
                 .await
                 .unwrap()
         );

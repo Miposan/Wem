@@ -39,6 +39,13 @@ pub(crate) fn init_test_data_root() {
     });
 }
 
+/// 每份测试现场独一份的会话 id。后台输出、工具产物、文件追踪都落在 sessions/<id>/
+/// 下：固定名字会让并行用例互相删文件——收尾的 remove_dir_all 删掉了别的用例
+/// 正在写的后台输出（实拍 shell_exec 的输出用例满载必红）。label 只为人读
+pub(crate) fn unique_session_id(label: &str) -> String {
+    format!("{label}-{}", uuid::Uuid::new_v4().simple())
+}
+
 // ─── 上下文与工具 ────────────────────────────────────────────
 
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
@@ -65,11 +72,12 @@ pub(crate) fn test_ctx_with(
 ) -> ToolContext {
     // 上下文里挂着落盘的工具产物与会写穿的文件追踪器，两个都落在数据根下
     init_test_data_root();
-    let progress = crate::agent::event_stream::AgentEventStream::new("test", "main");
+    let session_id = unique_session_id("test");
+    let progress = crate::agent::event_stream::AgentEventStream::new(session_id.clone(), "main");
     let (roster_tx, _) = tokio::sync::broadcast::channel(1);
     let execution = Arc::new(ExecutionResources::for_session(
         None,
-        "test".into(),
+        session_id.clone(),
         roster_tx,
     ));
     let visible_sources: std::collections::HashSet<String> = sources
@@ -85,7 +93,7 @@ pub(crate) fn test_ctx_with(
     ToolContext {
         ident: ToolIdent {
             call_id: "test-call".to_string(),
-            session_id: "test".to_string(),
+            session_id,
             agent_id: "main".to_string(),
         },
         env: ToolEnv {

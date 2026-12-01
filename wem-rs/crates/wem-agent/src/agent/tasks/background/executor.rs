@@ -634,7 +634,8 @@ mod tests {
     async fn spawn_registers_in_task_registry() {
         crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundExecutor::new("session-1".into(), registry.clone());
+        let mgr =
+            BackgroundExecutor::new(crate::tests::unique_session_id("spawn"), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output ok"
@@ -685,7 +686,10 @@ mod tests {
     async fn foreground_task_notifies_after_waiter_drops() {
         crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundExecutor::new("session-1".into(), registry.clone());
+        let mgr = BackgroundExecutor::new(
+            crate::tests::unique_session_id("foreground"),
+            registry.clone(),
+        );
         let mut rx = registry.take_receiver().await.unwrap();
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output ok"
@@ -720,10 +724,9 @@ mod tests {
         crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let db = crate::repo::init_memory_db();
-        let mut manager = std::sync::Arc::new(BackgroundExecutor::new(
-            "session-1".into(),
-            registry.clone(),
-        ));
+        let session = crate::tests::unique_session_id("quick");
+        let mut manager =
+            std::sync::Arc::new(BackgroundExecutor::new(session.clone(), registry.clone()));
         std::sync::Arc::get_mut(&mut manager)
             .expect("manager is uniquely owned")
             .set_db(db.clone());
@@ -741,7 +744,7 @@ mod tests {
             dir.path(),
             tokio_util::sync::CancellationToken::new(),
         );
-        let output_path = output_path_for("session-1", "main", &task.task_id);
+        let output_path = output_path_for(&session, "main", &task.task_id);
         let completion = tokio::time::timeout(std::time::Duration::from_secs(30), task.completion)
             .await
             .expect("command should finish")
@@ -756,7 +759,7 @@ mod tests {
             "快速命令不应留下任务行"
         );
         assert!(
-            crate::repo::background_repo::list_by_session(&db, "session-1")
+            crate::repo::background_repo::list_by_session(&db, &session)
                 .unwrap()
                 .is_empty(),
             "快速命令不应写 background_tasks"
@@ -772,10 +775,9 @@ mod tests {
         crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let db = crate::repo::init_memory_db();
-        let mut manager = std::sync::Arc::new(BackgroundExecutor::new(
-            "session-1".into(),
-            registry.clone(),
-        ));
+        let session = crate::tests::unique_session_id("promote");
+        let mut manager =
+            std::sync::Arc::new(BackgroundExecutor::new(session.clone(), registry.clone()));
         std::sync::Arc::get_mut(&mut manager)
             .expect("manager is uniquely owned")
             .set_db(db.clone());
@@ -794,7 +796,7 @@ mod tests {
         );
         assert!(!manager.promote_to_background(&task));
 
-        let rows = crate::repo::background_repo::list_by_session(&db, "session-1").unwrap();
+        let rows = crate::repo::background_repo::list_by_session(&db, &session).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].summary, "慢命令");
         assert_eq!(rows[0].status, "running");
@@ -810,7 +812,8 @@ mod tests {
     async fn running_background_output_is_readable_from_file() {
         crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundExecutor::new("session-stream".into(), registry.clone());
+        let session = crate::tests::unique_session_id("stream");
+        let mgr = BackgroundExecutor::new(session.clone(), registry.clone());
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output early; Start-Sleep -Seconds 30"
         } else {
@@ -826,7 +829,7 @@ mod tests {
             token.clone(),
             None,
         );
-        let path = output_path_for("session-stream", "main", &task_id);
+        let path = output_path_for(&session, "main", &task_id);
 
         // 轮询等「early」落到文件（进程活着——sleep 30 远未到）
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -859,7 +862,8 @@ mod tests {
     async fn settle_follows_process_exit_even_when_grandchild_holds_the_pipe() {
         crate::tests::init_test_data_root();
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundExecutor::new("session-pipe".into(), registry.clone());
+        let session = crate::tests::unique_session_id("pipe");
+        let mgr = BackgroundExecutor::new(session.clone(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
         // 孙进程继承 stdout 并活过排空上限：EOF 要等它自己退
         let cmd = if cfg!(target_os = "windows") {
@@ -897,7 +901,7 @@ mod tests {
             "进程退出即落终态"
         );
 
-        let path = output_path_for("session-pipe", "main", &task_id);
+        let path = output_path_for(&session, "main", &task_id);
         let at_settle = tokio::fs::read_to_string(&path).await.unwrap_or_default();
         assert!(
             !at_settle.contains(DRAIN_TRUNCATED_NOTE),
@@ -930,7 +934,7 @@ mod tests {
     #[tokio::test]
     async fn shutdown_waits_for_tasks_then_refuses_new_ones() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mgr = BackgroundExecutor::new("session-1".into(), registry);
+        let mgr = BackgroundExecutor::new(crate::tests::unique_session_id("shutdown"), registry);
         let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = finished.clone();
         assert!(
