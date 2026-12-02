@@ -18,7 +18,7 @@ pub struct WorkspaceInfo {
     pub name: String,
 }
 
-/// workspaces.open 与 workspaces.init 的参数：一个已经存在的文件夹。
+/// workspaces.open 的参数：一个已经存在的文件夹。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkspacesOpenParams {
     pub path: String,

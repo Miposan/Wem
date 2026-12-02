@@ -182,6 +182,9 @@ impl ShellBackend {
                `timer` tool.\n\
              - Dangerous commands trigger a confirmation prompt before running — describe the\n\
                consequences when proposing one.\n\
+             - Never terminate processes by the image name `wem` / `wem.exe`: the Wem daemon\n\
+               hosts this shell and the current session. To restart it, close and reopen the\n\
+               client, or terminate one exact PID after proving that it owns the target port.\n\
              - `pty: true` runs the command attached to a terminal (ConPTY / native pty): use it\n\
                only when the command needs one (ssh first connect, `gh auth login`). Feed one-off\n\
                answers with `pty_inputs` (a list of lines, each sent with Enter) — there is no live\n\

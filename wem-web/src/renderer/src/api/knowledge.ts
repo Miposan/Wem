@@ -33,13 +33,6 @@ export function openWorkspace(path: string): Promise<WorkspaceInfo> {
     .then((result) => result.workspace)
 }
 
-/** 在一个文件夹里初始化工作空间，然后打开它。已经初始化过的直接打开，文件夹里别的东西不动。 */
-export function initWorkspace(path: string): Promise<WorkspaceInfo> {
-  return wsClient
-    .rpc<{ workspace: WorkspaceInfo }>(rpcMethods.workspaces_init, { path })
-    .then((result) => result.workspace)
-}
-
 /** 打开着的全部工作空间，按路径排。 */
 export function listWorkspaces(): Promise<WorkspaceInfo[]> {
   return wsClient

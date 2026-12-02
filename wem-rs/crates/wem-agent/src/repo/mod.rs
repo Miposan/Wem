@@ -8,7 +8,8 @@
 //! - agent_repo — agent 登记：出生事务、状态迁移、释放、成员恢复
 //! - background_repo — 后台命令登记
 //! - session_repo — 消息历史：追加事实、崩溃恢复、读投影、销毁
-//! （文档的块数据不在数据库里，在 wem-knowledge 的 wemd 包里。）
+//!
+//! 文档的块数据不在数据库里，在 wem-knowledge 的 wemd 包里。
 
 pub mod agent_repo;
 pub mod background_repo;

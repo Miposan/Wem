@@ -91,8 +91,8 @@
     ],
     "extraResources": [
       {
-        "from": "../wem-rs/target/release/wem-daemon.exe",
-        "to": "backend/wem-daemon.exe"
+        "from": "../wem-rs/target/release/wem.exe",
+        "to": "backend/wem.exe"
       }
     ],
     "win": {

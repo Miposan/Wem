@@ -38,7 +38,6 @@ export const rpcMethods = {
   agent_provider_models: "agent.provider.models",
   agent_mcp_status: "agent.mcp.status",
   workspaces_open: "workspaces.open",
-  workspaces_init: "workspaces.init",
   workspaces_list: "workspaces.list",
   workspaces_close: "workspaces.close",
   documents_list: "documents.list",

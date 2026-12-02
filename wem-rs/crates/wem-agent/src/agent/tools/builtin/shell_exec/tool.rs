@@ -83,6 +83,19 @@ impl Tool for ShellExec {
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        // daemon 就是当前 shell 的宿主。按镜像名批量结束 wem 会把正在
+        // 执行这条命令的 daemon 和会话一起杀掉，命令之后再无接收端。
+        // 精确 PID 仍允许，供用户明确指定要收走的那个 daemon。
+        if let Some(command) = args.get("command").and_then(|value| value.as_str())
+            && kills_wem_by_image_name(command)
+        {
+            return ToolResult::error(
+                "已拒绝按进程名结束 wem：当前 shell 由 Wem daemon 托管，批量结束会把 daemon、\
+                 当前会话和这条工具调用一起杀掉。\n\n\
+                 只重启指定的内核时，请先按端口找到精确 PID，再只终止那个 PID；\
+                 或者关闭客户端后从外部重新启动。",
+            );
+        }
         // 纯等待命令一律拒绝：后台任务跑完会自己发完成通知（结束本轮等它
         // 叫醒即可），时间型提醒有 timer 工具——用 sleep 干等只会白占一轮
         if let Some(secs) = args
@@ -108,6 +121,46 @@ impl ShellTool for ShellExec {
     fn command_target(&self, args: &serde_json::Value) -> Option<String> {
         super::facts::command_target(args)
     }
+}
+
+/// 是否按镜像名批量结束 `wem` / `wem.exe`。
+///
+/// 只识别明确的「名称 + 批量终止」组合；`Get-Process -Name wem` 这种
+/// 只读查询、以及 `Stop-Process -Id 123` 这种精确 PID 操作都放行。
+fn kills_wem_by_image_name(command: &str) -> bool {
+    let normalized = command
+        .to_ascii_lowercase()
+        .replace(['\''], "")
+        .replace('"', "");
+    let tokens: Vec<&str> = normalized
+        .split(|ch: char| {
+            ch.is_whitespace() || matches!(ch, ',' | ';' | '|' | '&' | '(' | ')' | '{' | '}')
+        })
+        .filter(|token| !token.is_empty())
+        .collect();
+
+    let names_wem = tokens.iter().any(|token| {
+        token
+            .trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '*')
+            .trim_end_matches('*')
+            .trim_end_matches(".exe")
+            == "wem"
+    });
+    let explicit_name_killer = tokens.iter().any(|token| {
+        matches!(
+            token.trim_end_matches(".exe"),
+            "stop-process" | "spps" | "taskkill"
+        )
+    });
+    let implicit_name_killer = tokens
+        .iter()
+        .any(|token| matches!(token.trim_end_matches(".exe"), "killall" | "pkill"));
+    let has_name_selector = implicit_name_killer
+        || tokens
+            .iter()
+            .any(|token| matches!(*token, "-name" | "-processname" | "/im"));
+
+    names_wem && has_name_selector && (explicit_name_killer || implicit_name_killer)
 }
 
 // ─── 纯等待命令识别 ────────────────────────────────────────────
@@ -628,5 +681,53 @@ mod tests {
             .await;
         assert!(!out.is_error(), "{out:?}");
         assert!(out.content.contains("hi"), "{out:?}");
+    }
+
+    #[test]
+    fn self_shutdown_by_image_name_is_refused_but_exact_pid_is_allowed() {
+        for command in [
+            "Get-Process -Name wem | Stop-Process -Force",
+            "Get-Process -Name wem,Wem | Stop-Process -Force",
+            "Stop-Process -Name Wem.exe -Force",
+            "taskkill /IM wem.exe /F",
+            "taskkill /im Wem /t /f",
+            "pkill wem",
+        ] {
+            assert!(kills_wem_by_image_name(command), "{command}");
+        }
+        for command in [
+            "Get-Process -Name wem",
+            "Stop-Process -Id 12345 -Force",
+            "taskkill /PID 12345 /T /F",
+            "Stop-Process -Name notepad -Force",
+        ] {
+            assert!(!kills_wem_by_image_name(command), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn broad_wem_shutdown_never_launches_a_task() {
+        let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
+        let out = ShellExec
+            .execute(
+                serde_json::json!({
+                    "command": "Get-Process -Name wem,Wem | Stop-Process -Force",
+                    "description": "清理 wem 进程",
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(out.is_error(), "{out:?}");
+        assert!(
+            out.content.contains("当前 shell 由 Wem daemon 托管"),
+            "{out:?}"
+        );
+        assert!(
+            ctx.resources
+                .tasks
+                .list_for_agent(&ctx.ident.agent_id)
+                .is_empty(),
+            "被拒的命令不得启动任务"
+        );
     }
 }

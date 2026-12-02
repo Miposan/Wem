@@ -85,14 +85,6 @@ impl Knowledge {
         knowledge
     }
 
-    /// 打开一个文件夹成为工作空间。这个文件夹已经打开着的话，交回原来的句柄。
-    pub(crate) fn open(&self, root: &Path) -> Result<WorkspaceInfo, OpenError> {
-        let info = self.open_inner(root)?;
-        self.persist();
-        self.announce(KnowledgeEvent::WorkspacesChanged);
-        Ok(info)
-    }
-
     /// 在一个文件夹里初始化工作空间，然后打开它。已经初始化过就直接打开。
     pub(crate) fn init(&self, root: &Path) -> Result<WorkspaceInfo, OpenError> {
         let info = self.init_inner(root)?;

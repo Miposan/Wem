@@ -16,16 +16,10 @@ use crate::api::error::AppError;
 use crate::api::wire::reply::{decode, to_value};
 use crate::knowledge::Knowledge;
 
-/// workspaces.open：把一个文件夹打开成工作空间。它还不是工作空间时拒绝，
-/// 客户端凭这个错误码提示「在这里初始化」
+/// workspaces.open：把一个文件夹打开成工作空间。它还不是工作空间时就地初始化
+/// 再打开，一步到位——「打开项目就是打开笔记」，用户不该先知道「工作空间」
+/// 这个词、更不该被要求先做一步初始化
 pub(crate) fn open(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
-    let p: WorkspacesOpenParams = decode(params)?;
-    let workspace = knowledge.open(Path::new(&p.path))?;
-    to_value(WorkspacesOpenResult { workspace })
-}
-
-/// workspaces.init：在一个文件夹里初始化工作空间，然后打开它。已经初始化过就直接打开
-pub(crate) fn init(params: &Value, knowledge: &Knowledge) -> Result<Value, AppError> {
     let p: WorkspacesOpenParams = decode(params)?;
     let workspace = knowledge.init(Path::new(&p.path))?;
     to_value(WorkspacesOpenResult { workspace })
@@ -67,7 +61,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initializing_a_folder_makes_it_a_workspace_and_workspaces_keep_to_themselves() {
+    async fn opening_a_folder_makes_it_a_workspace_and_workspaces_keep_to_themselves() {
         let home = tempfile::tempdir().unwrap();
         let first = home.path().join("甲");
         let second = home.path().join("乙");
@@ -76,15 +70,8 @@ mod tests {
         let knowledge = Knowledge::load(&home.path().join("workspaces.json"));
         assert!(knowledge.list().is_empty(), "还没打开任何工作空间");
 
-        // 还没初始化：打开它会被拒，界面凭这个错误码提示「在这里初始化」
-        assert!(matches!(
-            open(&json!({ "path": first }), &knowledge),
-            Err(AppError::NotInitialized(_))
-        ));
-        assert!(!first.join(".wem").exists(), "打开不写任何东西");
-
-        // 初始化一个文件夹：里面多出 .wem 和索引，交回一个句柄
-        let opened = init(&json!({ "path": first }), &knowledge).unwrap();
+        // 打开一个还没初始化的文件夹：就地初始化再打开，一步到位
+        let opened = open(&json!({ "path": first }), &knowledge).unwrap();
         let first_id = opened["workspace"]["id"].as_str().unwrap().to_string();
         assert_eq!(opened["workspace"]["name"], "甲");
         assert!(first.join(".wem").join("index.sqlite").is_file());
@@ -97,7 +84,7 @@ mod tests {
         let again = open(&json!({ "path": first }), &knowledge).unwrap();
         assert_eq!(again["workspace"]["id"], opened["workspace"]["id"]);
 
-        let other = init(&json!({ "path": second }), &knowledge).unwrap();
+        let other = open(&json!({ "path": second }), &knowledge).unwrap();
         let second_id = other["workspace"]["id"].as_str().unwrap().to_string();
         assert_ne!(second_id, first_id, "两个工作空间两个句柄");
         let listed = list(&knowledge).unwrap();

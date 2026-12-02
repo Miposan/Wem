@@ -19,13 +19,6 @@ export async function pickFolderToOpen(): Promise<void> {
   if (path) await useWorkspaceStore.getState().open(path)
 }
 
-/** 选一个文件夹，在里面初始化工作空间（建 .wem）。文件夹里原有的东西不动。 */
-export async function pickFolderToInitialize(): Promise<void> {
-  if (!isElectron()) return
-  const path = await showOpenDialog()
-  if (path) await useWorkspaceStore.getState().initialize(path)
-}
-
 const ITEM =
   'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left cursor-pointer hover:bg-accent/40'
 
@@ -104,7 +97,7 @@ export function WorkspaceSwitcher() {
               <button
                 onClick={() => {
                   setOpen(false)
-                  void pickFolderToInitialize()
+                  void pickFolderToOpen()
                 }}
                 className={cn(ITEM, 'text-muted-foreground hover:text-foreground')}
               >

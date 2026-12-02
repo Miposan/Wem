@@ -69,7 +69,6 @@ pub mod methods {
     // 反链和取块只读索引和包，资源放进文档的包里。
 
     pub const WORKSPACES_OPEN: &str = "workspaces.open";
-    pub const WORKSPACES_INIT: &str = "workspaces.init";
     pub const WORKSPACES_LIST: &str = "workspaces.list";
     pub const WORKSPACES_CLOSE: &str = "workspaces.close";
 
@@ -149,7 +148,6 @@ pub mod methods {
         AGENT_PROVIDER_MODELS,
         AGENT_MCP_STATUS,
         WORKSPACES_OPEN,
-        WORKSPACES_INIT,
         WORKSPACES_LIST,
         WORKSPACES_CLOSE,
         DOCUMENTS_LIST,

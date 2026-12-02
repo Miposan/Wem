@@ -14,9 +14,8 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import {
   closeWorkspace,
-  initWorkspace,
-  listWorkspaces,
   openWorkspace,
+  listWorkspaces,
   WORKSPACES_CHANGED,
 } from '@/api/knowledge'
 import { wsClient } from '@/api/ws'
@@ -43,8 +42,6 @@ interface WorkspaceActions {
   refresh(): Promise<void>
   /** 打开一个文件夹成为工作空间，并切到它。 */
   open(path: string): Promise<void>
-  /** 在一个文件夹里初始化工作空间，并切到它。 */
-  initialize(path: string): Promise<void>
   /** 不再打开一个工作空间。文件夹不动。 */
   close(workspace: string): Promise<void>
   /** 切到已经打开着的另一个工作空间。 */
@@ -116,17 +113,6 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
           await closeWorkspace(workspace)
         } catch (error) {
           set({ error: `关闭工作空间失败：${describe(error)}` })
-          return
-        }
-        await get().refresh()
-      },
-
-      async initialize(path) {
-        try {
-          const workspace = await initWorkspace(path)
-          set({ current: workspace.id, lastRoot: workspace.root, error: null })
-        } catch (error) {
-          set({ error: `初始化 ${path} 失败：${describe(error)}` })
           return
         }
         await get().refresh()

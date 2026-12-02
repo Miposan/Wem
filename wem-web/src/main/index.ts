@@ -239,15 +239,17 @@ async function ensureBackend(): Promise<void> {
   backendProcess.on('error', (e) => writeConsole(`[backend] spawn 失败: ${e}
 `, true))
 
-  // 轮询 health，最多等待 ~10s
-  for (let i = 0; i < 50; i++) {
+  // 轮询 health，最多等待 60s：打包版首次启动要初始化数据库与索引，
+  // 实测冷启动 14s 才就绪，开发版热启动 1-2s。窗口按慢的那一端定，
+  // 超时只写日志不杀进程——内核还在起，杀掉只会让用户再等一次
+  for (let i = 0; i < 300; i++) {
     await new Promise((r) => setTimeout(r, 200))
     if (await isBackendAlive()) {
       writeConsole('[backend] daemon 就绪\n')
       return
     }
   }
-  writeConsole('[backend] daemon 启动超时\n', true)
+  writeConsole('[backend] daemon 60s 内未就绪，仍在后台启动；界面会持续重试\n', true)
 }
 
 function killBackend(): void {

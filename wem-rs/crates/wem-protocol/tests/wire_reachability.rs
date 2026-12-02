@@ -62,14 +62,8 @@ const WIRE_ROOTS: &[(&str, &str)] = &[
     ("UserContext", "session.update_context 的参数"),
     ("WorkspacesCloseParams", "workspaces.close 的参数"),
     ("WorkspacesListResult", "workspaces.list 的返回"),
-    (
-        "WorkspacesOpenParams",
-        "workspaces.open / workspaces.init 的参数",
-    ),
-    (
-        "WorkspacesOpenResult",
-        "workspaces.open / workspaces.init 的返回",
-    ),
+    ("WorkspacesOpenParams", "workspaces.open 的参数"),
+    ("WorkspacesOpenResult", "workspaces.open 的返回"),
 ];
 
 /// 配置文件形状的入口只有一条：整份 wem.json 的根。agent.config.read 交回的是它

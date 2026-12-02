@@ -94,7 +94,6 @@ pub(crate) async fn dispatch(req: Request, state: &WsState, conn: &Connection) -
         m::AGENT_MCP_STATUS => reply::answer(id, agent::mcp_status(state)),
         // ─── 知识库（workspaces.* / documents.* / blocks.* / assets.*）──
         m::WORKSPACES_OPEN => reply::answer(id, workspaces::open(&params, &state.knowledge)),
-        m::WORKSPACES_INIT => reply::answer(id, workspaces::init(&params, &state.knowledge)),
         m::WORKSPACES_LIST => reply::answer(id, workspaces::list(&state.knowledge)),
         m::WORKSPACES_CLOSE => reply::answer(id, workspaces::close(&params, &state.knowledge)),
         m::DOCUMENTS_LIST => reply::answer(id, documents::list(&params, &state.knowledge)),

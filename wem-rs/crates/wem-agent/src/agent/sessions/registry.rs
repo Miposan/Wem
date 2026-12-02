@@ -621,12 +621,11 @@ impl SessionRegistry {
         agent_ids.dedup();
 
         let mut facts_deleted = true;
-        if let Some(db) = self.deps.db.as_ref() {
-            if let Err(error) = crate::repo::session_repo::delete_session_facts(db, &id, &agent_ids)
-            {
-                tracing::error!(session = %id, %error, "会话事实删除失败，内存实例仍会摘除");
-                facts_deleted = false;
-            }
+        if let Some(db) = self.deps.db.as_ref()
+            && let Err(error) = crate::repo::session_repo::delete_session_facts(db, &id, &agent_ids)
+        {
+            tracing::error!(session = %id, %error, "会话事实删除失败，内存实例仍会摘除");
+            facts_deleted = false;
         }
         // 删除失败也要摘除内存实例：此时它已 closing、令牌已取消、后台已 shutdown，
         // 留在表里就是僵尸（装载被拒、投递无门，用户只能反复点销毁）。摘掉之后
