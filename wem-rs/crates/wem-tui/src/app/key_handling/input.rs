@@ -17,14 +17,14 @@ impl App {
     /// 箭头是箭头、滚动是滚动：↑/↓ 只管输入——多行草稿先跨行移动光标，到
     /// 首/末行即翻历史（离开草稿时暂存、翻回「现在」原样恢复）；视图滚动
     /// 归滚轮、PgUp/PgDn、Shift+↑/↓ 与 Ctrl+Home/End。两套语义不互相借用
-    /// （此前把 ↑/↓ 借给滚动，输入框里想翻历史却滚了对话）。Ctrl+P/N 仍是
+    /// （把 ↑/↓ 借给滚动，输入框里想翻历史却滚了对话）。Ctrl+P/N 仍是
     /// 历史快捷键，Ctrl+R 是历史搜索
     pub(super) fn arrow_key(&mut self, up: bool) {
         if !self.input_editable() {
             return;
         }
         // 命令补全有候选才归菜单（运行中也一样）：没有候选时 '/' 草稿的 ↑/↓
-        // 照常翻历史——此前无条件走近路，运行中打命令后 ↑/↓ 完全失效
+        // 照常翻历史——无条件走近路的话，运行中打命令后 ↑/↓ 完全失效
         if self.input.text.starts_with('/') && !self.cmd_candidates().is_empty() {
             self.move_cmd_selection(up);
             return;
@@ -47,7 +47,7 @@ impl App {
     /// 粘贴事件（bracketed paste 整块到达；多行原样进输入框，不自动执行）。
     ///
     /// 路由判据与按键共用同一份（App::modal）：**粘贴跟随此刻真正持有输入位
-    /// 的那一处**。此前只特判配置表单、其余一律塞主输入框——提问答题、浮层
+    /// 的那一处**。只特判配置表单、其余塞主输入框的话，提问答题、浮层
     /// 过滤时文本掉进看不见的缓冲，模态一关，草稿里凭空多出一段
     pub fn handle_paste(&mut self, text: &str) {
         if self.landing {
@@ -181,8 +181,8 @@ mod tests {
 
     // ─── ↑/↓ 一键一义、翻页按视口、失焦滚对话流 ───
 
-    /// 忙时提交的消息不进对话流（只排队，由排队区显示）——回归：此前提交即推
-    /// 一条 UserMessage，与排队区重复显示
+    /// 忙时提交的消息不进对话流（只排队，由排队区显示；提交即推一条
+    /// UserMessage 会与排队区重复显示）
     #[tokio::test]
     async fn busy_submit_does_not_echo_into_conversation() {
         let mut app = test_app().await;
@@ -410,7 +410,7 @@ mod tests {
     }
 
     /// 历史导航（Ctrl+P/N）离开草稿再翻回「现在」：草稿原样恢复
-    /// （此前直接清空，Esc/Ctrl+C 都有 stash，唯独这条路没有）
+    /// （直接清空的话草稿就没了；Esc/Ctrl+C 都有 stash）
     #[tokio::test]
     async fn history_navigation_restores_draft() {
         let mut app = test_app().await;

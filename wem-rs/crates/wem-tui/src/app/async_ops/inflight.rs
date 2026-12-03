@@ -219,8 +219,7 @@ mod tests {
     }
 
     /// 进入会话的结果不被会话代次吞掉：代次是旧会话的界面事实，进入是用户
-    /// 新点出来的意图。此前切换收尾的 invalidate 会把它静默丢弃，界面停在
-    /// 启动页/欢迎卡上——「明明有记录却像空的」
+    /// 新点出来的意图；切换收尾的 invalidate 若把它丢掉，界面停在启动页上
     #[test]
     fn load_result_survives_session_generation_bump() {
         let mut state = AsyncState {

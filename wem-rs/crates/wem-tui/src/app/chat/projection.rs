@@ -6,9 +6,9 @@
 //! - 重建：rebuild_entries 读历史逐条投影（session::ops，恢复会话与
 //!   子 agent 观察视图的存档装载都走它）
 //!
-//! 此前两条路径各维护一套 match 与过滤，改了这边忘那边——实拍症状是
-//! 任务完成通知实时不显示、重启后冒出来。显示决策收敛到这里之后，
-//! 这类漂移在结构上不可能再发生。
+//! 两条路径分开各写一套 match 与过滤时，改了这边忘那边（实拍：任务完成
+//! 通知实时不显示、重启后冒出来）。显示决策收敛到这里之后，这类漂移在
+//! 结构上不可能再发生。
 
 use wem_protocol::wire::agent::message::{Message, MessageKind};
 use wem_protocol::{ContentBlock, MessageSender};

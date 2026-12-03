@@ -8,7 +8,7 @@ use crate::app::App;
 impl App {
     /// 执行单元环键：Alt+←/→ 循环切换观察视图、Ctrl+X 终止当前观察单元。
     /// Ctrl+←/→ 归还 readline 词间跳转（一键一义）：Ctrl 方向键在任何终端
-    /// 里都是词移动的肌肉记忆，此前被观察环劫持——写长句时按一下整个视图
+    /// 里都是词移动的肌肉记忆，借给观察环的话写长句时按一下整个视图
     /// 被切走、回车目标也跟着变。其余键照常路由
     pub(super) fn handle_observe_key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

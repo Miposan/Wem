@@ -151,7 +151,7 @@ impl App {
                     return;
                 }
                 // 草稿为空时 Ctrl+Home/End 让给聊天流（跳最早 / 跳最新——
-                // 纯键盘用户此前回底只有鼠标那个浮动按钮一条路）
+                // 没有这对键，纯键盘用户回底只能靠鼠标那个浮动按钮）
                 KeyCode::Home => {
                     if self.input.text.is_empty() {
                         self.scroll_to_top();
@@ -264,8 +264,7 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let arrows_scroll = plain_arrows || key.modifiers.contains(KeyModifiers::SHIFT);
-        // 页大小按当前视图的可视行数（此前三处都写死 10 行，与小窗口/大窗口
-        // 的实际一屏不符）
+        // 页大小按当前视图的可视行数（写死 10 行与小窗口/大窗口的实际一屏不符）
         let page = self.view_page_rows();
         match key.code {
             KeyCode::Up if arrows_scroll => self.scroll_up_view(1),

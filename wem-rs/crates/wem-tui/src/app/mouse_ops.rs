@@ -7,8 +7,8 @@ use crate::app::{App, Modal};
 impl App {
     pub fn wheel_scroll(&mut self, up: bool) {
         if self.landing {
-            // 启动页滚的是会话列表本身（此前误走浮层滚轮：picker.kind 默认
-            // Help，直接 return——长列表只能用键盘滚）
+            // 启动页滚的是会话列表本身（走浮层滚轮的话 picker.kind 默认
+            // Help 直接 return，长列表只能用键盘滚）
             let n = self.landing_state.filtered_sessions().len();
             if n == 0 {
                 return;
@@ -103,7 +103,7 @@ impl App {
             && row < a.y.saturating_add(a.height);
         if in_input && self.input_editable() {
             self.input_focused = true;
-            // 落点即光标：点哪里光标就到哪里（此前点了只聚焦、光标留在原处）。
+            // 落点即光标：点哪里光标就到哪里。
             // 同时把落点记成选区锚点——按下不动就是普通点击，拖出去就是选区
             let at = self.input.byte_at_screen(self.input_area, col, row);
             self.input.cursor = at;
@@ -117,7 +117,7 @@ impl App {
             self.needs_redraw = true;
         }
         // 拖选不受只读闸限制：选区是「读」的能力——后台任务视图的输出
-        // 恰恰是最想复制的东西（此前只读闸把它一并挡住，任务页里选不了字）
+        // 恰恰是最想复制的东西（只读闸把它一并挡住的话，任务页里选不了字）
         if let Some(s) = self.active_scroll_mut() {
             s.selection_start(col, row);
         }

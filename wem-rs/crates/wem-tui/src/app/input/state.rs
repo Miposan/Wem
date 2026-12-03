@@ -2,10 +2,10 @@
 //!
 //! 纯输入逻辑，不依赖 chat/agent/scroll。所有方法只修改自身字段。
 //!
-//! 光标是字节偏移（不变量：始终落在 char 边界上）。此前存 char 索引，
+//! 光标是字节偏移（不变量：始终落在 char 边界上）。存 char 索引的话，
 //! 每次编辑与移动都要 char_indices().nth(cursor) 从头数一遍，纵向移动
 //! 还把整篇 collect 成 Vec<char>——文本一大，每个按键都是 O(n) 加一次
-//! 整篇分配。改成字节偏移后：插入/删除是 O(1) 边界算术（String 的搬运是
+//! 整篇分配。字节偏移下：插入/删除是 O(1) 边界算术（String 的搬运是
 //! memmove），左右移动只回看/前看一个字符，行内操作的成本只与「那一行」
 //! 有关（line_bounds、上下移动都是行内扫描），整篇扫描只剩渲染侧每帧
 //! 一次的行号统计。
@@ -18,7 +18,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// 输入区高度、鼠标点击定位三处都按这个数算，口径只有一处
 pub const INPUT_FRAME_ROWS: u16 = 2;
 
-/// 斜杠命令补全候选选中索引
 pub struct InputState {
     pub text: String,
     /// 光标：字节偏移（恒在 char 边界上）
@@ -26,7 +25,7 @@ pub struct InputState {
     pub history: Vec<String>,
     pub history_index: usize,
     /// 历史导航离开当下草稿时的暂存（翻回「现在」恢复——Esc/Ctrl+C 都有
-    /// stash，唯独 ↑↓ 这条路此前没有，误按一次草稿就没了）
+    /// stash，唯独 ↑↓ 这条路没有的话，误按一次草稿就没了）
     pub history_draft: Option<String>,
     pub cmd_selected: usize,
     /// 大粘贴的原文注册表（输入框里只留 [粘贴#N …] 占位符；提交时展开）

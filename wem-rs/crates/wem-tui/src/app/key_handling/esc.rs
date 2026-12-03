@@ -12,7 +12,7 @@ const QUIT_ARM_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 impl App {
     pub(super) fn handle_ctrl_c(&mut self) {
         // 有选区先复制——「当前视图」的选区，不是主视图的（观察子 agent 时
-        // 选中了内容再按 Ctrl+C，此前落到下面的停止分支，把这个子 agent 杀了）
+        // 选中了内容再按 Ctrl+C，不先拦的话落到下面的停止分支，把这个子 agent 杀了）
         if let Some(s) = self.active_scroll()
             && s.selection.has_selection()
         {
@@ -55,9 +55,9 @@ impl App {
     /// 空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿空闲＝返回启动页。
     ///
     /// 「停」与「退」分给两个键是参考产品的一致做法（Codex 的 Esc 默认就是
-    /// interrupt_turn）——此前 Esc 无绑定，想中断只能按空闲会退出的 Ctrl+C
+    /// interrupt_turn）
     pub(super) fn handle_esc(&mut self) {
-        // 选区是最浅层的「现场」：先清选区（Ctrl+C 已复制过内容）。此前没有
+        // 选区是最浅层的「现场」：先清选区（Ctrl+C 已复制过内容）；没有
         // 这一层，流式中拖选文字后按 Esc 想取消选区，结果中断了整轮
         if let Some(view) = self.active_view_mut()
             && view.scroll.selection.has_selection()
@@ -67,8 +67,8 @@ impl App {
             return;
         }
         // 观察视图（子 agent / 任务）的退一层语义：Esc = 回主对话。
-        // 此前没有这一层，Esc 从观察视图一路穿透到「空草稿返回启动页」——
-        // 在任务页按 Esc 直接被踢出会话（实拍「卡在任务视图」）
+        // 没有这一层，Esc 会从观察视图一路穿透到「空草稿返回启动页」，
+        // 在任务页按 Esc 直接被踢出会话
         if self.units.observe != crate::app::ObserveTarget::Main {
             self.request_observe(crate::app::ObserveTarget::Main);
             return;
@@ -131,7 +131,7 @@ mod tests {
 
     // ─── Esc 链 / Ctrl+C 退出守卫 ───
 
-    /// Esc 运行中＝中断本轮（此前 Esc 无绑定，想中断只能按空闲会退出的 Ctrl+C）
+    /// Esc 运行中＝中断本轮
     #[tokio::test]
     async fn esc_interrupts_while_busy() {
         let mut app = test_app().await;
@@ -237,8 +237,8 @@ mod tests {
         );
     }
 
-    /// 任务视图里 Esc 是出口：退回主对话。回归：只读闸曾把 Esc 一并吞掉，
-    /// 观察键又改成了 Alt——用户在任务页里按什么都没反应，卡死
+    /// 任务视图里 Esc 是出口：退回主对话（只读闸吞掉 Esc 的话，任务页里
+    /// 按什么都没反应）
     #[tokio::test]
     async fn esc_exits_task_view_back_to_main() {
         let mut app = test_app().await;

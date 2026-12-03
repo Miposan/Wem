@@ -300,9 +300,8 @@ impl App {
         // 「有进展」：静默时钟的唯一打点在事件入口，tick 不打点
         self.touch_activity();
         // 对话内容一律投影，取消中也不例外——取消期间到达的收尾文本与工具卡
-        // 都该看得见。此前取消态在投影之前就 return：那些事件连卡都建不出来，
-        // 随后的 ToolCallEnd 找不到卡只能静默丢弃；而且「什么算对话事件」就
-        // 变成了两处判断（apply_event 的域 + 这段白名单）
+        // 都该看得见；在投影前按取消态 return 的话，那些事件连卡都建不出来，
+        // 随后的 ToolCallEnd 找不到卡只能静默丢弃
         self.main.chat.apply_event(&event);
         // 队列记账与「取消中」无关：InputQueued / InputClaimed 只维护排队区，
         // 既不改阶段也不弹浮层。如果把它们一起挡在取消门外面，打断后排队行
@@ -550,7 +549,7 @@ mod tests {
 
     /// 实时与历史重建共用同一份投影：同一条子 agent 汇报，InputClaimed
     /// 实时进流与服务端落库形态经 rebuild_entries 读库，投影出的条目必须
-    /// 一致——此前的漂移（实时一种样式、重启后另一种）就出在这两条路径
+    /// 一致——两条路径分开投影时，实时与重启后会长成两个样
     #[tokio::test]
     async fn claimed_and_rebuilt_projection_agree() {
         let mut app = test_app().await;

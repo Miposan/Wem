@@ -274,8 +274,7 @@ impl App {
                 match result {
                     Ok(()) => {
                         // 回退只改了服务端的账本与工作区文件：客户端必须重新拉
-                        // 会话，否则屏幕上还留着已经不存在的消息。此前成功分支
-                        // 什么都不做，用户看到的正是「按了回退没反应」
+                        // 会话，否则屏幕上还留着已经不存在的消息
                         let session_id = self.agent.session_id.clone();
                         if !session_id.is_empty() {
                             self.async_state.pending_load = Some(session_id.clone());
@@ -829,7 +828,7 @@ mod tests {
     }
 
     /// 回退成功后必须重新拉会话：服务端账本与工作区文件都变了，客户端留着
-    /// 旧消息就是「按了回退没反应」（此前成功分支什么都不做）
+    /// 旧消息就是「按了回退没反应」
     #[tokio::test]
     async fn rewind_success_reloads_the_session() {
         let mut app = crate::tests::test_app().await;

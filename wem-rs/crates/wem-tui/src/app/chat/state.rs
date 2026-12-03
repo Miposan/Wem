@@ -28,7 +28,7 @@ pub struct ChatState {
     pub max_steps: u32,
     /// 逐条目内容版本与失效单（见 Revs）：渲染按「块」缓存，块键含块内各条目
     /// 的版本——只有真正变了的块重建。写入路径「改哪条 mark 哪条」，条目增删 /
-    /// 重排才置结构位。取代此前「任一写入即全量重建」
+    /// 重排才置结构位
     pub(crate) revs: Revs,
     /// 已展开 thinking 的键集合（默认全折叠）
     pub thinking_expanded: HashSet<ThinkingKey>,
@@ -118,8 +118,8 @@ impl ChatState {
     //
     // 内容一变就登记进 revs（mark / push / insert_front / replace）：块键的
     // 版本维与渲染帧的失效单都从这一处来，所以「改了内容」与「缓存知道内容
-    // 改了」是同一个调用。此前是两套记录（版本表 + 手写置脏）靠约定同步，
-    // 漏一次的表现就是画面停在旧内容上
+    // 改了」是同一个调用；两套记录（版本表 + 手写置脏）靠约定同步的话，
+    // 漏一次画面就停在旧内容上
 
     /// 这段对话有没有内容（欢迎卡与观察视图空态共用一份判断：两处互为
     /// 反写时，加一种流式来源就会只改一处）
@@ -512,7 +512,6 @@ impl ChatState {
         self.thinking_expanded.remove(&ThinkingKey::Streaming);
     }
 
-    /// 清空对话
     pub fn clear(&mut self) {
         self.entries.clear();
         self.revs.clear();
@@ -543,8 +542,8 @@ impl ChatState {
     }
 
     /// 鼠标单击工具卡行 → 翻转展开。组头行翻转整组（它单独登记在
-    /// group_click_rows 里），卡行翻转单卡——包括批内第一张：此前靠「索引
-    /// 等于组首」猜，点第一张卡被当成点组头，整批反而收起
+    /// group_click_rows 里），卡行翻转单卡——包括批内第一张（按「索引等于
+    /// 组首」猜会把点第一张卡当成点组头，整批反而收起）
     pub fn toggle_tool_at_row(&mut self, row: u16) -> bool {
         if let Some((_, start, len)) = self
             .group_click_rows
@@ -576,8 +575,8 @@ impl ChatState {
     // 「这张卡 / 这个组现在展开吗」的规则只有这一处：默认值由工具类型决定
     // （编辑类 apply_patch 默认展开，其余默认折叠），用户的手动开合作为
     // 例外记在 override 集合里。
-    // 渲染与点击翻转都调这里——此前渲染的单卡分支、组头分支、点击翻转分支
-    // 各写一遍同一条判断，任一处漂移的表现就是「点不动」或「点了不收」
+    // 渲染与点击翻转都调这里——各写一遍同一条判断，任一处漂移就是
+    // 「点不动」或「点了不收」
 
     /// 工具卡是否展开（卡所属条目索引 + 工具名）
     pub fn tool_open(&self, idx: usize, name: &str) -> bool {
@@ -638,8 +637,8 @@ impl ChatState {
     /// 作用在「刚发生的事」上——最新一批正是用户此刻要看的。
     ///
     /// 三档，每按一次多露一层：收起 → 摊开清单 → 全部明细 → 收起。
-    /// 此前只有前两档：清单摊开后按第二下直接整批收起，于是「批里的子卡
-    /// 折叠着，键盘打不开」（鼠标单击子卡一直可以，键盘用户却没有通路）
+    /// 只有两档的话，清单摊开后按第二下直接整批收起，「批里的子卡折叠着，
+    /// 键盘打不开」
     pub fn toggle_latest_group(&mut self) {
         let latest = tool_groups(&self.entries).into_iter().flatten().next_back();
         let Some((start, len)) = latest else {
@@ -727,9 +726,8 @@ mod tests {
     }
 
     /// 子 agent 卡复用：落定后再来事件必须复活同一张卡，不是新建一张。
-    /// 此前 spawned 集合在落定时被清，下一个事件就命不中「首次见到」以外的
-    /// 分支——实际是每次再派活多一张卡，而卡片自己写着「本轮完成 · 待机
-    /// （可再派活）」
+    /// spawned 集合若在落定时被清，下一个事件就命不中「首次见到」以外的
+    /// 分支——每次再派活多一张卡，而卡片自己写着「本轮完成 · 待机（可再派活）」
     #[test]
     fn sub_agent_card_revives_instead_of_duplicating() {
         let mut chat = ChatState::new();
@@ -793,9 +791,9 @@ mod tests {
             duration: None,
         }
     }
-    /// 最后一个工具跑完 → 「有执行中的工具卡」必须跟着变假。曾经 finish_tool
-    /// 与 finalize_streaming 只推进版本号、不置脏，缓存就永远停在 true：TUI
-    /// 回不到空闲态（80ms 空转）、历史布局缓存每秒重建——这条测试盯住那个漏
+    /// 最后一个工具跑完 → 「有执行中的工具卡」必须跟着变假。finish_tool
+    /// 与 finalize_streaming 若只推进版本号、不置脏，缓存就永远停在 true：TUI
+    /// 回不到空闲态（80ms 空转）、历史布局缓存每秒重建
     #[test]
     fn finishing_last_tool_clears_running_flag() {
         let mut chat = ChatState::new();
@@ -855,8 +853,8 @@ mod tests {
             } if text == "真结果"
         ));
     }
-    /// 展开判据与翻转同源：翻转一次，判据必须跟着变。此前渲染（单卡 / 组头）
-    /// 与点击翻转各写一遍同一条规则，漂移的表现就是「点不动」或「点了不收」
+    /// 展开判据与翻转同源：翻转一次，判据必须跟着变。渲染（单卡 / 组头）
+    /// 与点击翻转各写一遍同一条规则，漂移就是「点不动」或「点了不收」
     #[test]
     fn open_predicate_matches_toggle() {
         let mut chat = ChatState::new();

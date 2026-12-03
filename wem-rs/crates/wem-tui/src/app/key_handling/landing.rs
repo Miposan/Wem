@@ -8,7 +8,7 @@ impl App {
     /// 独立启动页：过滤输入 + 导航 + 进入/新建/删除（删除两段确认）。
     /// vim 键 j/k/d 只在未输入过滤、且不带修饰键时生效——过滤中它们是普通
     /// 字符（否则含这三个字母的标题永远无法输入）；带 Ctrl+/Alt+ 的组合一律不进
-    /// 动作也不进过滤词（对齐主输入框的既有守卫，此前 Ctrl+D 会直接删会话）
+    /// 动作也不进过滤词（对齐主输入框的既有守卫；否则 Ctrl+D 会直接删会话）
     pub(super) fn handle_landing_key(&mut self, key: KeyEvent) {
         let bare = !key
             .modifiers
@@ -179,7 +179,7 @@ mod tests {
         assert!(app.drain_backend_commands().is_empty(), "取消后不删");
     }
 
-    /// Ctrl+D 不删会话也不进过滤词（终端 EOF 习惯键；此前命中的正是裸 d 的删除分支）
+    /// Ctrl+D 不删会话也不进过滤词（终端 EOF 习惯键；不拦的话命中的正是裸 d 的删除分支）
     #[tokio::test]
     async fn ctrl_d_does_not_delete_session() {
         let mut app = test_app().await;
