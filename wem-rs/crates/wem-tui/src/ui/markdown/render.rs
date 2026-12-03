@@ -199,9 +199,9 @@ fn wrap_spans(spans: &[Span<'static>], max_w: usize, cont_prefix: &str) -> Vec<L
 
     for (word, word_style) in &words {
         let ww = word.width();
-        // 空白单独处理：行首不补空格，行宽放不下就直接丢。空白若不参与
-        // 断行判断，行尾那个空格会把整行顶到 max_w+1，终端随后软换行——
-        // 屏幕上就是「内容中间莫名其妙换行」，右边界还被顶出去一格
+        // 空白行特殊：行首不补空格，放不下就丢
+        // 若让空白参与断行判断，行尾那个空格会把整行撑到 max_w+1
+        // 终端随即软换行：屏幕上表现为内容中间莫名换行，右边界多出一格
         if word.trim().is_empty() {
             if cur.is_empty() || cur_w + ww > max_w {
                 continue;
