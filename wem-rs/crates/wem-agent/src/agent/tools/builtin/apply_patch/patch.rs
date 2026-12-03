@@ -78,8 +78,15 @@ pub(super) fn parse_patch(patch: &str) -> Result<Vec<FileOp>, String> {
         } else if let Some(path) = parse_header(line, "*** Delete File:") {
             ops.push(FileOp::Delete { path });
             i += 1;
+        } else if line.trim().is_empty() {
+            i += 1;
         } else {
-            i += 1; // 跳过无法识别的行
+            // 认不出就报错，不要跳过：跳过会让后面的 hunk 错位，报出来的错
+            // 指向错误的位置，模型按错误诊断去改，永远改不好
+            return Err(format!(
+                "第 {} 行无法识别：{line:?}。结构行要顶格写（*** Update File: / *** Add File: / *** Delete File: / *** End Patch），其余行以空格、- 或 + 开头",
+                i + 1
+            ));
         }
     }
 
@@ -139,8 +146,11 @@ fn parse_update_hunks(lines: &[&str], start: usize) -> (Vec<Hunk>, usize) {
             break;
         }
 
-        // @@ 分隔符：当前 hunk 结束，开始新 hunk
-        if line == "@@" {
+        // @@ 分隔符：当前 hunk 结束，开始新 hunk。只认顶格：顶格带上下文
+        // （@@ 后面跟文字）是同一种写法；缩进的 @@ 是正文——context 行以空格
+        // 开头，" @@ foo" 表示正文里有一行 "@@ foo"，认成分隔符会毁掉含 @@
+        // 的代码的补丁
+        if line == "@@" || line.starts_with("@@ ") {
             if !current_old.is_empty() || !current_new.is_empty() {
                 hunks.push(Hunk {
                     old_text: current_old.join("\n"),
@@ -406,6 +416,36 @@ real content\n\
     }
 
     #[test]
+    fn top_level_at_at_with_context_still_separates_hunks() {
+        // 顶格 @@ 后面跟上下文文字是合法写法（粘贴进对话时常见），仍要认成分隔符
+        let patch = "*** Begin Patch
+*** Update File: test.rs
+ context a
+- old a
++ new a
+@@ context b
+ context b
+- old b
++ new b
+*** End Patch";
+        let ops = parse_patch(patch).unwrap();
+        match &ops[0] {
+            FileOp::Update { hunks, .. } => assert_eq!(hunks.len(), 2),
+            other => panic!("应为 Update：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unrecognized_line_reports_its_number_instead_of_being_skipped() {
+        // 认不出就跳过会让错误指向错误的位置，模型按错误诊断去改，永远改不好
+        let patch = "*** Begin Patch
+garbage
+*** End Patch";
+        let error = parse_patch(patch).unwrap_err();
+        assert!(error.contains("第 2 行"), "应指明行号：{error}");
+        assert!(error.contains("garbage"), "应带上原文：{error}");
+    }
+
     fn parse_content_with_at_at() {
         // 文件内容包含 @@ —— context 行 " @@" 不应被误认为 hunk 分隔符
         let patch = "*** Begin Patch
