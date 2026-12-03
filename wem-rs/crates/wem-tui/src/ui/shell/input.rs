@@ -47,7 +47,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         )
     } else {
         // 空闲不显示权限模式：模式是配置常量、会话内不会变，常驻显示
-        // 什么都是噪音（此前硬编码「● bypass」红字常驻，把配置态画成
+        // 什么都是噪音（硬编码「● bypass」红字常驻，就是把配置态画成
         // 报警）。要查用 /permissions。对标 Claude Code：默认态不喊
         (String::new(), Style::default())
     };
@@ -110,7 +110,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         );
         // 空输入框同样要给光标：光标是「输入落点」，不是提示的一部分——
         // 只有它能让用户确认输入框拿到了焦点（提示行下面直接 return 过，
-        // 曾经空输入框里一个光标都没有）
+        // 空输入框里就会一个光标都没有）
         if editable && app.input_focused {
             // 圆角框占左右各 1 列：内容从 x+1 起，再留 1 个行首空格
             app.cursor_pos = Some((area.x + 2, area.y + 1));

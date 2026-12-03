@@ -54,7 +54,7 @@ const MIN_REPORTED_ELAPSED: Duration = Duration::from_secs(1);
 
 /// 带前缀的行入列：首行用 first_prefix（  ⎿  结果 /   $  命令），折行
 /// 续行缩进四空格。底色只认 style 自带的（diff 的增/删行有红/绿底，
-/// 铺满整行；普通行无底）——工具卡不再整卡上一个状态色块
+/// 铺满整行；普通行无底）——工具卡不整卡上一个状态色块
 fn push_prefixed(
     lines: &mut Vec<Line<'static>>,
     text: &str,
@@ -87,7 +87,7 @@ fn push_result_line(
 
 /// shell 卡的命令行：  $ <command> 首行、折行续行四空格。命令是「跑了什么」，
 /// 用正文色（比摘要亮一档），与结果区一眼分开。完成态的卡由调用方压暗一档
-/// （inactive）——落定后它只是记录，不再是「正在跑」的现场
+/// （inactive）——落定后它只是记录，不是「正在跑」的现场
 fn push_command_line(lines: &mut Vec<Line<'static>>, cmd: &str, width: usize, style: Style) {
     let chunk_w = width.saturating_sub(4).max(1);
     let chunks = text::split_width(cmd, chunk_w, 2000);
@@ -100,8 +100,8 @@ fn push_command_line(lines: &mut Vec<Line<'static>>, cmd: &str, width: usize, st
 }
 
 /// diff 行样式：首行（统计 / 说明）与含 U+2212 的统计行一律弱色，@@ 头高亮，
-/// +/- 行着色，其余上下文行 inactive。历史格式里统计行混在第 2 行，曾被当
-/// 「新增行」整行染绿
+/// +/- 行着色，其余上下文行 inactive。历史格式里统计行混在第 2 行，不能
+/// 当「新增行」整行染绿
 fn diff_line_style(line: &str, idx: usize) -> Style {
     if line.starts_with("@@") {
         Style::default()
@@ -332,7 +332,7 @@ impl LineSink<'_> {
                     .unwrap_or_default()
             });
         // 箭头是「这里能点开 / 收回去」的唯一可见提示：没有它，展开态的用户
-        // 不知道点哪儿能收起（组头一直有箭头，单卡此前只在折叠摘要行上有）
+        // 不知道点哪儿能收起（组头一直有箭头，单卡若只在折叠摘要行上有就不够）
         let toggle = if !can_toggle {
             "  "
         } else if expanded {
@@ -467,7 +467,7 @@ impl LineSink<'_> {
                 }
             } else {
                 // 展开：完整结果，但受行数上限约束——几百行的读取结果展开后
-                // 把整屏对话顶走，是这个视图此前最烦人的地方。现在统一：单卡最多
+                // 把整屏对话顶走，是用户反馈里最烦人的一条。单卡最多
                 // 铺 EXPANDED_MAX_ROWS 行，编辑类不设限。截的是头尾各半：
                 // 只保头部会把结论（测试失败在最后几行、错误在行尾）永远藏掉，
                 // 展开态的意义就是「看到结论」
@@ -882,7 +882,7 @@ mod tests {
     }
 
     /// 运行中的 shell 卡：标题是动词 Running + 摘要 + 命令，命令当场可见
-    ///——此前只给一个光秃秃的动词，看不出在跑什么
+    ///——只给一个光秃秃的动词看不出在跑什么
     #[tokio::test]
     async fn running_shell_card_shows_command() {
         let mut app = test_app().await;
@@ -1083,7 +1083,7 @@ mod tests {
     }
 
     /// 完成态不报耗时：只有慢调用（>5s）才在标题尾补「· 12s」。每张卡都自带
-    /// 耗时的日子，一屏工具调用全是小字噪声——默认态不该抢注意力
+    /// 耗时的话，一屏工具调用全是小字噪声——默认态不该抢注意力
     #[tokio::test]
     async fn done_card_reports_elapsed_only_when_slow() {
         let mut fast = test_app().await;

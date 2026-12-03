@@ -16,7 +16,7 @@ use crate::app::{
 // ─── 常量/枚举/辅助 ─────────────────────────────────────────
 
 /// 回复进行到哪了。只描述运行状态——浮层的开合是另一件事，见
-/// OverlayState::open（此前把「浮层打开」也塞进这个枚举，两个正交维度
+/// OverlayState::open（「浮层打开」若也塞进这个枚举，两个正交维度
 /// 共用一个变量，关浮层就会把运行状态写成 Idle）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppPhase {
@@ -116,7 +116,7 @@ pub struct App {
 
 /// 此刻占着输入的模态。按键路由、滚轮归属、「输入框能不能打字」都读它：
 /// 各处各列一遍判断，漏一处就会出现「键被浮层吃了但光标还在闪」或反之
-///（这个 bug 已经出现过一次，见 input_editable 的说明）
+///（见 input_editable 的说明）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modal {
     /// 浮层（会话 / 模型 / 帮助 / 配置 / 历史 / 快照）
@@ -135,7 +135,7 @@ impl App {
     /// 判据是数据而不是 phase：待审批/待作答这两个状态的真相就是
     /// pending_permission_ctx / pending_question 还在不在。phase 里的
     /// WaitingPermission/WaitingQuestion 只表达「回复被挂起」（状态词用），
-    /// 不再参与路由——两份判据曾漂移出「面板与输入框都空、按键被吞」的死态
+    /// 不再参与路由——两份判据一旦漂移，就是「面板与输入框都空、按键被吞」的死态
     pub fn modal(&self) -> Option<Modal> {
         if self.picker.open {
             Some(Modal::Picker)
@@ -159,7 +159,7 @@ impl App {
     ///
     /// 运行中可编辑——回车把消息交给服务端排队，Alt+↑ 再取回。这是「能不
     /// 能打字」的唯一判定：渲染层的输入光标与边框、按键分发、鼠标归属全部
-    /// 以此为准（此前渲染只在空闲画光标，而按键一直能进——运行中打字看不见
+    /// 以此为准（渲染若只在空闲画光标而按键一直能进，运行中打字就看不见
     /// 光标，用户以为光标丢了）
     pub fn input_editable(&self) -> bool {
         self.modal().is_none() && !matches!(self.units.observe, ObserveTarget::Task(_))
@@ -188,7 +188,7 @@ impl App {
 
         // 接续校验（文件夹锚定，对齐 Codex resume 语义）：
         // ① 同文件夹且上次会话仍在 → 接续；② 否则该文件夹最近会话；③ 都没有 → 新建（绑定目录）。
-        // 换目录启动不再串到别的文件夹的会话。
+        // 换目录启动不串到别的文件夹的会话。
         let state = session_ops::load_tui_state();
         let resume_id = if start_in_session_picker {
             None
@@ -249,7 +249,7 @@ impl App {
             ),
             None => {
                 // 没有可接续的会话：留一块空地，会话在第一句话发出时才建立
-                //（见 request_main_agent）。开一次界面就在库里建一个空会话是旧行为。
+                //（见 request_main_agent）
                 (
                     String::new(),
                     wem_protocol::wire::agent::snapshot::AgentHistoryPage::default(),

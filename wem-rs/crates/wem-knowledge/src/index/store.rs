@@ -11,7 +11,6 @@ pub use wem_db::{Backlink, DocEntry, FileFacts, SearchHit};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
-/// 索引库操作失败。
 #[derive(Debug, thiserror::Error)]
 #[error("索引库操作失败: {0}")]
 pub struct IndexError(#[source] RepoError);

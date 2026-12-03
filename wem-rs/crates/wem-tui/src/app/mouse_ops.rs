@@ -1,7 +1,3 @@
-//! 鼠标/滚轮操作（impl App 扩展）
-//!
-//! 滚轮滚动、选区、点击折叠行展开。
-
 use crate::app::{App, Modal};
 
 impl App {
@@ -49,7 +45,7 @@ impl App {
         }
     }
 
-    /// 浮层里的滚轮：移动列表选中项。三个列表（会话 / 模型 / 历史 / 快照）
+    /// 三个列表（模型 / 历史 / 快照）
     /// 共用 picker.selected；配置表单与帮助是静态内容，滚轮不动
     fn overlay_wheel(&mut self, up: bool) {
         const DELTA: usize = 3;
@@ -70,8 +66,7 @@ impl App {
         self.needs_redraw = true;
     }
 
-    /// 左键按下：定焦点 + 记落点（点击 vs 拖选用）并起选区。只在 Chat 视图、
-    /// 无模态时——任务视图是纯文本流（active_scroll_mut 返回 None，天然无选区）。
+    /// 任务视图是纯文本流（active_scroll_mut 返回 None，天然无选区）。
     ///
     /// 执行单元条常驻（聊天与文档视图都在），它的点击先判：命中条段即记落点
     /// 返回（条点击与视图 / 焦点无关）
@@ -88,7 +83,6 @@ impl App {
         if matches!(self.modal(), Some(Modal::Context)) {
             return;
         }
-        // 条点击优先（条常驻、与视图无关）：命中即记落点返回
         if self.units.hit_test(col, row).is_some() {
             self.mouse_down = Some((col, row));
             return;
@@ -103,8 +97,7 @@ impl App {
             && row < a.y.saturating_add(a.height);
         if in_input && self.input_editable() {
             self.input_focused = true;
-            // 落点即光标：点哪里光标就到哪里。
-            // 同时把落点记成选区锚点——按下不动就是普通点击，拖出去就是选区
+            // 落点同时记成选区锚点——按下不动就是普通点击，拖出去就是选区
             let at = self.input.byte_at_screen(self.input_area, col, row);
             self.input.cursor = at;
             self.input.sel_anchor = Some(at);
@@ -159,7 +152,7 @@ impl App {
         // 点击判定挂 App（与滚动状态解耦）：落点在 App 上，按-抬之间观察目标
         // 变化也不会丢——条上点击「时好时坏」的根因就在这个耦合
         //
-        // 拖过就不是点击：短距离拖选（≤2 格）曾按点击处理——选区被清、
+        // 拖过就不是点击：短距离拖选（≤2 格）若按点击处理，选区被清、
         // 不复制、也没有回执，用户只看到「选了却什么都没发生」
         let is_click = self
             .mouse_down
@@ -198,15 +191,14 @@ impl App {
         is_click
     }
 
-    /// 单击分派：执行单元条 → 跳到底按钮 → 折叠行。后两处只在「真的画过的
-    /// 视图」里命中——任务视图没有折叠行也没有跳底按钮，主对话停画之后残留
-    /// 在状态里的行号不该再被点到（此前会展开看不见的折叠行）
+    /// 跳到底按钮与折叠行只在「真的画过的视图」里命中——任务视图没有这两样，
+    /// 主对话停画之后残留在状态里的行号不该再被点到（否则会展开看不见的
+    /// 折叠行）
     fn click_at(&mut self, col: u16, row: u16) {
         if let Some(target) = self.units.hit_test(col, row) {
             self.request_observe(target);
             return;
         }
-        // 任务视图：纯文本流，没有折叠行也没有跳底按钮
         if matches!(self.units.observe, super::ObserveTarget::Task(_)) {
             return;
         }
@@ -234,8 +226,7 @@ impl App {
         }
     }
 
-    /// 点击折叠行 / 工具卡行：作用于当前视图。任务视图没有这些东西，
-    /// active_chat_mut 返回 None 即自然空操作
+    /// 任务视图没有折叠行，active_chat_mut 返回 None 即自然空操作
     pub fn handle_thinking_click(&mut self, row: u16) {
         let toggled = self
             .active_chat_mut()
@@ -300,7 +291,7 @@ mod tests {
         );
     }
 
-    /// 短距离拖选（≤2 格）不是点击：此前按点击处理——选区被清、不复制、
+    /// 短距离拖选（≤2 格）不是点击：按点击处理会清掉选区、不复制、
     /// 也没有「已复制」回执，用户看到的就是「选了却什么都没发生」
     #[tokio::test]
     async fn short_drag_still_copies_instead_of_counting_as_click() {
@@ -315,7 +306,7 @@ mod tests {
         let ca = app.main.scroll.chat_area;
 
         app.mouse_press(ca.x + 2, ca.y);
-        app.mouse_drag(ca.x + 4, ca.y); // 位移 2 格：在旧的点击阈值内
+        app.mouse_drag(ca.x + 4, ca.y); // 位移 2 格：在点击阈值内
         app.mouse_release(ca.x + 4, ca.y);
         assert!(
             app.main.scroll.selection.has_selection(),
@@ -351,7 +342,7 @@ mod tests {
     }
 
     /// 子 agent 观察视图里点「跳到最新」：按钮画在那个视图就作用于那个视图，
-    /// 且命中后不透传——此前命中判定写死主视图，点击漏给后面的折叠行处理器
+    /// 且命中后不透传（漏了会掉给后面的折叠行处理器）
     #[tokio::test]
     async fn click_jump_to_bottom_works_in_sub_view() {
         use crate::tests::roster_with;
@@ -433,7 +424,7 @@ mod tests {
     }
 
     /// 残留选区不该吃掉点击：选完文字再点单元条，视图切换必须照常发生。
-    /// 抬键位置曾被无条件当成「拖选终点」，于是这次点击被判成拖选而吞掉
+    /// 抬键位置若无条件当成「拖选终点」，这次点击就会被判成拖选而吞掉
     #[tokio::test]
     async fn leftover_selection_does_not_swallow_bar_click() {
         use crate::app::ObserveTarget;
@@ -468,8 +459,8 @@ mod tests {
         );
     }
 
-    /// 观察任务（只读视图）时点单元条仍能切走：只读闸曾把整个 click_at
-    /// 闸死——任务视图里点条毫无反应，「一进后台 shell 就换不了视图」
+    /// 观察任务（只读视图）时点单元条仍能切走：只读闸若把整个 click_at
+    /// 闸死，任务视图里点条就毫无反应，「一进后台 shell 就换不了视图」
     #[tokio::test]
     async fn bar_click_switches_away_from_read_only_task_view() {
         use crate::app::ObserveTarget;
@@ -554,7 +545,6 @@ mod tests {
             (ObserveTarget::Sub("s1".into()), 20, 14, 10),
         ];
         app.mouse_press(18, 20); // 落在 s1 段
-        // 按-抬之间观察目标被事件改掉（旧实现会把这次点击静默丢弃）
         app.units.set_observe(ObserveTarget::Sub("s2".into()));
         app.mouse_release(18, 20);
         assert_eq!(
@@ -589,7 +579,7 @@ mod tests {
         assert!(app.input.selection().is_none(), "复制后选区应清掉");
     }
 
-    /// 点输入框即定位光标（此前点了只聚焦、光标留在原处）
+    /// 点输入框即定位光标
     #[tokio::test]
     async fn click_inside_the_input_places_the_caret() {
         let mut app = test_app().await;

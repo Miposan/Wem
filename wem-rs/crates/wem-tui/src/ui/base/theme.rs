@@ -47,7 +47,7 @@ pub struct Theme {
     // Diff 着色
     pub diff_added_bg: Color,
     pub diff_deleted_bg: Color,
-    /// 代码块底色（中性 surface 色；此前借用 diff_added_bg——代码块与
+    /// 代码块底色（中性 surface 色；借用 diff_added_bg 会让代码块与
     /// diff 新增行同色系，语义混淆）
     pub code_bg: Color,
 }
@@ -300,8 +300,8 @@ pub fn code_bg() -> Color {
 mod tests {
     use super::*;
 
-    /// names() 列出的每个主题都必须经 from_name 可达（曾经 tokyo-night
-    /// 挂在列表里但查找分支缺失，选了静默回退 fresh）
+    /// names() 列出的每个主题都必须经 from_name 可达（列表里有而查找
+    /// 分支缺失的话，选了就静默回退 fresh）
     #[test]
     fn every_listed_theme_is_reachable() {
         for n in Theme::names() {
@@ -315,8 +315,8 @@ mod tests {
     }
 
     /// 压在 accent 底上的前景必须够亮够暗（WCAG 对比度 ≥ 4.5）：
-    /// 此前四处 chip/按钮拿 select_fg 压在 accent 上，最差的 one-dark
-    /// 只有 1.1:1，选中行几乎看不清
+    /// 拿 select_fg 压在 accent 上的话，最差的 one-dark 只有 1.1:1，
+    /// 选中行几乎看不清
     #[test]
     fn on_accent_contrast_is_readable() {
         for n in Theme::names() {

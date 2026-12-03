@@ -211,7 +211,7 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
         let avail = (pin_w as usize).saturating_sub(prefix_w);
         let truncated = text::truncate_width(first_line, avail);
         // 样式与消息本体同源（entries::push_user_message）：暗底铺满整行。
-        // 此前这里只画「❯ + 文字」、用默认底色——顶端那条于是像一段裸文本，
+        // 只画「❯ + 文字」、用默认底色的话，顶端那条就像一段裸文本，
         // 与它代表的用户消息块对不上
         let bg = theme::user_msg_bg();
         let mut line = Line::from(vec![
@@ -404,9 +404,6 @@ fn refresh_block(chat: &mut ChatState, i: usize, tick: u32, layout: Layout, now:
     }
 }
 
-/// 构建一个块的视觉行 + 点击目标（目标已解析成「块内相对视觉行」）。
-/// 一个块 = 单个条目，或一个同类工具组。markdown 在已知宽度下预渲染，
-/// layout::wrap 仅做安全网再折行。
 /// 一个块的逻辑行（未 wrap）与其点击目标：(逻辑行号, entry 索引)。
 #[derive(Default)]
 pub(super) struct LogicalLines {
@@ -645,8 +642,8 @@ mod tests {
     /// 代码围栏）折出来的每一视觉行都不得超过聊天区。
     ///
     /// 实拍症状的两个来源都在这里兜住：某条路径拿着比实际可用宽更大的宽度排版
-    /// （流式代码框曾按聊天区宽算内宽，框线右边被顶出 2 列），以及排版宽自带
-    /// 20 列地板（聊天区窄于 22 列时正面宽就超了，整行被兜底折行从中间劈开）
+    /// （流式代码框若按聊天区宽算内宽，框线右边被顶出 2 列），以及排版宽若
+    /// 自带 20 列地板（聊天区窄于 22 列时正文宽就超了，整行被兜底折行从中间劈开）
     #[tokio::test]
     async fn chat_lines_never_exceed_area_width() {
         let mut app = test_app().await;
@@ -1020,8 +1017,8 @@ let a = 1;
     }
 
     /// 批内单卡的开合必须进块重建键：否则点开子卡时键没变、块被复用，
-    /// 画面一动不动（「点击展开子折叠没反应」的真因——旧用例走的是
-    /// 不带缓存的逻辑行路径，所以一直绿）
+    /// 画面一动不动（「点击展开子折叠没反应」的真因；走不带缓存的逻辑行
+    /// 路径的用例测不到它）
     #[test]
     fn block_key_tracks_card_open_inside_a_batch() {
         let mut chat = ChatState::new();

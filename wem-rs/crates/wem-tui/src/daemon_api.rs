@@ -125,8 +125,7 @@ pub trait DaemonApi: Send + Sync {
     /// 终止长任务（/agents 面板；返回是否生效——已结束的任务是幂等空操作）
     async fn terminate_task(&self, session_id: &str, task_id: &str) -> Result<bool, String>;
 
-    /// 读长任务输出（/agents 面板）
-    /// 读任务输出。offset = 增量起点（字符偏移；None = 首拉从头，
+    /// 读长任务输出（/agents 面板）。offset = 增量起点（字符偏移；None = 首拉从头，
     /// 调用方维护「已读字符数」逐次追加，避免每秒全量重拉）
     async fn task_output(
         &self,
@@ -186,7 +185,7 @@ pub trait DaemonApi: Send + Sync {
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
 
-    /// 文件夹信息（文件夹名 + git 分支/脏数）。采集只在内核做一份——客户端不再
+    /// 文件夹信息（文件夹名 + git 分支/脏数）。采集只在内核做一份——客户端不
     /// 自己跑 git（界面里没有业务）
     async fn folder_info(
         &self,
@@ -232,7 +231,7 @@ pub trait DaemonApi: Send + Sync {
 
     /// 清空会话对话（/clear）：服务端落清空边界 + 清上下文，客户端清本地条目。
     /// 只清本地会让「界面空了、恢复后又全回来」，服务端不清则这一轮请求仍带着
-    /// 旧历史（曾经就这么撞同一个 400）
+    /// 旧历史（撞的就是服务端的 400）
     async fn clear_session(&self, session_id: &str) -> Result<(), String>;
 
     /// 撤回一条排队输入（Alt+↑ 取回编辑）；返回消息文本
@@ -243,7 +242,6 @@ pub trait DaemonApi: Send + Sync {
 
     // ─── 执行单元观察（条 + 观察视图）────────────────────────
 
-    /// 取消运行中的子 agent
     async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
 
     /// 订阅子 agent 实时事件流（agent_id → 事件）。主 agent 事件由 Session 订阅建立。

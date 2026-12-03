@@ -36,7 +36,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
         .fg(theme::accent())
         .add_modifier(Modifier::BOLD);
 
-    // 窄 / 矮终端：两行要点即可。此前 <12 行直接不画，60x14 的终端首屏
+    // 窄 / 矮终端：两行要点即可。<12 行直接不画的话，60x14 的终端首屏
     // 是一片空白，新用户看不到任何引导
     if area.height < 12 || area.width < 44 {
         let lines = vec![
@@ -50,7 +50,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    // 面板宽度定下后再排版内容：路径按剩余列宽中间省略（此前整串硬塞，
+    // 面板宽度定下后再排版内容：路径按剩余列宽中间省略（整串硬塞的话，
     // 40 列的终端上目录名被右边框盖掉——最该看见的末段反而看不见）
     let panel_w = 52.min(area.width.saturating_sub(4));
     let content_w = (panel_w as usize).saturating_sub(6); // 去左右内衬
@@ -191,7 +191,7 @@ pub(super) fn push_assistant(
 
 /// 子 agent 卡：树形两行（对标 Claude Code 的 AgentProgressLine）——运行中
 /// ├─ 标题 + 计数；落定 └─ 标题 + 结果与历时。标题吃扣除尾标后的剩余宽度，
-/// 首行永远单行——长任务文本不再把卡撑爆
+/// 首行永远单行——长任务文本不把卡撑爆
 pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry, width: usize) {
     use unicode_width::UnicodeWidthStr;
 
@@ -277,8 +277,8 @@ mod tests {
             )
     }
 
-    /// 欢迎卡在窄 / 矮终端上也要给得出引导：此前 <12 行整卡不画（60x14 的
-    /// 终端首屏空白），40 列的终端上目录名被右边框盖掉
+    /// 欢迎卡在窄 / 矮终端上也要给得出引导：<12 行整卡不画（60x14 的
+    /// 终端首屏空白）不行，40 列的终端上目录名也不能被右边框盖掉
     #[tokio::test]
     async fn welcome_card_survives_small_terminals() {
         let mut app = test_app().await;

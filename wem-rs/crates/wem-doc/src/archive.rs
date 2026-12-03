@@ -22,7 +22,6 @@ pub struct Entry {
     pub compressed: bool,
 }
 
-/// 压缩包读写失败。
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
     #[error("压缩包读写失败: {0}")]

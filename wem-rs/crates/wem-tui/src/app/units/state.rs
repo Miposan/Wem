@@ -15,7 +15,6 @@ use wem_protocol::wire::agent::snapshot::TaskOutputResult;
 use crate::app::render_cache::{Revs, VisualCache};
 use crate::app::{ChatView, ScrollState};
 
-/// 观察目标：主视图（聊天）/ 某个子 agent / 某个后台任务
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObserveTarget {
     Main,
@@ -60,7 +59,6 @@ impl SubUsage {
     }
 }
 
-/// 执行单元条与观察视图状态
 pub struct UnitsState {
     /// 当前 roster（daemon 推送维护；None = 尚未收到首次推送/拉取）
     pub roster: Option<SessionRoster>,
@@ -74,7 +72,7 @@ pub struct UnitsState {
     pub usage: HashMap<String, SubUsage>,
     /// 任务视图的滚动状态（每个任务一份，与子 agent 的 ChatView 同构：
     /// 滚动模型只有一种——offset 是首行行号，auto_follow 表示贴底跟随）。
-    /// 曾经任务视图另立一套「距底行数」+ 一张 HashMap 记忆，两种模型让每个
+    /// 任务视图若另立一套「距底行数」+ 一张 HashMap 记忆，两种模型就让每个
     /// 滚动操作都得写两遍，语义还相反
     pub task_scrolls: HashMap<String, ScrollState>,
     /// 当前观察任务的输出文本（tail 式增量累积，进入与运行中定时刷新）
@@ -220,7 +218,7 @@ impl UnitsState {
     }
 
     /// 子 agent 的展示标签：有名用名字，无名用短 id。单元条、header 观察
-    /// 芯片、切模型回执共用一套口径（此前各处各写一遍「取前 8 个字符」）
+    /// 芯片、切模型回执共用一套口径
     pub fn agent_label(&self, agent_id: &str) -> String {
         self.roster
             .as_ref()
@@ -271,7 +269,7 @@ impl UnitsState {
         self.task_revs.rev(0)
     }
 
-    /// 任务输出写入（快照替换 / 增量追加共用）
+    /// 任务输出整份替换；字符数与内容版本同步维护
     pub fn set_task_text(&mut self, text: String) {
         self.task_chars = text.chars().count();
         self.task_text = text;
@@ -302,7 +300,6 @@ impl UnitsState {
         self.task_revs.mark(0);
     }
 
-    /// 条上点击命中：坐标落在某段内 → 该段的目标
     pub fn hit_test(&self, col: u16, row: u16) -> Option<ObserveTarget> {
         let area = self.bar_area?;
         if row < area.y
@@ -329,7 +326,7 @@ impl Default for UnitsState {
 
 /// 执行单元状态。内核给的是字符串（子 agent 是 AgentRunState 的 Debug 小写、
 /// 任务是 TaskStatus::label()），界面这边解析一次，词 / 字形 / 是否在跑都
-/// 从它派生——此前同一个状态域有四五份判断（两条各自 starts_with 的 if 链、
+/// 从它派生——同一个状态域若有四五份判断（两条各自 starts_with 的 if 链、
 /// 两处 == "running"、一处 status_word），内核新增或改名一个状态时只改一处
 /// 就会出「条上是 ✓ 而观察视图标题还是英文」
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -592,8 +589,8 @@ mod tests {
 
     use crate::tests::{roster_entry as entry, roster_with};
 
-    /// 任务输出缓存键：内容一变键就变（缓存据此重建）。此前是手写的 dirty
-    /// 布尔——漏置一次就永远显示旧内容，这类「手写失效」正是 Revs 要消掉的东西
+    /// 任务输出缓存键：内容一变键就变（缓存据此重建）。手写的 dirty 布尔
+    /// 漏置一次就永远显示旧内容，这类「手写失效」正是 Revs 要消掉的东西
     #[test]
     fn task_cache_key_follows_content_version() {
         use crate::app::render_cache::{CacheKey, Layout};
@@ -856,7 +853,7 @@ mod tests {
     }
 
     /// 任务结束（不在新名册）→ 它的滚动状态随推送清掉，与子 agent 的观察视图
-    /// 同口径。此前只清 views，task_scrolls 随任务数无界累积
+    /// 同口径。只清 views 的话，task_scrolls 随任务数无界累积
     #[test]
     fn apply_roster_prunes_dead_task_scrolls() {
         let mut u = UnitsState::new();

@@ -82,7 +82,6 @@ pub(super) async fn forward_agent_events(
     }
 }
 
-/// 单个会话元数据的转发任务。
 pub(super) async fn forward_session_metadata(
     mut changes: broadcast::Receiver<String>,
     sessions: Arc<SessionRegistry>,
@@ -213,7 +212,6 @@ mod tests {
         let _ = task.await;
     }
 
-    /// 从一帧通知里取出事件的序号
     fn frame_seq(frame: axum::extract::ws::Message) -> u64 {
         let axum::extract::ws::Message::Text(text) = frame else {
             panic!("应为文本帧");

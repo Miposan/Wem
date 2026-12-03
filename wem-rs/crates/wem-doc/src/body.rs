@@ -17,7 +17,6 @@ use crate::document::{Document, Unrecognized};
 
 // ─── 错误 ────────────────────────────────────────────────────────
 
-/// 正文读不懂。
 #[derive(Debug, thiserror::Error)]
 pub enum BodyError {
     #[error("正文读不懂: {0}")]

@@ -33,7 +33,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         ));
     }
     // 运行阶段（谁在跑、多久、怎么中断、为何在等）是全局事实，放全局那一行。
-    // 此前它常驻输入框的上边框左角，长起来把边框挤成一条消息、还把输入框
+    // 常驻输入框的上边框左角的话，长起来会把边框挤成一条消息、还把输入框
     // 顶得更高；框顶只留与输入本身相关的标签（审批 / 回执）
     if app.phase.is_busy() {
         let (label, color) = crate::ui::shell::units::phase_label(app.phase);
@@ -61,7 +61,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
 
     // 右侧环境芯片：model / context%，按显示顺序建表
     // 每项带优先级（数值小 = 重要）：宽度不够时从最不重要的开始丢，而不是
-    // 整组不画——此前 60 列上一个长分支名就能把 model 和红色 ctx 预警一起
+    // 整组不画——60 列上一个长分支名就能把 model 和红色 ctx 预警一起
     // 吞掉，屏幕上只剩文件夹名
     //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、2 = 普通 ctx%、
     //   3 = cache 命中率（省钱信号，最先让位——比上下文占用次要）
@@ -87,7 +87,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     };
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
     // 芯片按语义顺序摆放（model → ctx → cache），优先级只决定宽度不够时
-    // 先丢谁，不改变顺序——此前按优先级排列，宽屏上读起来是「ctx · cache ·
+    // 先丢谁，不改变顺序——按优先级排列的话，宽屏上读起来是「ctx · cache ·
     // model」，与环境信息的主次关系相反
     let (model_text, model_style) = match app.viewpoint_model() {
         Some(model) => (model, Style::default().fg(theme::accent())),
@@ -116,8 +116,8 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         chips.push((3, format!("cache {hit}%"), Style::default().fg(color)));
     }
     // 观察目标不在这里重复点名：一屏一身份——观察视图的标题已经写清
-    //「在看哪个单元」，header 只提供环境数据（模型 / ctx%）。此前这里再挂
-    // 一枚「▸ 🧩 名字」芯片，与标题、单元条、输入框目标芯片同说一件事
+    //「在看哪个单元」，header 只提供环境数据（模型 / ctx%）。再挂一枚
+    //「▸ 🧩 名字」芯片，就与标题、单元条、输入框目标芯片同说一件事
     // 取舍：先丢优先级最低的，至少留一项
     let left_w: usize = spans.iter().map(|s| s.width()).sum();
     // 预留：1 空格间隔 + 1 列右侧边距（芯片不与终端右边缘贴死；面板背景
@@ -260,7 +260,7 @@ mod tests {
 
     /// 观察子 agent 时环境芯片换成它自己的：模型取 roster 行，ctx% 与
     /// cache% 取该 agent 自己的 Usage 累积。主 agent 的数字不能顶替
-    ///（这正是「header 显示的是主 agent 数据」的修法）
+    ///（顶替了就是「header 显示的是主 agent 数据」）
     #[tokio::test]
     async fn observing_a_sub_agent_shows_its_own_model_and_context() {
         let mut app = crate::tests::test_app().await;
@@ -339,7 +339,7 @@ mod tests {
     }
 
     /// 运行阶段在 header：阶段词 + 中断提示常驻，静默够久才补「为何在等」。
-    /// 它此前挂在输入框上边框，长起来把边框挤成消息条
+    /// 挂在输入框上边框的话，长起来会把边框挤成消息条
     #[tokio::test]
     async fn running_state_lives_in_header() {
         let mut app = crate::tests::test_app().await;

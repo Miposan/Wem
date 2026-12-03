@@ -25,8 +25,8 @@ impl App {
     /// 最前，没记过的保持表序；刷新在按键侧 refresh_custom_commands）
     pub fn cmd_candidates(&self) -> Vec<CmdCandidate> {
         // 运行中也给候选：回车对「/」开头一律执行命令（见 submit_input），
-        // 不该出现「命令能执行、却看不见候选」——此前这里卡了 Idle 判断，
-        // 于是 running 时敲 / 没有任何补全
+        // 不该出现「命令能执行、却看不见候选」——这里若卡 Idle 判断，
+        // running 时敲 / 就没有任何补全
         if !self.input.text.starts_with('/') {
             return Vec::new();
         }
@@ -124,8 +124,8 @@ impl App {
     }
 
     pub(crate) fn handle_slash_command(&mut self, cmd: &str) {
-        // 「未落定不许换会话」的守卫下沉到各分支自己：此前是一张手写名单 +
-        // 一处 pre-check，新增改历史的命令漏改名单就能绕过守卫（数据丢失级）
+        // 「未落定不许换会话」的守卫下沉到各分支自己：一张手写名单 +
+        // 一处 pre-check 的话，新增改历史的命令漏改名单就能绕过守卫（数据丢失级）
         self.record_command_use(cmd);
         match cmd {
             "/quit" | "/exit" => self.running = false,
@@ -210,9 +210,9 @@ impl App {
             }
             cmd if cmd.starts_with("/theme ") => {
                 let name = arg_of(cmd, "/theme ").trim().to_string();
-                // 名字先对内置表校验：未命中报错并保持当前（此前静默回退
-                // fresh 还回显「已切换」）；成功才落偏好——退出时写回
-                // tui-state，否则下次启动被打回旧主题
+                // 名字先对内置表校验：未命中报错并保持当前，不静默回退 fresh
+                // 再回显「已切换」；成功才落偏好——退出时写回 tui-state，否则
+                // 下次启动被打回旧主题
                 if !crate::ui::base::theme::Theme::names().contains(&name.as_str()) {
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
                         text: format!(
@@ -384,8 +384,7 @@ entries  {}{}{}",
         }
     }
 
-    /// 自定义命令命中：/name args → 模板 $ARGUMENTS 展开。未命中返回 None。
-    /// （cmd 形如 "/foo bar baz"，与内置命令互斥——命中即不落内置 Unknown 分支）
+    /// cmd 形如 "/foo bar baz"；与内置命令互斥——命中即不落内置 Unknown 分支
     fn try_custom_command(&self, cmd: &str) -> Option<String> {
         let (name, args) = match cmd.split_once(' ') {
             Some((n, rest)) => (n, rest.trim()),
@@ -415,7 +414,7 @@ pub struct CustomCommand {
 
 /// 自定义命令目录：文件夹级 + 用户级（同名时文件夹级优先——离任务更近的定义赢）。
 /// 文件夹级目录基于会话工作目录（-C 换文件夹时跟着走，不认进程 cwd）；
-/// 用户级走 paths::data_root（认 WEM_DATA_ROOT 与 dev 根，不再手拼 ~/.wem）
+/// 用户级走 paths::data_root（认 WEM_DATA_ROOT 与 dev 根，不手拼 ~/.wem）
 fn custom_command_dirs(working_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     vec![
         working_dir.join(".wem").join("commands"),
@@ -562,7 +561,7 @@ mod tests {
     }
 
     /// 带参数命令的参数取法与「前缀长度」脱钩：参数是中文（多字节）也整段取到，
-    /// 不再依赖 cmd[7..] 这类把 "/model ".len() 写死的偏移
+    /// 不依赖 cmd[7..] 这类把 "/model ".len() 写死的偏移
     #[tokio::test]
     async fn command_args_survive_multibyte_prefixes() {
         use crate::app::async_ops::BackendCommand;

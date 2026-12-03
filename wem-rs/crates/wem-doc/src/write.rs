@@ -9,7 +9,6 @@ use crate::archive::{self, ArchiveError, Entry};
 use crate::document::Document;
 use crate::manifest::{FORMAT, MANIFEST_ENTRY, Manifest, TEXT_ENTRY};
 
-/// 写包失败。
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
     #[error(transparent)]

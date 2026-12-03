@@ -26,7 +26,6 @@ impl Reservation {
     }
 }
 
-/// 占位失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReserveError {
     #[error("文档里没有 id 为 {id} 的块：占位之前先看这块还在不在")]

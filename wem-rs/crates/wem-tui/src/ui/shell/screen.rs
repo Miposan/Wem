@@ -6,7 +6,7 @@
 //!   底部托盘 → 提问面板 / 排队区 / 输入框 / 执行单元条
 //!
 //! 底部托盘的每一块自报高度，交给 bands::stack 从底边往上堆叠（清单顺序即
-//! 「从上到下」的显示顺序）——不再逐块手算 Rect。与 layout.rs 的分工：那边管
+//! 「从上到下」的显示顺序）——不逐块手算 Rect。与 layout.rs 的分工：那边管
 //! 「行级」（逻辑行 wrap 成视觉行），这边管「屏级」（终端怎么切块 + 渲染顺序 +
 //! 浮层叠加）。配色统一走 theme。
 
@@ -36,9 +36,8 @@ pub const HEADER_H: u16 = 1;
 /// 没有任务时第二行留空
 const UNITS_H: u16 = 2;
 
-/// 底部托盘的四块。字段即区块，取用时不再用字符串名回查——此前清单里写一遍
-/// 名字、再按同一个字面量 find().expect() 取回来，名字有两份、拼错是运行期
-/// panic，现在拼错是编译错误
+/// 底部托盘的四块。字段即区块：按字符串名回查的话名字有两份、拼错是运行期
+/// panic，拼错字段名是编译错误
 struct Tray {
     queue: Rect,
     panel: Rect,
@@ -111,7 +110,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         .max(3);
 
     // 审批挂起时输入区固定 3 行（两条横线 + 等待提示）。判据是数据（审批
-    // 上下文在不在）——与 App::modal 同一份事实，phase 不再参与布局
+    // 上下文在不在）——与 App::modal 同一份事实，phase 不参与布局
     let input_h = if app.agent.pending_permission_ctx.is_some() {
         3
     } else {
@@ -137,7 +136,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     };
 
     // 底部托盘 = 一份「从上到下」的自报高度清单，由 bands 从底边往上统一分配
-    // （不再逐块手算 Rect）。插拔一块只动这份清单；提问时输入框归零让位给面板
+    // （不逐块手算 Rect）。插拔一块只动这份清单；提问时输入框归零让位给面板
     let Tray {
         queue: queue_area,
         panel: panel_area,
@@ -279,8 +278,7 @@ mod tests {
     use crate::tests::{CursorRecorder, test_app};
 
     /// 托盘四块按位置落到具名字段：贴底的永远是单元条，零高度的面板不占位。
-    /// 此前四块靠字符串名回查（名字两份 + expect），改为字段后这条盯住
-    /// 「高度清单顺序 = 字段顺序」这个契约
+    /// 这条盯住「高度清单顺序 = 字段顺序」这个契约
     #[test]
     fn tray_maps_band_heights_to_named_fields() {
         let area = Rect::new(0, 0, 80, 24);
@@ -392,7 +390,7 @@ mod tests {
         );
     }
 
-    /// 超长单行软换行：内容折到下一视觉行，光标跟随（不再横向滚动）。
+    /// 超长单行软换行：内容折到下一视觉行，光标跟随（不横向滚动）。
     /// 40 列终端 → 可折行宽度 37（圆角框左右各 1 列 + 行首缩进 1）：
     /// 50 个 ASCII 折成 37 + 13 两行，光标落在第 2 视觉行第 13 列
     #[tokio::test]
@@ -410,8 +408,7 @@ mod tests {
         assert_eq!(pos.x, 2 + 13, "第 2 视觉行行内第 13 列: {pos:?}");
     }
 
-    /// ask_user 提问面板贴在底部：历史行仍可见且在其上方（不再是盖住
-    /// 中间历史的全屏弹窗）
+    /// ask_user 提问面板贴在底部：历史行仍可见且在其上方（不盖住中间历史）
     #[tokio::test]
     async fn question_panel_sits_below_history() {
         use crate::app::ChatEntry;
@@ -478,7 +475,8 @@ mod tests {
             .position(|r| r.contains("选哪个范围"))
             .expect("提问问题应可见");
         // 选项也必须真渲染出来（曾因 render 用面板高度而非整屏高度算布局，
-        // 选项预算被压成 0，只剩问题行）
+        // 选项也必须真渲染出来（render 若用面板高度而非整屏高度算布局，
+        // 选项预算就被压成 0，只剩问题行）
         assert!(
             rows.iter().any(|r| r.contains("全部")),
             "选项 1 应可见: {rows:?}"
@@ -544,7 +542,7 @@ mod tests {
         let pos = backend.show.expect("输入态应给出光标位置");
         assert!(pos.y > 12, "光标落在下半屏的提问面板内: {pos:?}");
 
-        // 内容：长文本折行后尾部可见（此前单行 truncate 把末尾截掉）
+        // 内容：长文本折行后尾部可见（单行 truncate 会把末尾截掉）
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 24)).unwrap();
         term.draw(|f| render(f, &mut app)).unwrap();
         let buf = term.backend().buffer();

@@ -37,7 +37,6 @@ impl Workspace {
         self.write(&package, &folder, Some(&known.path))
     }
 
-    /// 把文档挪进另一个文件夹。
     pub fn move_to(
         &self,
         doc_id: &str,

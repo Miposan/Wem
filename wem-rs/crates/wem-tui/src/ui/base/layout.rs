@@ -8,8 +8,6 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
-/// 把单个逻辑 Line 按显示宽度 width wrap 成若干视觉行。
-///
 /// 逐字符按 unicode 显示宽度累加，超出宽度即断行；保留各 Span 样式。
 /// 字符级断行（中文无词边界，词级 wrap 不通用），对标终端通用换行行为。
 pub fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {

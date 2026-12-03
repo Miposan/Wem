@@ -1,6 +1,6 @@
 //! 居中浮层 — 模型选择 / 帮助速查 / 历史 / 回退（kind 分发渲染）。
 //!
-//! 启动时的会话列表是独立首屏，不再作为浮层存在。
+//! 启动时的会话列表是独立首屏，不是浮层。
 
 use crate::ui::base::theme;
 use unicode_width::UnicodeWidthStr;
@@ -202,8 +202,8 @@ fn render_history(f: &mut Frame, app: &App) {
 /// 启动页：当前目录的会话列表。命令面板形态——品牌与范围一行、搜索行带下划线、
 /// 会话单行（标题左、元信息右对齐成一列）、底部键位行。
 ///
-/// 此前是三种风格的头部（◇ Wem LOCAL、✦ 从一段对话开始、[ + 新建会话 ]）
-/// 加每条两行的会话块：信息分散在三处，时间/条数也左对齐成长句，扫读不成列
+/// 三种风格的头部（◇ Wem LOCAL、✦ 从一段对话开始、[ + 新建会话 ]）
+/// 加每条两行的会话块，信息就分散在三处，时间/条数也左对齐成长句，扫读不成列
 fn render_startup_landing(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Clear, area);
@@ -539,8 +539,8 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
         return;
     }
 
-    // 列宽一律按显示宽度算（CJK 一个字两列）：此前名字用字节数、描述用
-    // 字符数，再拿显示宽度函数补齐——中文描述与宽字符列参差
+    // 列宽一律按显示宽度算（CJK 一个字两列）：名字按字节数、描述按字符数
+    // 算的话，中文描述与宽字符列参差
     let name_w = cands
         .iter()
         .map(|c| UnicodeWidthStr::width(c.name.as_str()))
@@ -662,7 +662,7 @@ mod startup_tests {
     }
 
     /// 会话行的元信息右对齐成一列：两条条目（条数不同）的时间列必须落在
-    /// 同一列，扫读才成表。此前 meta 是标题后的长句，左对齐、长度各异
+    /// 同一列，扫读才成表（做成标题后的长句，左对齐、长度各异就扫不成表）
     #[tokio::test]
     async fn session_meta_aligns_into_one_column() {
         let mut app = test_app_with_session_picker().await;

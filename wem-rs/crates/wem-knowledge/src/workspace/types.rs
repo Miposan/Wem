@@ -35,7 +35,6 @@ pub struct AssetsPutResult {
     pub asset_id: String,
 }
 
-/// 工作空间操作失败。
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
     #[error("读不了 {path}: {source}")]

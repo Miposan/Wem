@@ -418,7 +418,7 @@ fn compute_layout(
 }
 
 /// 当前题的面板尺寸与行账（height 与 render 同源）。area 的高度按整屏算——
-/// 布局拿面板自身高度去算会把选项预算压成 0、只剩问题行（曾因此看不到选项）
+/// 布局拿面板自身高度去算会把选项预算压成 0、只剩问题行，选项就看不到了
 fn panel_metrics(app: &App, area: Rect) -> Option<(Panel, PanelRows, &UserQuestion)> {
     let q = app.agent.pending_question.as_ref()?;
     let question = q.questions.get(q.current)?;
@@ -978,7 +978,7 @@ mod tests {
     }
 
     /// 极窄终端（10..=40 列）逐宽度渲染：不 panic、不越界。窄到极点时先保问句
-    /// （它不再截断），列表被压到 0 行、由溢出提示交代还有几项——列表开窗本身
+    /// （它不截断），列表被压到 0 行、由溢出提示交代还有几项——列表开窗本身
     /// 另由 cursor_option_is_always_inside_the_window 覆盖
     #[tokio::test]
     async fn narrow_widths_render_without_panic() {
@@ -1031,7 +1031,7 @@ mod tests {
         }
     }
 
-    /// 选项行样式：多选勾选态用 ☑/☐（不再是 [x] 方括号），序号压暗、
+    /// 选项行样式：多选勾选态用 ☑/☐（不是 [x] 方括号），序号压暗、
     /// 描述保留在标签后
     #[tokio::test]
     async fn option_rows_use_check_marks_and_quiet_numbers() {

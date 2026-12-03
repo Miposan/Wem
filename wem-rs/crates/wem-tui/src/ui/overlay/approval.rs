@@ -93,7 +93,6 @@ fn risk_of(
     }
 }
 
-/// 审批覆盖层入口（由 ui/shell/screen.rs 按有没有待处理审批上下文调用，与 phase 无关）
 pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     let Some(ctx) = app.agent.pending_permission_ctx.as_ref() else {
         return;
@@ -245,7 +244,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     let (k, d) = crate::ui::shell::hints::APPROVAL_ABORT;
     lines.push(hint_row(k, d, theme::subtle()));
 
-    // 卡片高度按内容行数定（上下边框 2 + 内边距 2；此前写死 8 行会把
+    // 卡片高度按内容行数定（上下边框 2 + 内边距 2；写死 8 行会把
     // details 与键位提示裁掉）；上限留 4 行终端余量。Ctrl+O 展开时给足高度，
     // 让折行的命令原文有地方铺开
     let card_h = if ctx.expanded {

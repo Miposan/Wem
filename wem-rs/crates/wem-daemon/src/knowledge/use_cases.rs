@@ -11,7 +11,6 @@ use super::UseCaseError;
 use super::events::KnowledgeEvent;
 use super::workspaces::{Knowledge, OpenWorkspace};
 
-/// 全文搜索默认返回的条数上限
 const DEFAULT_SEARCH_LIMIT: usize = 50;
 
 impl Knowledge {
@@ -75,7 +74,6 @@ impl Knowledge {
         Ok(opened)
     }
 
-    /// 把一篇文档挪到另一个文件夹。
     pub(crate) fn move_document(
         &self,
         handle: &str,
@@ -93,7 +91,6 @@ impl Knowledge {
         Ok(opened)
     }
 
-    /// 删掉一篇文档，告诉大家它没了。
     pub(crate) fn delete_document(
         &self,
         handle: &str,
@@ -111,7 +108,6 @@ impl Knowledge {
 
     // ─── 块操作 ───
 
-    /// 在一篇文档里插一个块。
     pub(crate) fn insert_block(
         &self,
         handle: &str,
@@ -125,7 +121,6 @@ impl Knowledge {
         })
     }
 
-    /// 改一个块的内容或属性。
     pub(crate) fn update_block(
         &self,
         handle: &str,
@@ -139,7 +134,6 @@ impl Knowledge {
         })
     }
 
-    /// 把一个块挪到另一个位置。
     pub(crate) fn move_block(
         &self,
         handle: &str,
@@ -153,7 +147,6 @@ impl Knowledge {
         })
     }
 
-    /// 删掉一个块。
     pub(crate) fn delete_block(
         &self,
         handle: &str,
@@ -166,7 +159,6 @@ impl Knowledge {
         })
     }
 
-    /// 在一篇文档上做一个块操作，交回改完的树，再告诉大家它变了。
     fn edit_block(
         &self,
         handle: &str,

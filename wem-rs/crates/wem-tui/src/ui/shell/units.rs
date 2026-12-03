@@ -28,7 +28,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     // ── 段生成：第一行 agent、第二行任务 ──
     // 元组：目标 / 展示文本 / 语义色。色是状态自己的色（status_glyph 给：
     // 运行中 accent、成功 success、失败 error…静默态才 inactive）——非选中
-    // 段一律用它，不再只给「运行中」上色：此前终态 ✓/✗ 全褪成灰，条上分不出
+    // 段一律用它，不只给「运行中」上色——否则终态 ✓/✗ 全褪成灰，条上分不出
     // 谁炸了，与「终态一眼可辨」的设计相违
     let frame = app.tick_frame;
     let mut agents: Vec<(ObserveTarget, String, Color)> = Vec::new();
@@ -67,7 +67,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             let (mark, color) = status_glyph(&e.status, frame);
             tasks.push((
                 ObserveTarget::Task(e.id.clone()),
-                // 行本身就是归属（第一行 agent、第二行任务），段内不再重复
+                // 行本身就是归属（第一行 agent、第二行任务），段内不重复
                 // 所属 agent 的名字——省出的宽度给任务摘要
                 format!("💻 {} {mark}", truncate_width(&e.summary, 18)),
                 color,
@@ -181,7 +181,7 @@ fn loop_window(widths: &[u16], sel_idx: usize, budget: u16) -> (usize, usize) {
 
 /// Main 段：本地状态（不依赖 roster）。阶段词是输入框标题的职责（同屏单一
 /// 来源），这里只用一个忙碌 spinner 表示「main 在跑」——与子 agent / 任务
-/// 的段（名字 + 状态字形）同构，不再把 phase 词抄一遍
+/// 的段（名字 + 状态字形）同构，不把 phase 词抄一遍
 fn main_label(app: &App) -> (String, Color) {
     if app.phase.is_busy() && !app.picker.open {
         (
@@ -325,7 +325,7 @@ mod tests {
     }
 
     /// 状态域的三套说法（中文词 / 字形 / 是否在跑）必须同源：都来自
-    /// EntityStatus 的一次解析。此前是三条独立的 if 链，内核改一个状态名
+    /// EntityStatus 的一次解析。三条独立的 if 链的话，内核改一个状态名
     /// 就会出现「条上是 ✓ 而观察视图标题还是英文」
     #[test]
     fn status_vocabulary_is_single_sourced() {
@@ -381,8 +381,7 @@ mod tests {
         assert_eq!(start, 1);
     }
 
-    /// Main 段不再抄阶段词（归输入框标题单一来源）：忙碌时只加忙碌字形。
-    /// 此前同屏 🤖 main working… 与 working 各出现一次
+    /// Main 段不抄阶段词（归输入框标题单一来源）：忙碌时只加忙碌字形
     #[tokio::test]
     async fn main_segment_omits_phase_word() {
         use crate::app::AppPhase;

@@ -61,7 +61,7 @@ fn row_line(
         spans.push(Span::styled("▏", style));
     }
     let mut line = Line::from(spans);
-    // 铺满到内容宽（与用户消息块 / 工具卡同一套 fill_bg）：此前只补一个空格，
+    // 铺满到内容宽（与用户消息块 / 工具卡同一套 fill_bg）：只补一个空格的话
     // 行尾没铺到边框，同一个「选中行」概念在两处长得不一样
     fill_bg(&mut line, width, bg);
     line
@@ -652,8 +652,8 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
 fn footer(app: &App, width: u16) -> Vec<Line<'static>> {
     let mut lines = vec![separator(width)];
     if let Some(msg) = &app.config_form.message {
-        // 配色约定：✓ 成功 / ✗ 错误 / 其余是操作信息（常色）——此前除 ✓
-        // 外一律标红，把「正在拉取…」「协议 → chat」这类正常提示当失败
+        // 配色约定：✓ 成功 / ✗ 错误 / 其余是操作信息（常色）——除 ✓ 外
+        // 一律标红会把「正在拉取…」「协议 → chat」这类正常提示当失败
         let color = if msg.starts_with('✓') {
             theme::success()
         } else if msg.starts_with('✗') {

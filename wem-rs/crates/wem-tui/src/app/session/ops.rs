@@ -1,7 +1,3 @@
-//! 会话管理操作（impl App 扩展）
-//!
-//! 会话列表加载、会话恢复/创建、统计展示、git 刷新。
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -30,7 +26,7 @@ fn page_messages(page: &AgentHistoryPage) -> Vec<Message> {
 
 impl App {
     /// 主会话滚到顶部时再向前扩一页。未装载的更早消息只在用户明确回看时
-    /// 投影，TUI 启动不再为整段历史解析 Markdown。
+    /// 投影，TUI 启动不为整段历史解析 Markdown。
     pub(crate) fn load_older_history(&mut self) {
         if !matches!(self.units.observe, crate::app::ObserveTarget::Main)
             || self.main.scroll.offset != 0
@@ -73,7 +69,6 @@ impl App {
         self.needs_redraw = true;
     }
 
-    /// 远端更早一页到了：插到顶部
     pub(crate) fn apply_older_history(&mut self, page: AgentHistoryPage) {
         let entries = self.history_window.prepend_page(&page);
         if entries.is_empty() {
@@ -240,9 +235,8 @@ impl App {
         let _ = self.request_backend(BackendCommand::LoadSession { session_id });
     }
 
-    /// 新建一个空白对话。它现在只是界面上的一块空地：会话在第一句话发出时才建立
-    ///（见 request_main_agent）。此前这里立刻建会话，于是每点一次「新建」都在库里
-    /// 留一个看不见的空会话。
+    /// 新建一块空地：会话在第一句话发出时才建立（见 request_main_agent）——
+    /// 这里若立刻建会话，每点一次「新建」都在库里留一个看不见的空会话
     pub(crate) fn request_new_session(&mut self) {
         self.agent.session_id.clear();
         self.async_state.pending_load = None;
@@ -336,9 +330,9 @@ fn state_file_path() -> std::path::PathBuf {
 /// command_stats 驱动命令补全按使用频率排序；
 /// history 供 Ctrl+R 历史搜索跨启动使用）。
 ///
-/// 字段名就是 tui-state.json 的键——一次声明，读写共用。此前写入用 json! 手打
-/// 键名、读取用字符串查、字段再声明一遍，三处任一漂移都不报错，只是下次启动
-/// 悄悄丢了记忆
+/// 字段名就是 tui-state.json 的键——一次声明，读写共用。写入用 json! 手打
+/// 键名、读取用字符串查、字段再声明一遍的话，三处任一漂移都不报错，只是
+/// 下次启动悄悄丢了记忆
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct TuiState {
@@ -376,7 +370,7 @@ pub(crate) fn save_tui_state(
 }
 
 /// 读回本地状态。文件不存在 / 损坏 / 缺字段都回落默认（字段全有 Default），
-/// 一条反序列化完成——不再逐键 get + 逐字段兜底
+/// 一条反序列化完成（不逐键 get + 逐字段兜底）
 pub(crate) fn load_tui_state() -> TuiState {
     std::fs::read_to_string(state_file_path())
         .ok()
@@ -416,7 +410,6 @@ impl HistoryWindow {
         }
     }
 
-    /// 从快照/分页结果构造：条目 + 更早一页的游标
     pub(crate) fn from_page(page: &AgentHistoryPage) -> Self {
         let mut window = Self::new(page_messages(page));
         window.older_cursor = page.next_cursor.clone();
@@ -827,7 +820,7 @@ mod tests {
     }
 
     /// tui-state 的 schema 只有一份：字段名即 JSON 键，写出去能原样读回来。
-    /// 此前写入手打键名、读取字符串查、字段再声明一遍——任一处改名都不报错，
+    /// 写入手打键名、读取字符串查、字段再声明一遍的话，任一处改名都不报错，
     /// 只是下次启动悄悄丢了记忆
     #[test]
     fn tui_state_round_trips_through_one_schema() {

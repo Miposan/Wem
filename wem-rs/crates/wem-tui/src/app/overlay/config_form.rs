@@ -444,7 +444,6 @@ fn masked_row_key(line: &str) -> Option<String> {
 
 // ─── 状态 ─────────────────────────────────────────────────────
 
-/// 表单所在层
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigStage {
     /// provider 列表（含顶部默认模型行）
@@ -917,7 +916,7 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
                 })
                 .collect();
             // 从原始对象出发，只覆盖表单管的字段：未展示的字段原样保留
-            //（此前直接 json!({...}) 重建，等于把没展示的字段全删了）
+            //（直接 json!({...}) 重建，等于把没展示的字段全删了）
             let mut obj = match &p.raw {
                 Value::Object(m) => m.clone(),
                 _ => serde_json::Map::new(),
@@ -947,7 +946,6 @@ pub fn to_json(form: &ConfigFormState) -> Result<Value, String> {
 // ─── 按键处理（impl App；纯状态操作，渲染与 IO 在别处）────────
 
 impl App {
-    /// /config 浮层按键总入口
     pub(crate) fn handle_config_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -1533,7 +1531,7 @@ impl App {
         match result {
             Ok(failures) => self.config_form.mcp_failures = failures,
             // 读不到状态只是「不知道为什么不连」，不能当成「都没问题」：说清是
-            // 读失败，旧的失败原因也不再当成本次的事实
+            // 读失败，旧的失败原因也不当成本次的事实
             Err(e) => {
                 self.config_form.mcp_failures.clear();
                 self.config_form.message = Some(format!("✗ 读取 MCP 状态失败：{e}"));
@@ -1648,7 +1646,7 @@ mod tests {
 
     /// 保存不能抹掉表单没展示的字段：打开一次 /config 按 s，wem.json 里手配的
     /// reasoning_effort / thinking_* / max_tokens / temperature / http_headers
-    /// 曾经就这么没了（表单是一张视图，不是数据模型）
+    /// 都要原样还在
     #[test]
     fn save_preserves_fields_the_form_does_not_show() {
         let agent = serde_json::json!({

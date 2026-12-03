@@ -593,7 +593,7 @@ mod tests {
 
     /// 高亮配色表要真的生效：scope 选择器写错一个字，那一类词就整块退回
     /// 默认色——屏幕上看起来是「高亮没了」，却不报错。顺带盯住换色这件事
-    /// 本身：常量/数字不再用 base16 的芥末黄（黄压在深灰代码底上最刺眼）
+    /// 本身：常量/数字不用 base16 的芥末黄（黄压在深灰代码底上最刺眼）
     #[test]
     fn syntax_palette_colors_each_token_class_distinctly() {
         let lines = highlight_code("fn main() { let s = \"x\"; let n = 42; }", "rs");

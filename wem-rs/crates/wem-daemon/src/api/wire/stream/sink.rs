@@ -6,7 +6,6 @@ use futures::stream::SplitSink;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// 每条连接的发送队列深度
 const CONNECTION_OUTBOX: usize = 256;
 
 /// 一条连接的发送端：所有推送方只持有它

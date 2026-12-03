@@ -130,7 +130,6 @@ pub struct Block {
 }
 
 impl Block {
-    /// 是不是标题块。
     pub fn is_heading(&self) -> bool {
         self.block_type == BlockType::Heading
     }

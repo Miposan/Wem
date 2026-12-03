@@ -14,7 +14,6 @@ use crate::body::{self, BodyError};
 use crate::document::{ASSET_DIR, Asset, Document, Unrecognized, asset_of_entry_name};
 use crate::manifest::{FORMAT, MANIFEST_ENTRY, Manifest};
 
-/// 读包失败。
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
     #[error(transparent)]
@@ -94,7 +93,6 @@ impl Document {
         ))
     }
 
-    /// 从文件读出一篇文档。
     pub fn open(path: &Path) -> Result<Document, ParseError> {
         Self::from_bytes(&std::fs::read(path)?)
     }

@@ -203,7 +203,7 @@ fn render_tail(
 ///（否则下一帧会把它再次喂进去，状态重复推进）。
 ///
 /// 代码框几何按 md_w（正文排版宽 = 聊天区宽 - gutter）算，与完成态
-/// render_code_block 同一口径——此前这里收的是聊天区宽，框线右边多出
+/// render_code_block 同一口径——收聊天区宽的话，框线右边多出
 /// 2 到 4 列：流式期代码框被顶出聊天区右边界，落定那一刻又缩回去（跳一下）
 fn render_open_fence(
     state: &mut StreamingRender,
@@ -377,7 +377,7 @@ mod tests {
     }
 
     /// 流式围栏的代码框几何必须按正文排版宽（聊天区宽 - gutter）算，与落定后的
-    /// render_code_block 同一口径。此前这里把聊天区宽当内宽，框线右边多出 2 列
+    /// render_code_block 同一口径。把聊天区宽当内宽的话，框线右边多出 2 列
     /// 顶出聊天区（实拍「右边界被顶出去」），落定那一刻整块又缩回去（跳一下）
     #[test]
     fn open_fence_lines_fit_the_chat_width() {

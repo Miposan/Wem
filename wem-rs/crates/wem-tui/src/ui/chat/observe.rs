@@ -33,7 +33,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
 }
 
 /// 观察视图的公共骨架：标题行 + 内容区 + 空态提示（子 agent 与任务同构，
-/// 只有正文渲染不同——此前两段各复制一份）
+/// 只有正文渲染不同——不抽出来的话两段各复制一份）
 fn observe_frame(
     f: &mut Frame,
     area: Rect,
@@ -131,7 +131,7 @@ fn render_sub(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool,
 /// 任务视图：进程输出纯文本流（剥 ANSI；runtime 侧 tail 式续读），
 /// 按当前任务的 ScrollState 取窗口（offset = 首行行号；auto_follow = 贴底）
 fn render_task(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool, tick: u32) {
-    // 标题：命令摘要 + 结束状态（运行中由 spinner 表达，不再重复状态词）
+    // 标题：命令摘要 + 结束状态（运行中由 spinner 表达，不重复状态词）
     let entry = app
         .units
         .roster

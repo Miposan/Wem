@@ -49,8 +49,8 @@ const BURST_GAP: std::time::Duration = std::time::Duration::from_millis(8);
 /// 连发期间整股最长 hold：再长的流也每 60ms 出一帧（Codex 的 Windows 值）
 const BURST_MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(60);
 /// 终端状态守卫：run 的任何提前返回（draw 失败、渲染路径 panic）都要把
-/// 终端还原——此前恢复逻辑只在主循环正常结束后顺序执行，一旦中途 ?
-/// 或 panic，用户终端会留在 raw mode + 备用屏 + 鼠标捕获（Windows 下要
+/// 终端还原——恢复逻辑若只在主循环正常结束后顺序执行，一旦中途 ?
+/// 或 panic，用户终端就会留在 raw mode + 备用屏 + 鼠标捕获（Windows 下要
 /// 手动 reset）。Drop 在 unwind 时同样执行
 struct TerminalGuard;
 
@@ -96,9 +96,6 @@ pub async fn run(
     // 的帧一直攒着不画——同终端 Ctrl+C 后重启回显发粘的根因；另有双推的
     // kitty 档、残留的鼠标捕获等），再启用本实例需要的。见 terminal.rs
     crate::terminal::enter()?;
-    // 共享写缓冲：后端与我们自己写的转义序列（同步输出块 / 光标）共用一份，
-    // 一帧只在最后 flush 一次。Windows 上每次 write 都是一次 ConPTY 往返，
-    // 逐段写会把一帧拆成几十次 IPC
     let writer = SharedWriter::default();
     let backend = ratatui::backend::CrosstermBackend::new(writer.clone());
     let mut terminal = ratatui::Terminal::new(backend)?;
@@ -157,8 +154,8 @@ pub async fn run(
                         let _ = focus_tx.blocking_send(());
                     }
                     // 窗口缩放：必须触发一次重绘。终端自己回流会把整屏打乱，
-                    // 而按需帧调度下空闲时不重绘——此前 resize 事件在这里被
-                    // 丢掉，空闲时拖窗口就是花屏，直到用户随便按一个键
+                    // 而按需帧调度下空闲时不重绘——resize 事件若在这里被丢掉，
+                    // 空闲时拖窗口就是花屏，直到用户随便按一个键
                     Ok(Event::Resize(_, _)) => {
                         let _ = resize_tx.blocking_send(());
                     }
@@ -180,7 +177,7 @@ pub async fn run(
 
     // 光标显隐不在这里管：ratatui 每帧按 Frame 里有没有光标位置来决定
     // Show/Hide，位置由渲染层给（输入框写可编辑时的光标、文档视图写编辑
-    // 光标）。此前这里另有一套 phase 驱动的 Show/Hide，与帧里那套是同一个
+    // 光标）。这里若另有一套 phase 驱动的 Show/Hide，与帧里那套就是同一个
     // 事实的两份判断——运行中输入框其实可编辑（回车入队），两套判据分叉，
     // 光标就"没了"
     let mut last_draw: Option<std::time::Instant> = None;
@@ -262,7 +259,7 @@ pub async fn run(
         // 按需帧调度（对标 Codex 的帧请求合并）：只有「画面在动」才需要
         // 节拍——spinner（条上运行单元 / 工具卡）与状态词点点（进行中的
         // 几个阶段）在动才算；纯挂起等待（审批 / 提问是静态画面）与空闲
-        // 一样降慢 tick、不重绘，不再 80ms 空转
+        // 一样降慢 tick、不重绘，不 80ms 空转
         // has_running_unit 已覆盖「子 agent 或后台任务在跑」（名册口径），
         // 不必再问一遍事件流自己的 spawned 集合——那是同一事实的第二份来源
         // 提问的自动解决倒计时也算「画面在动」（倒计时数字每秒变，要持续重绘）
@@ -339,7 +336,7 @@ pub async fn run(
         // 帧序号按时间算：调 tick 只影响重绘频率，不影响动画速度
         app.tick_frame = (anim_started.elapsed().as_millis() / SPINNER_FRAME_MS) as u32;
         // 事件 / 输入推进出的命令在这里一次性交给后台总线。发送本身不做 I/O，
-        // 主循环不再等待任何 daemon RPC。
+        // 主循环不等任何 daemon RPC。
         app.maybe_auto_resolve_question();
         app.request_question_answer();
         app.maybe_refresh_task_view();
@@ -355,7 +352,7 @@ pub async fn run(
         // ── 绘制 ──（输入立即画；动画帧按最小间隔合并）
         //
         // 实测：一帧渲染约 2.3ms（160×50、200 条正文），输入帧含终端 IPC
-        // 也在 20–30ms 内。所以「按键即画」不再有帧堆积风险——反倒是把输入
+        // 也在 20–30ms 内。所以「按键即画」没有帧堆积风险——反倒是把输入
         // 也塞进 16ms 合并窗口，会让每个字多等一个窗口（表现为「第一个字
         // 立刻出现、后面的字慢半拍」）。合并只留给动画帧
         // 字符流还在涌（≥2 个字符、最后一个 8ms 内到、整股 hold 未超 60ms）
@@ -377,8 +374,6 @@ pub async fn run(
         if should_draw {
             last_draw = Some(std::time::Instant::now());
             app.needs_redraw = false;
-            // 输入帧与动画帧的差别只在「要不要包同步输出块」：输入帧只改输入区
-            // 几格，包起来反而要多一次 flush（见下）
             if input_frame {
                 input_frame = false;
                 // 输入帧只改输入区几格：直接画。不包同步输出块——那要把
@@ -416,8 +411,6 @@ pub async fn run(
             });
             match pos {
                 Some((x, y)) => {
-                    // 去重：显隐/位置没变就不重复发转义序列（高频按键时
-                    // 这些冗余写直接叠进输入延迟）
                     if !cursor_shown {
                         let _ = terminal.show_cursor();
                         cursor_shown = true;
@@ -468,7 +461,7 @@ pub async fn run(
         }
 
         // 选区复制的消费：主对话或当前观察视图（各写各自的 copied_text；
-        // 此前只读主对话——子 agent 视图里复制会静默失效）。结果回显：
+        // 只读主对话的话，子 agent 视图里复制会静默失效）。结果回显：
         // 失败必须说（剪贴板不可用），成功给一行回执
         let copied = app
             .main
@@ -507,7 +500,6 @@ pub async fn run(
     running.store(false, Ordering::Relaxed);
     // 退出前落盘（会话 id + 命令统计 + 输入历史；Ctrl+R 历史跨启动可用）
     app.save_state();
-    // 终端恢复由 TerminalGuard（drop 时）统一执行——正常退出与异常同一份
     Ok(())
 }
 
