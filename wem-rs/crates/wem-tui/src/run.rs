@@ -177,9 +177,8 @@ pub async fn run(
 
     // 光标显隐不在这里管：ratatui 每帧按 Frame 里有没有光标位置来决定
     // Show/Hide，位置由渲染层给（输入框写可编辑时的光标、文档视图写编辑
-    // 光标）。这里若另有一套 phase 驱动的 Show/Hide，与帧里那套就是同一个
-    // 事实的两份判断——运行中输入框其实可编辑（回车入队），两套判据分叉，
-    // 光标就"没了"
+    // 光标）。这里若另有一套 phase 驱动的 Show/Hide，与帧里那套就是同一个事实的两份判断。
+    // 运行中输入框其实可编辑（回车入队），两套判据分叉，光标就"没了"
     let mut last_draw: Option<std::time::Instant> = None;
     // 动画帧基准：帧序号 = 启动以来的毫秒 ÷ SPINNER_FRAME_MS（见 Tick 段）
     let anim_started = std::time::Instant::now();
@@ -268,9 +267,9 @@ pub async fn run(
             || app.phase.is_busy()
             || app.question_auto_counting();
         let idle = !animating;
-        // 有一帧在等（输入被合并到下一帧）：到点必须醒来把它画掉。否则主循环
-        // 回到 select 空等，要等下一个 tick（空闲 500ms）才画——表现正是
-        // 「第一个字立刻出现，后面的字要等一会儿」。
+        // 有一帧在等（输入被合并到下一帧）：到点必须醒来把它画掉。
+        // 否则主循环回到 select 空等，要等下一个 tick（空闲 500ms）才画。
+        // 表现正是「第一个字立刻出现，后面的字要等一会儿」。
         // 对标 Codex 的 frame_requester：帧请求带截止时刻，到点唤醒
         let frame_wait = if burst_holding(char_streak, last_plain_at) {
             // 连发 hold 中：到歇流点（距最后一个字符 8ms）醒来，把攒着的

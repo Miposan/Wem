@@ -124,7 +124,7 @@ impl AsyncState {
         self.session_generation.fetch_add(1, Ordering::AcqRel);
         self.in_flight.clear();
         self.latest.clear();
-        // 会话加载是用户点出来的导航意图，不是旧会话的残留命令：保留它，
+        // 会话加载是用户点出来的导航意图，不是旧会话的残留命令：保留它
         // 否则「切换收尾」与「用户点了下一个会话」同帧时，那一下被静默吞掉
         self.outbox
             .retain(|envelope| matches!(envelope.command, BackendCommand::LoadSession { .. }));

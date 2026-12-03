@@ -211,8 +211,9 @@ impl App {
             cmd if cmd.starts_with("/theme ") => {
                 let name = arg_of(cmd, "/theme ").trim().to_string();
                 // 名字先对内置表校验：未命中报错并保持当前，不静默回退 fresh
-                // 再回显「已切换」；成功才落偏好——退出时写回 tui-state，否则
-                // 下次启动被打回旧主题
+                // 再回显「已切换」。
+                // 成功才落偏好。
+                // 退出时写回 tui-state，否则下次启动被打回旧主题
                 if !crate::ui::base::theme::Theme::names().contains(&name.as_str()) {
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
                         text: format!(

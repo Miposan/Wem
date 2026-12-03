@@ -379,10 +379,11 @@ impl Session {
         drop(entry);
         // 执行收尾设了 Completed，这里覆盖回 Idle（子 agent 的常态是待机）
         rt.set_state(AgentRunState::Idle);
-        // 失败兜底：子 agent 对主 agent 的承诺是「结果经 send_to_main 到达」，
-        // run 半途失败（如 provider 连续 5xx）时没有谁兜底——父侧只能靠
-        // 人肉发现「没回话」。本轮还没汇报过的失败走同一条通知路补一条
-        // 讣告；已汇报过的失败不再打扰，主动中止到不了这里（transition 挡）
+        // 失败兜底：子 agent 对主 agent 的承诺是「结果经 send_to_main 到达」。
+        // run 半途失败（如 provider 连续 5xx）时没有谁兜底。
+        // 父侧只能靠人肉发现「没回话」。
+        // 本轮还没汇报过的失败走同一条通知路补一条讣告。
+        // 已汇报过的失败不再打扰，主动中止到不了这里（transition 挡）
         let unreported_failure = match &result {
             Err(reason) if !rt.sent_to_main_this_run() => Some(reason.clone()),
             _ => None,
@@ -658,10 +659,10 @@ impl Session {
                 };
                 (runtime, entry.run.clone())
             };
-            // 非阻塞判断这一轮是否真的跑完：等待语义会把整轮扫描钉在第一个
-            // 候选上（run 句柄在正常收尾后不会从成员表清掉，不能按「有没有句柄」
-            // 判断），一旦卡住，后面的 agent 就再也不会被检查——表现正是
-            // 「空闲很久也没休眠」
+            // 非阻塞判断这一轮是否真的跑完。
+            // 等待语义会把整轮扫描钉在第一个候选上（run 句柄在正常收尾后不会从成员表清掉，不能按「有没有句柄」判断）。
+            // 一旦卡住，后面的 agent 就再也不会被检查。
+            // 表现正是「空闲很久也没休眠」
             if run.as_ref().is_some_and(|handle| !handle.is_done()) {
                 continue;
             }
@@ -686,9 +687,9 @@ impl Session {
                 continue;
             }
             // 复查必须在这把 entry 锁里做：deliver_to_sub_agent 全程持 entry 锁、
-            // 加锁顺序同为 entry → runtime。若先在外面复查、再进来摘除，中间刚落
-            // 的一轮会被连 runtime 一起摘掉，而它仍持有 Arc 在跑——之后投递又按
-            // 「休眠唤醒」重建第二份 runtime，同一 agent 的历史被两处并发写
+            // 加锁顺序同为 entry → runtime。
+            // 若先在外面复查、再进来摘除，中间刚落的一轮会被连 runtime 一起摘掉，而它仍持有 Arc 在跑。
+            // 之后投递又按「休眠唤醒」重建第二份 runtime，同一 agent 的历史被两处并发写
             {
                 let rt = runtime.lock().await;
                 if !rt.is_quiescent() {

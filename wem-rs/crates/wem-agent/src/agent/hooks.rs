@@ -245,9 +245,9 @@ async fn run_hook_with_timeout(
             Ok(classify_output(&stdout, status.code()))
         }
         Err(_) => {
-            // 超时：杀整棵树。只杀 cmd 的话，powershell 这类孙进程仍然活着并
-            // 占着管道写端，读管道的任务要等它自己退出——「10 秒超时实际等满
-            // 30 秒」就是这么来的
+            // 超时：杀整棵树。
+            // 只杀 cmd 的话，powershell 这类孙进程仍然活着并占着管道写端，读管道的任务要等它自己退出。
+            // 「10 秒超时实际等满 30 秒」就是这么来的
             tracing::warn!(%command, "hook 超时（按执行失败处理）");
             kill_process_tree(&mut child);
             // 收尾有上限：杀树之后应当立刻 EOF，万一没有也不拖住运行时
@@ -382,8 +382,8 @@ mod tests {
     }
 
     /// 失败/超时的判定按事件分档：把关事件（PreToolUse）按拒绝，旁听事件按放行。
-    /// 这一档是 PreToolUse 的全部意义所在——超时当放行等于给挂死的脚本一个
-    /// 静默绕过口
+    /// 这一档是 PreToolUse 的全部意义所在。
+    /// 超时当放行等于给挂死的脚本一个静默绕过口
     #[test]
     fn hook_failure_follows_event_gate() {
         assert!(matches!(

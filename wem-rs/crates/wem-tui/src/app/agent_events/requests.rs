@@ -79,9 +79,9 @@ impl App {
         }
     }
 
-    /// 审批是最优先的模态：权限请求到达时关掉开着的浮层——否则
-    /// 「画面被审批卡盖住、按键却归浮层」的错位（模态优先级只有一份，
-    /// 见 App::modal 与 screen 的渲染顺序）。
+    /// 审批是最优先的模态：权限请求到达时关掉开着的浮层。
+    /// 否则「画面被审批卡盖住、按键却归浮层」的错位
+    /// （模态优先级只有一份，见 App::modal 与 screen 的渲染顺序）。
     pub(super) fn show_permission_request(
         &mut self,
         approval_id: String,

@@ -145,8 +145,8 @@ mod tests {
 
     #[test]
     fn full_bg_line_pads_every_visual_row() {
-        // 整行底色（用户消息块）断行后每段视觉行都补满宽度——软换行的续行
-        // 只在文字处有底色的话，整块背景收成阶梯
+        // 整行底色（用户消息块）断行后每段视觉行都补满宽度。
+        // 软换行的续行只在文字处有底色的话，整块背景收成阶梯
         let bg = theme::user_msg_bg();
         let line = Line::from(vec![Span::styled(
             "你好世界你好世界你好世界".to_string(),

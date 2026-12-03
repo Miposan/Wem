@@ -726,8 +726,8 @@ mod tests {
     }
 
     /// 子 agent 卡复用：落定后再来事件必须复活同一张卡，不是新建一张。
-    /// spawned 集合若在落定时被清，下一个事件就命不中「首次见到」以外的
-    /// 分支——每次再派活多一张卡，而卡片自己写着「本轮完成 · 待机（可再派活）」
+    /// spawned 集合若在落定时被清，下一个事件就命不中「首次见到」以外的分支。
+    /// 每次再派活多一张卡，而卡片自己写着「本轮完成 · 待机（可再派活）」
     #[test]
     fn sub_agent_card_revives_instead_of_duplicating() {
         let mut chat = ChatState::new();
@@ -792,8 +792,8 @@ mod tests {
         }
     }
     /// 最后一个工具跑完 → 「有执行中的工具卡」必须跟着变假。finish_tool
-    /// 与 finalize_streaming 若只推进版本号、不置脏，缓存就永远停在 true：TUI
-    /// 回不到空闲态（80ms 空转）、历史布局缓存每秒重建
+    /// 与 finalize_streaming 若只推进版本号、不置脏，缓存就永远停在 true。
+    /// TUI 回不到空闲态（80ms 空转）、历史布局缓存每秒重建
     #[test]
     fn finishing_last_tool_clears_running_flag() {
         let mut chat = ChatState::new();

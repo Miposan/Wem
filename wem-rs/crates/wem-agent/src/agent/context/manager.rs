@@ -215,9 +215,9 @@ pub(crate) struct ContextManager {
     message_view: MessageView,
     /// 上一轮环境快照（变化检测 → <environment-update> 注入）
     last_environment: Option<EnvironmentSnapshot>,
-    /// 环境基线建立时刻：system 尾部那份快照只在首次/重建时生成。易变项
-    /// （git 状态、IDE 上下文）若每次变动都折回前缀，整段 prompt cache 就永远
-    /// 命中不了——变化走尾部注入，只有长时间空闲后才重建基线
+    /// 环境基线建立时刻：system 尾部那份快照只在首次/重建时生成。
+    /// 易变项（git 状态、IDE 上下文）若每次变动都折回前缀，整段 prompt cache 就永远命中不了。
+    /// 变化走尾部注入，只有长时间空闲后才重建基线
     env_baselined_at: Option<std::time::Instant>,
     /// 强制下次组装重建环境基线（压缩后置位：旧基线描述的是压缩前那份历史）
     env_rebaseline_pending: bool,
@@ -358,9 +358,10 @@ impl ContextManager {
             replaced_messages: fold.replaced,
         })?;
         self.message_view.fold(fold);
-        // 视图换了：锚点作废，并立刻按新视图重算。只作废不重算是错的——「占了多少」
-        // 会继续返回折叠前的估算，直到下一次组装（手动 /compact 之后没人补这一步，
-        // 界面上就永远不降，压缩看起来白做了）
+        // 视图换了：锚点作废，并立刻按新视图重算。
+        // 只作废不重算是错的。
+        // 「占了多少」会继续返回折叠前的估算，直到下一次组装
+        // （手动 /compact 之后没人补这一步，界面上就永远不降，压缩看起来白做了）
         self.usage.reset_anchor();
         self.usage.reestimate_view(self.message_view.as_slice());
         Ok(true)
@@ -1038,7 +1039,7 @@ mod tests {
     }
 
     /// 折叠一落账，「占了多少」立刻降到新视图的估算。
-    /// 只清锚点不重算是错的：它会继续返回折叠前那个数，直到下一次组装——
+    /// 只清锚点不重算是错的：它会继续返回折叠前那个数，直到下一次组装。
     /// 手动 /compact 之后没人补这一步，界面上就永远不降
     #[test]
     fn fold_resets_usage_to_the_new_view() {

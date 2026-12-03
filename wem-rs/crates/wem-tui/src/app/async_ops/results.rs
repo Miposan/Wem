@@ -430,8 +430,9 @@ impl App {
         let entries = history_window.entries();
         let restored_truncated =
             history_window.has_older() || history_window.remote_cursor().is_some();
-        // 切会话才清用量；同会话重订阅（断线恢复 / 事件滞后触发的快照重取）
-        // 保留本地已显示的 ctx%——无条件 reset 再回填，快照缺用量时会显示 0%
+        // 切会话才清用量。
+        // 同会话重订阅（断线恢复 / 事件滞后触发的快照重取）保留本地已显示的 ctx%。
+        // 无条件 reset 再回填，快照缺用量时会显示 0%
         let switched = self.agent.session_id != session_id;
         if !content.main_agent.config.model.is_empty() {
             self.env.model = content.main_agent.config.model.clone();
@@ -564,8 +565,9 @@ impl App {
                 self.phase = AppPhase::Thinking;
                 self.run_started.get_or_insert_with(std::time::Instant::now);
             }
-            // 已收尾：空闲并清计时。流式缓冲里若还剩着半句输出，那就是断线期间
-            // 结束的那一轮——落定成条目，否则它会永远挂在对话底部
+            // 已收尾：空闲并清计时。
+            // 流式缓冲里若还剩着半句输出，那就是断线期间结束的那一轮。
+            // 落定成条目，否则它会永远挂在对话底部
             // 休眠（None）同样属于「没有在跑的一轮」：运行时已释放，照收尾处理
             Some(AgentRunState::Idle | AgentRunState::Settled) | None => {
                 self.main.chat.finalize_streaming();
@@ -578,8 +580,8 @@ impl App {
                 self.main.chat.settle_run_details();
                 self.phase = AppPhase::Idle;
                 self.finish_run_timing();
-                // 历史重建只投影消息，错误原因不在里面：重建时补一条，否则用户
-                // 看到的是「对话停在一半、什么原因也没说」
+                // 历史重建只投影消息，错误原因不在里面：重建时补一条
+                // 否则用户看到的是「对话停在一半、什么原因也没说」
                 let detail = agent
                     .last_run
                     .as_ref()

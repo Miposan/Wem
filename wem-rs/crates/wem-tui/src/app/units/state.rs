@@ -72,8 +72,8 @@ pub struct UnitsState {
     pub usage: HashMap<String, SubUsage>,
     /// 任务视图的滚动状态（每个任务一份，与子 agent 的 ChatView 同构：
     /// 滚动模型只有一种——offset 是首行行号，auto_follow 表示贴底跟随）。
-    /// 任务视图若另立一套「距底行数」+ 一张 HashMap 记忆，两种模型就让每个
-    /// 滚动操作都得写两遍，语义还相反
+    /// 任务视图若另立一套「距底行数」+ 一张 HashMap 记忆。
+    /// 两种模型就让每个滚动操作都得写两遍，语义还相反
     pub task_scrolls: HashMap<String, ScrollState>,
     /// 当前观察任务的输出文本（tail 式增量累积，进入与运行中定时刷新）
     pub task_text: String,
@@ -181,8 +181,9 @@ impl UnitsState {
         match &self.observe {
             ObserveTarget::Main => {}
             ObserveTarget::Sub(id) => {
-                // 视图先建好（空）——滚动状态要有落点（否则存档到达前的滚动
-                // 落空）；存档到达后填内容，实时事件续接
+                // 视图先建好（空）：滚动状态要有落点。
+                // 否则存档到达前的滚动落空。
+                // 存档到达后填内容，实时事件续接
                 self.views.entry(id.clone()).or_default();
             }
             ObserveTarget::Task(_) => {

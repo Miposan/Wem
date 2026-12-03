@@ -103,8 +103,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 圆角框占左右各 1 列，行首再留 1 个空格：可折行宽度 = 终端宽 − 3
     app.input.wrap_width = area.width.saturating_sub(3) as usize;
     // 输入区高度随内容视觉行数自适应（+ 上下两条横线，max 终端的 1/4）。
-    // 按视觉行而非逻辑行：一行很长的文本软换行后要占多行，高度得跟着长，否则
-    // 折下去的部分被裁掉
+    // 按视觉行而非逻辑行：一行很长的文本软换行后要占多行，高度得跟着长。
+    // 否则折下去的部分被裁掉
     let input_h = (app.input.visual_rows().len() as u16 + INPUT_FRAME_ROWS)
         .min(area.height / 4)
         .max(3);

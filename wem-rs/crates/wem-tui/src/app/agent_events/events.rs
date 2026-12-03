@@ -20,14 +20,15 @@ use crate::app::{App, AppPhase, ChatEntry};
 /// 取消硬超时：Cancelling 超过此时长仍未收到 Done/Error，强制回 Idle
 /// （abort RPC 可能丢失，不能让 UI 永远停在 Cancelling）
 const CANCEL_FORCE_IDLE: Duration = Duration::from_secs(8);
-/// 断联放弃阈值：覆盖 WS 客户端的 1-10s 重连退避；超过说明连接长时间
-/// 未恢复——放弃本 loop（否则 UI 永久停在等待态）
+/// 断联放弃阈值：覆盖 WS 客户端的 1-10s 重连退避。
+/// 超过说明连接长时间未恢复：放弃本 loop（否则 UI 永久停在等待态）
 const DISCONNECT_GIVEUP: Duration = Duration::from_secs(15);
 
 /// 排空 broadcast 接收端：Closed 置 None。返回 (事件, 是否发生过滞后)。
-/// 三条事件流（主对话 / roster / 子 agent）共用同一份判定。滞后意味着事件
-/// 被丢弃——调用方必须据此重取原子快照：丢一个 RunSettled，UI 就永远卡在
-/// 忙碌态（多 agent 时事件量翻倍，滞后概率随之上升）
+/// 三条事件流（主对话 / roster / 子 agent）共用同一份判定。
+/// 滞后意味着事件被丢弃。
+/// 调用方必须据此重取原子快照。
+/// 丢一个 RunSettled，UI 就永远卡在忙碌态（多 agent 时事件量翻倍，滞后概率随之上升）
 fn drain_rx<T: Clone>(rx: &mut Option<broadcast::Receiver<T>>) -> (Vec<T>, bool) {
     let Some(r) = rx.as_mut() else {
         return (Vec::new(), false);
@@ -245,8 +246,8 @@ impl App {
     }
 
     /// 收尾本轮计时：清掉起点（耗时显示读 run_started，见输入框标题）。
-    /// 三条收尾路径（RunSettled / Error / 取消超时）共用这一处——漏一条，
-    /// 下一轮就会带着上一轮的起点，耗时从上一轮开始算
+    /// 三条收尾路径（RunSettled / Error / 取消超时）共用这一处。
+    /// 漏一条，下一轮就会带着上一轮的起点，耗时从上一轮开始算
     pub(crate) fn finish_run_timing(&mut self) {
         self.run_started = None;
     }
@@ -299,8 +300,9 @@ impl App {
         // 主 agent 的每个事件（流式增量 / 工具事件 / 阶段变化 / 用量）都是
         // 「有进展」：静默时钟的唯一打点在事件入口，tick 不打点
         self.touch_activity();
-        // 对话内容一律投影，取消中也不例外——取消期间到达的收尾文本与工具卡
-        // 都该看得见；在投影前按取消态 return 的话，那些事件连卡都建不出来，
+        // 对话内容一律投影，取消中也不例外。
+        // 取消期间到达的收尾文本与工具卡都该看得见。
+        // 在投影前按取消态 return 的话，那些事件连卡都建不出来。
         // 随后的 ToolCallEnd 找不到卡只能静默丢弃
         self.main.chat.apply_event(&event);
         // 队列记账与「取消中」无关：InputQueued / InputClaimed 只维护排队区，
@@ -651,8 +653,8 @@ mod tests {
             "系统提示应直接显示"
         );
     }
-    /// 排队消息被消费时，先落定上一轮的助手回复——否则这条用户消息（entry）会
-    /// 压在仍在流式缓冲里的上一轮回复（缓冲渲染在所有 entries 之后）上方
+    /// 排队消息被消费时，先落定上一轮的助手回复。
+    /// 否则这条用户消息（entry）会压在仍在流式缓冲里的上一轮回复（缓冲渲染在所有 entries 之后）上方
     #[tokio::test]
     async fn claimed_input_finalizes_previous_response_first() {
         let mut app = test_app().await;

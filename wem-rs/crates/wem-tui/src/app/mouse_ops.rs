@@ -161,10 +161,11 @@ impl App {
                 (dc as isize - col as isize).abs() <= 2 && (dr as isize - row as isize).abs() <= 2
             })
             .unwrap_or(false);
-        // 本次手势是否真的拖出了选区。不能用 has_selection()：上一次拖选留下的
-        // 选区会让这次普通点击被当成「继续拖选」，于是点击被吞掉（实拍：选完文字
-        // 之后点单元条切不了 agent 视图）。也不能只看 is_dragging：单击按下时
-        // start() 同样置位。两个条件一起才等于「这次按下-拖动形成了选区」
+        // 本次手势是否真的拖出了选区。
+        // 不能用 has_selection()：上一次拖选留下的选区会让这次普通点击被当成「继续拖选」。
+        // 于是点击被吞掉（实拍：选完文字之后点单元条切不了 agent 视图）。
+        // 也不能只看 is_dragging：单击按下时 start() 同样置位。
+        // 两个条件一起才等于「这次按下-拖动形成了选区」
         let dragged_now = self
             .active_scroll()
             .is_some_and(|s| s.selection.is_dragging && s.selection.has_selection());

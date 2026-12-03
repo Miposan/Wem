@@ -195,12 +195,12 @@ impl Session {
     /// 统一入口（通知监听 / 子 agent 落定汇报）。
     /// 忙（Running/WaitingForUser）：通知入队（上下文尾部可能有未闭合的
     /// tool_use，直接 append 会破坏配对相邻性），下一个 step 边界排干。
-    /// 空闲：按通知的唤醒位决定是否起新执行——周期进度只入队，静默保底
-    /// 提醒会主动叫醒。
+    /// 空闲：按通知的唤醒位决定是否起新执行。
+    /// 周期进度只入队，静默保底提醒会主动叫醒。
     ///
-    /// 投递档位用「并入当前轮」（NextStep）而不是「等本轮结束」：后台任务
-    /// 完成、子 agent 交回都是模型正在等的答案——等整轮结束意味着本轮内
-    /// 看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
+    /// 投递档位用「并入当前轮」（NextStep）而不是「等本轮结束」。
+    /// 后台任务完成、子 agent 交回都是模型正在等的答案。
+    /// 等整轮结束意味着本轮内看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
     pub async fn inject_and_start(&self, notice: Notice) -> Result<(), String> {
         use crate::agent::inbox::DeliveryTiming;
         let run_lease = self

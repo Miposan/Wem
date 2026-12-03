@@ -71,7 +71,8 @@ impl SelectionState {
 /// 反色高亮：选区绝对视觉行落在当前窗口 [scroll, scroll+visible) 内的，
 /// 映射到 buffer cell 反色。窗口外的选区行不高亮（滚动后仍保留选区数据）。
 pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize, area: Rect) {
-    // 布局退化路径（终端极矮时 chat_area 高 0）不得进入算术——否则 usize 下溢 panic
+    // 布局退化路径（终端极矮时 chat_area 高 0）不得进入算术。
+    // 否则 usize 下溢 panic
     if area.height == 0 || area.width == 0 {
         return;
     }

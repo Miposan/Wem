@@ -202,8 +202,9 @@ fn refusal_outcomes(scheduled: &[Scheduled<'_>], tool_set: &AgentToolSet) -> Vec
                 return None;
             };
             let (result, summary) = match refusal {
-                // 措辞必须说「这个工具不存在」：说成「当前步骤不可用」，模型会以为
-                // 换个时机就能用，于是反复重试同一个错名
+                // 措辞必须说「这个工具不存在」。
+                // 说成「当前步骤不可用」，模型会以为换个时机就能用。
+                // 于是反复重试同一个错名
                 Refusal::Unknown => (
                     ToolResult::denied(format!(
                         "Unknown tool '{}' for this agent.{}",
@@ -321,8 +322,9 @@ impl AgentLoop {
                     ),
                 ),
                 Err(error) => {
-                    // 留痕：参数解析失败只回给模型不够——出了「工具卡住」这类问题，
-                    // 没有这条日志就查不到现场（是模型写坏了，还是参数被截断）
+                    // 留痕：参数解析失败只回给模型不够。
+                    // 出了「工具卡住」这类问题，没有这条日志就查不到现场
+                    // （是模型写坏了，还是参数被截断）
                     tracing::warn!(
                         tool = %call.name,
                         args_bytes = call.args_json.len(),
@@ -1543,8 +1545,9 @@ mod tests {
         );
     }
 
-    /// 词序颠倒（read_file ↔ read_file）：编辑距离是 9，纯距离会判成不相干，
-    /// 于是只给一屏可用清单——模型下一轮往往继续用同一个错名
+    /// 词序颠倒（read_file ↔ read_file）：编辑距离是 9，纯距离会判成不相干。
+    /// 于是只给一屏可用清单。
+    /// 模型下一轮往往继续用同一个错名
     #[test]
     fn reordered_words_are_suggested() {
         let available = [
