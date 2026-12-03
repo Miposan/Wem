@@ -60,8 +60,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 消息内容块（文本 / 思考 / 工具调用 / 工具结果 / 图片）
-///
 /// Thinking 只出现在 Assistant 消息里（模型回答前的思考链），
 /// 回传规矩见文件头「思考链回传规矩」；Image 的投影规矩见文件头「多模态规矩」。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,7 +96,6 @@ pub enum ContentBlock {
     },
 }
 
-/// 工具结果落盘后的稳定引用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolArtifactRef {
     pub path: String,

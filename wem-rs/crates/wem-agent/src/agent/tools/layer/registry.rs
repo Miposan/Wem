@@ -562,7 +562,6 @@ impl ToolRegistry {
 
     // ─── 三个注册入口：能力面的存在性由签名保证 ─────────────────
 
-    /// 注册到指定应用的普通 operation。
     pub(crate) fn register_in(&self, source: SourceId, tool: Arc<dyn Tool>) {
         self.insert(
             Some(source),
@@ -820,7 +819,6 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// 查询单个来源的状态与 operation 目录。
     pub fn source_view(&self, source: &SourceId) -> Option<SourceView> {
         let specs = self.source_specs(source);
         let operations = specs

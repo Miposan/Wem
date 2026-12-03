@@ -182,7 +182,6 @@ mod tests {
         assert!(item.pointer("/properties/options").is_some());
     }
 
-    /// 递归收集 schema 里所有 $ref
     fn collect_refs(v: &serde_json::Value) -> Vec<String> {
         let mut out = Vec::new();
         match v {

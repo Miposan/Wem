@@ -23,7 +23,6 @@ pub enum WireApi {
 }
 
 impl WireApi {
-    /// 全部变体
     pub const ALL: [WireApi; 3] = [
         WireApi::Chat,
         WireApi::Responses,
@@ -104,11 +103,8 @@ pub fn normalize_model(name: &str) -> String {
 pub struct ProviderInfo {
     /// provider id（"glm"/"deepseek"/...），配置与切换命令用
     pub id: String,
-    /// 显示名
     pub name: String,
-    /// API base URL
     pub base_url: String,
-    /// 协议族
     pub wire: WireApi,
     /// 明文 API key（个人本地用方便，优先级高于 env_key）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,8 +190,6 @@ impl ProviderInfo {
             .filter(|v| !v.trim().is_empty())
     }
 
-    /// headers 合并为 HashMap（静态 http_headers + 解析 env_http_headers）。
-    /// 供装配合流进 ProviderConfig.http_headers。
     pub fn headers_hashmap(&self) -> HashMap<String, String> {
         let mut m = self.http_headers.clone();
         for (header, env_var) in &self.env_http_headers {

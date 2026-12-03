@@ -20,7 +20,6 @@ pub(crate) struct SnapshotStore {
 pub struct SnapshotManifest {
     /// 快照点创建时刻（RPC 回给客户端排序用）
     pub created_at: String,
-    /// 该点存下的文件清单
     pub files: Vec<SnapshotEntry>,
 }
 

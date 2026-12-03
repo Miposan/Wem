@@ -83,7 +83,6 @@ pub fn status_error(code: u16, retry_after: Option<&str>, body: String) -> Provi
     }
 }
 
-/// 将 Provider 的原始字节流解析成统一 SSE 事件流。
 pub fn sse_stream<F>(response: reqwest::Response, mut parse: F) -> GenerationEventStream
 where
     F: FnMut(&str) -> Vec<Result<GenerationEvent, ProviderError>> + Send + 'static,

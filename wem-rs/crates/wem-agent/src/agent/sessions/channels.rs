@@ -21,11 +21,9 @@ const METADATA_CAPACITY: usize = 64;
 
 #[derive(Clone)]
 pub(crate) struct SessionChannels {
-    /// 主 Agent 的事件流
     main: AgentEventStream,
     /// 会话元数据变化信号（载荷 session_id）
     metadata: broadcast::Sender<String>,
-    /// 子 Agent 的事件流，按 agent id
     sub_agents: HashMap<String, AgentEventStream>,
 }
 

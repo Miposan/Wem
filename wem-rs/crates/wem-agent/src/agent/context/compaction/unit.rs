@@ -58,9 +58,8 @@ fn segment_messages(messages: &[LedgerMessage]) -> Vec<ContextUnit> {
 /// 单元起点，工具调用不会与它的结果被切开。
 ///
 /// 单位是消息条数而不是单元数：范围由热区按消息算出（hot_boundary），两个调用
-/// 方传进来的也都是条数。此前这里当单元数用，工具密集的历史尾部被多留一截，
-/// 压得比算的少，压完仍贴着压缩线（更糟时 retained >= 单元总数，直接报「工作
-/// 单元太少，无需压缩」）
+/// 方传进来的也都是条数。按单元数解释的话，工具密集的历史尾部会被多留一截，
+/// 压完仍贴着压缩线
 pub(crate) fn select_compact_split(
     messages: &[LedgerMessage],
     keep_tail_messages: usize,
@@ -181,8 +180,7 @@ mod tests {
     }
 
     /// 热区跟着窗口走，没有绝对上限：比例由压缩线推出（阈值 0.85 → 15%）。
-    /// 1M 窗口的热区是 150k 而不是原来的 32k——32k 在 1M 上只占 3.2%，落点上限
-    /// 被抬到 81.8%，等于没留余量
+    /// 封顶 32k 的话在 1M 窗口上只占 3.2%，落点上限被抬到 81.8%，等于没留余量
     #[test]
     fn hot_window_follows_the_window_without_a_cap() {
         assert_eq!(hot_window_tokens(200_000, 0.85), 30_000, "15% of 200k");

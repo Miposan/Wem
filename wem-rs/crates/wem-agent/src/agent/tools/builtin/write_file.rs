@@ -21,7 +21,6 @@ pub(crate) struct FileWrite;
 struct FileWriteArgs {
     /// File path (relative to working dir, or absolute)
     path: String,
-    /// Content to write
     content: String,
 }
 

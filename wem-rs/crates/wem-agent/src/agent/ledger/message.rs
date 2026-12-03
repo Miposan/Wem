@@ -34,7 +34,6 @@ impl LedgerMessage {
     // 单一声部的种类（用户 / 助手 / 工具 / 环境 / hook）不暴露它，带来源的
     // 种类（notice / sub_agent / compact）与块式入口按参数收。
 
-    /// 用户输入的正文
     pub fn user(text: impl Into<String>) -> Self {
         Self::build(
             MessageSender::new(MessageSender::USER),
@@ -49,7 +48,6 @@ impl LedgerMessage {
         Self::build(sender, MessageKind::User, blocks)
     }
 
-    /// 助手回复的正文
     pub fn assistant(text: impl Into<String>) -> Self {
         Self::build(
             MessageSender::new(MessageSender::ASSISTANT),
@@ -97,7 +95,6 @@ impl LedgerMessage {
         )
     }
 
-    /// hook 注入（生命周期钩子的附加说明）
     pub fn hook(text: impl Into<String>) -> Self {
         Self::build(
             MessageSender::new(MessageSender::HOOK),

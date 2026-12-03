@@ -16,7 +16,6 @@
 
 // ─── 数据模型 ──────────────────────────────────────────────────
 
-/// 解析后的单个文件操作
 #[derive(Debug)]
 pub(super) enum FileOp {
     Update { path: String, hunks: Vec<Hunk> },
@@ -34,7 +33,6 @@ pub(super) struct Hunk {
 
 // ─── Patch 解析器 ─────────────────────────────────────────────
 
-/// 解析 patch 文本，返回文件操作列表。
 pub(super) fn parse_patch(patch: &str) -> Result<Vec<FileOp>, String> {
     let lines: Vec<&str> = patch.lines().collect();
     let mut ops = Vec::new();
@@ -155,7 +153,6 @@ fn parse_update_hunks(lines: &[&str], start: usize) -> (Vec<Hunk>, usize) {
             continue;
         }
 
-        // 解析行类型
         if let Some(content) = line.strip_prefix('-') {
             current_old.push(content.to_string());
         } else if let Some(content) = line.strip_prefix('+') {

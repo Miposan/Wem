@@ -87,7 +87,6 @@ pub(crate) fn normalize_args(tool: &str, args: &mut Value) -> Option<String> {
     }
 }
 
-/// 解析结果
 pub(crate) struct ParsedArgs {
     pub value: Value,
     /// 修复说明（None = 原样合法，没动过）。非 None 时执行结束要附用法提示

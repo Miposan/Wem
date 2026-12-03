@@ -331,14 +331,11 @@ pub struct AgentRuntime {
     pub kind: AgentKind,
     /// 派发者 id：子 agent 记主 agent，主 agent 恒 None；结果交回靠它
     pub parent: Option<String>,
-    /// Agent 能力配置
     pub config: AgentConfig,
-    /// 权限引擎
     pub permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器（per-agent；独立锁——assemble 含 provider 长 await，
     /// 组装期间审批/去重等运行时操作不被阻塞）
     pub(crate) context_manager: Arc<Mutex<ContextManager>>,
-    /// 当前运行状态
     pub state: AgentRunState,
     /// 当前等待用户处理的交互（审批或提问）
     pub pending_interaction: Option<PendingInteraction>,
@@ -571,8 +568,8 @@ impl AgentRuntime {
     /// 忙闲的唯一判据：会话侧所有「空闲门」（压缩 / 清空 / 回退 / 卸载 /
     /// 休眠扫描 / 投递模式的 FollowUp vs Steer）都必须用它，不允许各自
     /// 比较 state 枚举——终态保护后主 agent 完成停在 Settled，按
-    /// state == Idle 判空闲的门会永久拒绝（此前 /compact /clear /rewind
-    /// /unload 对跑过的会话全部失效就是这个分裂）
+    /// state == Idle 判空闲的门会永久拒绝（/compact /clear /rewind /unload
+    /// 对跑过的会话会全部失效）
     pub fn is_busy(&self) -> bool {
         matches!(
             self.state,
@@ -699,7 +696,6 @@ impl AgentRuntime {
         at + 1
     }
 
-    /// 撤回一条排队输入（按 id）
     pub fn dequeue(&mut self, id: &str) -> Option<PendingMessage> {
         let pos = self.pending.iter().position(|x| x.id == id)?;
         self.pending.remove(pos)

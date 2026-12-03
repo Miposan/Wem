@@ -72,7 +72,6 @@ pub struct SessionDeps {
     pub db: Option<Db>,
     /// 模型路由（热重载原地换内容）
     pub models: Arc<RwLock<ModelRegistry>>,
-    /// 工具注册表
     pub tools: Arc<ToolRegistry>,
     /// 生命周期 hooks（热重载原地换内容）
     pub hooks: Arc<RwLock<HookEngine>>,

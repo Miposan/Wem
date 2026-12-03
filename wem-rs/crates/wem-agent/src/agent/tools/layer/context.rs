@@ -17,7 +17,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::{file_tracker::FileReadTracker, spec::SourceView};
 
-/// 这次调用的身份
 pub struct ToolIdent {
     /// 本次工具调用的 id（emit 挂工具卡片用）
     pub call_id: String,
@@ -27,7 +26,6 @@ pub struct ToolIdent {
     pub agent_id: String,
 }
 
-/// 这次调用的运行环境
 pub struct ToolEnv {
     pub working_dir: PathBuf,
     /// 轮级令牌（用户中断 / 主 agent 让出时取消——只停当前这轮的工具调用）

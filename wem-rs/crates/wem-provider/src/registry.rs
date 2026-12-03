@@ -27,7 +27,6 @@ pub struct ModelRegistry {
     default_model: String,
     /// 第一个成功注册的模型；默认模型未命中时稳定回退到它
     fallback_key: Option<String>,
-    /// 按端点配置造模型实现
     factory: Arc<dyn ProviderFactory>,
 }
 

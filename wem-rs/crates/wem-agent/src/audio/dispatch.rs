@@ -25,7 +25,6 @@ pub struct AudioStatus {
     pub active: Option<ActiveBackend>,
     /// 本地模型文件是否就绪（只查文件不加载）
     pub local_ready: bool,
-    /// 本地模型目录名
     pub local_model: String,
 }
 

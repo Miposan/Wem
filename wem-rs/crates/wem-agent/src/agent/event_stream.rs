@@ -205,7 +205,6 @@ impl AgentEventStream {
         self.idle_for() >= timeout && self.inner.tx.is_empty()
     }
 
-    /// 有订阅者挂着这条流
     pub fn has_subscribers(&self) -> bool {
         self.inner.tx.receiver_count() > 0
     }

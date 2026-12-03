@@ -24,9 +24,13 @@ use super::LoopPhase;
 #[derive(Debug, Clone)]
 pub enum AgentUpdate {
     /// 模型输出的文本增量（流式逐段到达）
-    TextDelta { text: String },
+    TextDelta {
+        text: String,
+    },
     /// 思考链增量（扩展思考）
-    ThinkingDelta { text: String },
+    ThinkingDelta {
+        text: String,
+    },
     /// 输入入队（忙时投递）：id 是排队条目的凭据，客户端据此维护排队列表
     InputQueued {
         id: String,
@@ -37,7 +41,10 @@ pub enum AgentUpdate {
         delivery: DeliveryTiming,
     },
     /// 输入出队（被消费或用户取回）：id 与 InputQueued 配对
-    InputClaimed { id: String, source: InboundSource },
+    InputClaimed {
+        id: String,
+        source: InboundSource,
+    },
     /// 模型发起一个工具调用，即将执行
     ToolCallBegin {
         id: String,
@@ -45,7 +52,10 @@ pub enum AgentUpdate {
         args: serde_json::Value,
     },
     /// 工具执行中给人的进度（「编译 50%」）：不进上下文，挂到 call_id 那张卡片上
-    ToolProgress { call_id: String, text: String },
+    ToolProgress {
+        call_id: String,
+        text: String,
+    },
     /// 一个工具执行完成：result_summary 是截断后的结果内容，summary 是工具
     /// 自己给的界面摘要
     ToolCallEnd {
@@ -65,9 +75,12 @@ pub enum AgentUpdate {
         suggestions: Vec<RuleUpdate>,
     },
     /// 循环进度：当前第几圈。圈数不设上限（上限只来自 token 预算）
-    StepProgress { step: u32 },
-    /// 阶段切换（见 LoopPhase）
-    PhaseChanged { phase: LoopPhase },
+    StepProgress {
+        step: u32,
+    },
+    PhaseChanged {
+        phase: LoopPhase,
+    },
     /// 上下文占用与本次模型调用的用量回报。请求发出前发一次（估算，让占用
     /// 立刻跟上），本步完成后再发一次（带服务商回报）
     Usage {
@@ -81,7 +94,9 @@ pub enum AgentUpdate {
         report: Option<Usage>,
     },
     /// 系统提示：不进任何队列的纯广播（容灾切换、压缩停滞、回退回执）
-    SystemNotice { text: String },
+    SystemNotice {
+        text: String,
+    },
     /// 结构化提问（ask_user）：客户端呈现选项，回执经 session.resolve_question
     /// 送回。auto_resolution_ms = 非阻塞问题的自动解决窗口
     UserQuestionRequired {
@@ -92,9 +107,13 @@ pub enum AgentUpdate {
     LoopEnd,
     /// 整个运行尘埃落定：一次 Run 恰好发一次，成功、取消、失败走同一个信号，
     /// 终态只在 outcome 里区分
-    RunSettled { outcome: RunOutcome },
+    RunSettled {
+        outcome: RunOutcome,
+    },
     /// 出了什么事（原因）。收口信号随后由 RunSettled 发，两者职责不重叠
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 /// 工具结束事件里的 result_summary：截断的结果内容（16KB 上限盖得住 apply_patch 的

@@ -28,7 +28,6 @@ pub struct AgentSettings {
     pub thinking_budget: Option<u32>,
     /// 全局 HTTP headers（provider 的 http_headers 同名字段优先）
     pub custom_headers: HashMap<String, String>,
-    /// 生命周期 hooks
     pub hooks: Vec<HookConfig>,
     /// 多端点 provider 配置（空 = 装配报错）
     pub providers: Vec<ProviderInfo>,

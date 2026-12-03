@@ -20,7 +20,6 @@ pub trait ProviderFactory: Send + Sync {
     }
 }
 
-/// 按 wire 协议构造 Provider 实例（模块唯一的构造入口）
 pub fn build_provider(cfg: ProviderConfig) -> Arc<dyn Provider> {
     match cfg.wire {
         WireApi::Chat => Arc::new(chat_client::ChatClient::new(cfg)),

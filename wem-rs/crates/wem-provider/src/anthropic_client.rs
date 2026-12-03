@@ -69,7 +69,6 @@ struct MessagesRequest {
 }
 
 // ─── AnthropicProvider ─────────────────────────────────────────
-// 持有 HTTP 客户端和 API 配置，实现 Provider trait
 
 pub struct AnthropicClient {
     client: Client,
@@ -77,7 +76,6 @@ pub struct AnthropicClient {
 }
 
 impl AnthropicClient {
-    /// 构造：ProviderConfig（端点参数）
     pub fn new(cfg: ProviderConfig) -> Self {
         let client = crate::http::shared_client().clone();
         Self {
@@ -208,8 +206,7 @@ impl AnthropicClient {
                             is_error,
                             ..
                         } => {
-                            // 子块投影：Text 形状同构直出，Image 物化成 Anthropic image 块
-                            //（executor 恒产 Text 块，subs 不会为空）
+                            // executor 恒产 Text 块，subs 不会为空
                             let subs: Vec<serde_json::Value> = content
                                 .iter()
                                 .filter_map(|b| match b {
@@ -381,7 +378,6 @@ impl Provider for AnthropicClient {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
 
-        // 把内部 ToolDef 转为 Anthropic 工具 JSON 格式
         let sdk_tools: Vec<serde_json::Value> = tools
             .iter()
             .map(|t| {
@@ -568,7 +564,6 @@ impl AnthropicStreamParser {
         }))
     }
 
-    /// 解析一个 SSE data（Anthropic Messages 事件 JSON 或 "[DONE]"）→ GenerationEvent 列表
     fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
         let mut events = Vec::new();
         if data.trim() == "[DONE]" {

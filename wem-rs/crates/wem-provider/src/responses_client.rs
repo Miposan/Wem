@@ -43,7 +43,6 @@ use crate::{
     GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
 };
 
-/// OpenAI Responses API 客户端
 pub struct ResponsesClient {
     http: Client,
     config: ProviderConfig,
@@ -52,7 +51,6 @@ pub struct ResponsesClient {
 }
 
 impl ResponsesClient {
-    /// 构造：ProviderConfig（端点参数）
     pub fn new(cfg: ProviderConfig) -> Self {
         let has_authorization_header = cfg
             .http_headers
@@ -203,7 +201,6 @@ impl ResponsesClient {
         format!("{}/responses", self.config.base_url.trim_end_matches('/'))
     }
 
-    /// 流式调用核心：POST + SSE 解析
     async fn stream_responses(
         &self,
         system: &str,
@@ -243,7 +240,6 @@ impl ResponsesClient {
         )
         .await?;
 
-        // byte stream → SSE → 每个 data 解析成 GenerationEvent（一个事件可产出多个事件）
         let mut parser = ResponseStreamState::default();
         Ok(crate::http::sse_stream(resp, move |data| {
             parser.parse(data)
@@ -619,7 +615,7 @@ mod tests {
 
     #[test]
     fn parse_text_delta_ignores_wrong_field() {
-        // 用 text 字段（旧错误实现）应解析不到正文
+        // 用 text 字段应解析不到正文
         let data = r#"{"type":"response.output_text.delta","text":"nope","item_id":"x"}"#;
         let events = parse(data);
         assert!(events.is_empty(), "错误字段不应产生 TextDelta: {events:?}");

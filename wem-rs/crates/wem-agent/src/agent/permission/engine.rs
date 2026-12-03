@@ -100,7 +100,6 @@ struct RuleMatcher<'a> {
 }
 
 impl<'a> RuleMatcher<'a> {
-    /// 判断一条规则是否匹配本次调用
     fn matches(&self, rule: &PermissionRule) -> bool {
         if rule.value.tool_name != self.tool_name {
             return false;
@@ -231,7 +230,6 @@ impl RuleSet {
         );
     }
 
-    /// 移除指定 source 的规则
     pub fn remove(&mut self, source: RuleSource, value: &RuleValue, behavior: Behavior) {
         self.group_mut(behavior)
             .retain(|r| !(r.source == source && r.value == *value));

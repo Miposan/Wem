@@ -126,7 +126,6 @@ pub struct AgentLoop {
     pub(crate) permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器（组装/压缩/计量；会话级，跨 loop 存活，窗口上限从 snapshot 拿）
     pub(crate) context_manager: Arc<Mutex<ContextManager>>,
-    /// LLM 调用重试策略
     retry_policy: RetryPolicy,
     /// 当前轮的取消令牌（runtime 轮级令牌的 clone；deliver 起每一轮都会换
     /// 新令牌——一次性信号，不换则上一轮 abort 的旧令牌会让本轮起步即退出）
@@ -427,7 +426,6 @@ impl AgentLoop {
         }
     }
 
-    /// 取消收尾
     async fn finish_cancelled(&self, phase: &mut LoopPhase) -> Result<(), AgentError> {
         self.advance_phase(phase, LoopPhase::Cancelled)?;
         self.finish_completed(RunOutcome::Cancelled).await;
@@ -724,7 +722,7 @@ impl AgentLoop {
         // 模型路由和生成参数按 Turn 冻结；工具披露面是每 Step 重新解析的
         // 运行能力，source_set_enabled 后下一 Step 立即生效。
         assemble_config.enabled_sources = enabled_sources;
-        // 用户上下文归 ContextManager（环境层），不再挂 AgentRuntime
+        // 用户上下文归 ContextManager（环境层），不挂 AgentRuntime
         let user_context = self.context_manager.lock().await.user_context().clone();
         let model = turn_model.model.clone();
         let provider = turn_model.provider.clone();

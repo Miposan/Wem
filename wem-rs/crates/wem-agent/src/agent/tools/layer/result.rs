@@ -31,7 +31,6 @@ impl Outcome {
             Outcome::Fault | Outcome::Denied | Outcome::Done { bad: true }
         )
     }
-    /// 是否计入连续失败保护
     pub fn is_fault(&self) -> bool {
         matches!(self, Outcome::Fault)
     }
@@ -60,7 +59,6 @@ pub struct ToolResult {
 }
 
 impl ToolResult {
-    /// 干成且结果好
     pub fn ok(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),

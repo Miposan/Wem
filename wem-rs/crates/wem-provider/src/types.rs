@@ -65,9 +65,7 @@ pub struct ProviderConfig {
     pub wire: WireApi,
     /// API key（空 = ollama/vLLM 等本地 provider 无鉴权）
     pub api_key: String,
-    /// API base URL
     pub base_url: String,
-    /// 本 Turn 使用的模型
     pub model: String,
     /// 最大输出 token（两级配置合流后的值）
     pub max_tokens: u32,
@@ -287,13 +285,10 @@ impl crate::retry::Retryable for ProviderError {
     }
 }
 
-/// Provider 必须实现的接口
-///
 /// 模型与生成参数已经包含在构造时的 ProviderConfig 中。一个实例对应一份
 /// Turn 配置快照，Step 之间不会重新读取会话设置。
 #[async_trait]
 pub trait Provider: Send + Sync {
-    /// 发起流式生成，返回可继续读取的生成事件流。
     async fn stream_generation(
         &self,
         system: &str,

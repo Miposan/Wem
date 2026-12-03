@@ -47,7 +47,6 @@ pub(crate) fn force_unavailable(forced: bool) {
     FORCE_UNAVAILABLE.store(forced, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// 一次 PTY 调用的输入
 pub(crate) struct PtyRequest {
     pub command: String,
     pub workdir: PathBuf,

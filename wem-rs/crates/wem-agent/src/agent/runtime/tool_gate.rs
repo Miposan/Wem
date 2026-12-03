@@ -639,7 +639,7 @@ impl AgentLoop {
         let name = cleared.name().to_string();
         let mut result = self.run_tool_body(cleared, &ctx).await;
         // 收尾（Post hook 回灌 + 超限落盘）与执行走同一份实现：审批后执行的那条
-        // 路径此前绕过了它，hook 拦不住、大结果也不落盘
+        // 路径若绕过它，hook 拦不住、大结果也不落盘
         result = self
             .finish_tool_result(&name, &cleared.args, &ctx, &hooks, result)
             .await;

@@ -280,7 +280,6 @@ mod tests {
             ok.content
         );
 
-        // 用户放弃
         ctx.resources.ask = std::sync::Arc::new(Fixed(QuestionReply {
             answers: Vec::new(),
             resolution: QuestionResolution::Dismissed,

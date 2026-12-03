@@ -17,9 +17,8 @@ impl Session {
     ///
     /// 结构分两层：外层循环的唯一职责是「活着」——只有取消、总线关闭、
     /// Session 释放才退出（各留一条 warn）；单条通知的投递失败或 panic
-    /// 都只影响那一条（deliver_one_notice 内部消化）。此前没有这层边界：
-    /// 一次投递 panic 会无声杀死整个泵，之后所有完成通知都在总线上被
-    /// 丢弃——实拍症状是反复出现「任务通知无接收端」而退出日志一条没有
+    /// 都只影响那一条（deliver_one_notice 内部消化）。没有这层边界，一次
+    /// 投递 panic 会无声杀死整个泵，之后所有完成通知都在总线上被丢弃
     pub(crate) fn start_task_notifications(self: &Arc<Self>) {
         let tasks = self.execution.tasks.clone();
         let cancel = self.task_notifications_cancel.clone();

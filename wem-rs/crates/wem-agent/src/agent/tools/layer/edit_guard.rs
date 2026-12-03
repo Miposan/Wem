@@ -111,7 +111,6 @@ pub(crate) fn compute_diff(old: &str, new: &str) -> String {
     let mut added = 0u32;
     let mut deleted = 0u32;
 
-    // 先统计变更数
     for change in diff.iter_all_changes() {
         match change.tag() {
             ChangeTag::Insert => added += 1,

@@ -32,7 +32,6 @@ use crate::{
 /// deepseek/glm/kimi/qwen3 一致的事实标准——内建常量而非配置项，出现别名实现再加配置
 const CHAT_THINKING_FIELD: &str = "reasoning_content";
 
-/// 统一的 OpenAI 兼容协议客户端
 pub struct ChatClient {
     http: Client,
     config: ProviderConfig,
@@ -41,7 +40,6 @@ pub struct ChatClient {
 }
 
 impl ChatClient {
-    /// 构造：ProviderConfig（端点参数）
     pub fn new(cfg: ProviderConfig) -> Self {
         // headers 若含 Authorization，视为用户接管鉴权（Azure api-key 等），不再自动加 Bearer
         let has_authorization_header = cfg
@@ -190,7 +188,6 @@ impl ChatClient {
         out
     }
 
-    /// ToolDef → OpenAI function tools JSON
     fn convert_tools(tools: &[ToolDef]) -> Vec<Value> {
         tools
             .iter()
@@ -207,13 +204,11 @@ impl ChatClient {
             .collect()
     }
 
-    /// endpoint：{base_url}/chat/completions
     fn endpoint(&self) -> String {
         let base = self.config.base_url.trim_end_matches('/');
         format!("{}/chat/completions", base)
     }
 
-    /// 流式调用核心：POST + 手动 SSE 解析
     async fn stream_chat(
         &self,
         system: &str,
@@ -237,7 +232,7 @@ impl ChatClient {
             "stream_options": { "include_usage": true },
             // 允许一轮并行多个工具调用：执行层对 concurrency-safe 的调用本就
             // 并批跑（buffer_unordered），system prompt 也指示「独立调用同轮发」。
-            // 此前写 false 会把 glm/kimi 这类真听话的 provider 掐成串行——每次
+            // 写 false 会把 glm/kimi 这类真听话的 provider 掐成串行——每次
             // 多一轮完整请求；deepseek 忽略此参数恒并行，解析端按 id 分槽本来
             // 就扛得住（ChatStreamParser + AgentLoop 多槽），不依赖这个开关
             "parallel_tool_calls": true,
@@ -265,7 +260,6 @@ impl ChatClient {
         )
         .await?;
 
-        // byte stream → SSE → 解析每个 chunk → GenerationEvent（一个 chunk 可产出多个事件）。
         // 解析器跨 chunk 有状态（tool_calls 的 index→id 映射），用 Mutex 持有
         let parser = std::sync::Mutex::new(ChatStreamParser::new());
         Ok(crate::http::sse_stream(resp, move |data| {
@@ -367,7 +361,6 @@ fn chat_image_message(path: &str, vision: bool) -> Value {
 /// - choices[].finish_reason == "tool_calls" → ToolCallEnd（id 空 = 全部收口）
 /// - usage（include_usage 的末尾 chunk）→ Done
 struct ChatStreamParser {
-    /// 思考链字段名（CHAT_THINKING_FIELD）
     thinking_key: &'static str,
     /// tool_calls[index] → call id（各调用的首个 chunk 学到）
     tool_ids: std::collections::HashMap<u32, String>,
@@ -381,7 +374,6 @@ impl ChatStreamParser {
         }
     }
 
-    /// 解析一个 SSE data payload（OpenAI Chat chunk JSON 或 "[DONE]"）→ GenerationEvent 列表
     fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
         let mut events: Vec<Result<GenerationEvent, ProviderError>> = Vec::new();
 
@@ -407,12 +399,10 @@ impl ChatStreamParser {
             }
         };
 
-        // choices
         if let Some(choices) = json["choices"].as_array() {
             for choice in choices {
                 let delta = &choice["delta"];
 
-                // 思考链 → Thinking
                 if let Some(t) = delta[self.thinking_key].as_str()
                     && !t.is_empty()
                 {
@@ -421,7 +411,6 @@ impl ChatStreamParser {
                     }));
                 }
 
-                // 正文 → TextDelta
                 if let Some(c) = delta["content"].as_str()
                     && !c.is_empty()
                 {
@@ -430,7 +419,6 @@ impl ChatStreamParser {
                     }));
                 }
 
-                // 工具调用增量
                 if let Some(tcs) = delta["tool_calls"].as_array() {
                     for tc in tcs {
                         let index = tc["index"].as_u64().unwrap_or(0) as u32;
@@ -456,7 +444,6 @@ impl ChatStreamParser {
                     }
                 }
 
-                // finish_reason
                 if let Some(fr) = choice["finish_reason"].as_str()
                     && fr == "tool_calls"
                 {

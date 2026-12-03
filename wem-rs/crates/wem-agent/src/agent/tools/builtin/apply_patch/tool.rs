@@ -73,7 +73,6 @@ impl Tool for ApplyPatch {
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
 
-        // 解析 patch
         let ops = match parse_patch(&args.patch) {
             Ok(o) => o,
             Err(e) => return ToolResult::error(format!("Patch parse error: {}", e)),
@@ -84,10 +83,8 @@ impl Tool for ApplyPatch {
         // 检查兜底：工具把全部目标路径交给引擎（path_targets），判定与执行
         // 共用同一条路径解析（edit_guard 头注释同此约定）。
 
-        // 执行（逐文件原子）
         let results = execute_patch(&ops, ctx).await;
 
-        // 汇总结果
         let mut output = String::new();
         let success_count = results.iter().filter(|r| r.success).count();
         let fail_count = results.len() - success_count;

@@ -7,7 +7,6 @@ use super::patch::{FileOp, Hunk};
 
 // ─── 执行器（逐文件原子）──────────────────────────────────────
 
-/// 单个文件操作的结果
 pub(super) struct FileResult {
     pub(super) path: String,
     pub(super) success: bool,
@@ -49,7 +48,6 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     // 落盘前存快照（撤销的数据层；本轮首编辑开点、同文件一次）
     (ctx.resources.snapshot)(&full_path);
 
-    // 读取文件内容
     let mut content = match tokio::fs::read_to_string(&full_path).await {
         Ok(c) => c,
         Err(e) => {
@@ -242,7 +240,6 @@ fn closest_hint(content: &str, old: &str) -> String {
     }
 }
 
-/// 执行 Add：写入新文件
 async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
     if let Some(parent) = full_path.parent()
@@ -279,7 +276,6 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
     }
 }
 
-/// 执行 Delete：删除文件
 async fn execute_delete(path: &str, ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
     // 删除与编辑同一纪律：未读过或被外部改过的文件不能盲删——

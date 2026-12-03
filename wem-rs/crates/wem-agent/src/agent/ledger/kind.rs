@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use wem_provider::ContentBlock;
 
-/// 一条内容消息的类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageKind {
@@ -37,19 +36,16 @@ impl MessageKind {
     /// 文本类种类至少有正文这一条由各自的构造入口保证（参数就是正文）
     pub(crate) fn accepts(self, block: &ContentBlock) -> bool {
         match self {
-            // 用户消息：正文 + 附件图片
             Self::User => matches!(
                 block,
                 ContentBlock::Text { .. } | ContentBlock::Image { .. }
             ),
-            // 助手消息：思考链 + 正文 + 工具调用
             Self::Assistant => matches!(
                 block,
                 ContentBlock::Text { .. }
                     | ContentBlock::Thinking { .. }
                     | ContentBlock::ToolUse { .. }
             ),
-            // 工具结果：一条消息装的就是结果块本身
             Self::ToolResult => matches!(block, ContentBlock::ToolResult { .. }),
             // 注入类与系统提示：只有正文（模型据此区分「谁在说」靠 sender）
             Self::Environment | Self::Hook | Self::Compact | Self::SubAgent | Self::Notice => {

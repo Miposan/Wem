@@ -827,7 +827,7 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
 
 /// 名字兼容层：模型调 read（别名）给单数 path → 入口映射成 read_file、
 /// 参数归一成 files[0]，照常执行；结果尾部回灌说明与正确用法。
-/// 回归实拍「read 不在当前 agent 可用集合」——此前只有最近邻建议，不执行
+/// 回归实拍：read 不在当前 agent 可用集合时只有最近邻建议、不执行
 #[tokio::test(flavor = "multi_thread")]
 async fn aliased_tool_name_and_args_execute_with_hint() {
     let (_dir, dir) = work_dir();

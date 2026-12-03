@@ -207,7 +207,6 @@ impl SessionRegistry {
 
     // ─── 会话表句柄（watchers / control 并发访问用）──────────
 
-    /// 会话表共享句柄
     pub fn sessions_map(&self) -> Arc<DashMap<String, Arc<Session>>> {
         self.catalog.shared_map()
     }

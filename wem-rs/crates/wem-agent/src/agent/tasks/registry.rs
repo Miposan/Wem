@@ -134,7 +134,6 @@ impl TaskFailureReason {
     }
 }
 
-/// 实体状态
 #[derive(Debug, Clone)]
 pub enum TaskStatus {
     Running,
@@ -186,7 +185,6 @@ pub trait TaskOutputSource: Send + Sync {
     }
 }
 
-/// 一条登记行
 pub struct TaskRecord {
     pub id: String,
     /// 发起/拥有这个执行单元的 agent（子 agent 起的后台命令记子 agent，
@@ -608,7 +606,6 @@ impl TaskRegistry {
             .collect()
     }
 
-    /// 只列某个 agent 拥有的执行单元。
     pub fn list_for_agent(&self, agent_id: &str) -> Vec<Arc<TaskRecord>> {
         self.list()
             .into_iter()
@@ -814,7 +811,6 @@ mod tests {
     fn settle_is_cas_late_writer_rejected() {
         let reg = TaskRegistry::new_for_test();
         reg.register(rec("a", "10:00", true));
-        // 用户终止先到：Cancelled
         reg.settle("a", TaskStatus::Cancelled);
         // 退出 watcher 迟到：想写 Done——必须被拒
         reg.settle("a", TaskStatus::Done { exit: Some(0) });
@@ -943,7 +939,7 @@ mod tests {
         assert!(reg.prune(20).is_empty());
     }
 
-    /// 寻址只有 id 一条判据：摘要文字（曾经的「名字」）不是句柄
+    /// 寻址只有 id 一条判据：摘要文字不是句柄
     #[test]
     fn find_matches_id_only() {
         let reg = TaskRegistry::new_for_test();

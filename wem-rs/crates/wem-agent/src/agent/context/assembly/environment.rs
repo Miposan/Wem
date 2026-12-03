@@ -60,7 +60,6 @@ fn git_status_cache() -> &'static TtlCache<std::path::PathBuf, (Option<String>, 
 /// 环境快照（一次组装时刻的环境状态；变化检测的对比单元）
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct EnvironmentSnapshot {
-    /// 工作目录
     pub(crate) working_dir: String,
     /// git 分支（None = 非 git 目录）
     pub(crate) git_branch: Option<String>,

@@ -15,7 +15,6 @@ pub struct Question {
     pub id: String,
     /// 短标题（浮层行首标签，≤12 字，如「范围」）
     pub header: String,
-    /// 完整问题文字
     pub question: String,
     /// 辅助文本（随问题渲染，不进选项标签；可为空）
     pub detail: Option<String>,
@@ -25,7 +24,6 @@ pub struct Question {
     pub multi_select: bool,
 }
 
-/// 提问选项
 #[derive(Debug, Clone)]
 pub struct QuestionOption {
     pub label: String,

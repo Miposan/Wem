@@ -10,7 +10,6 @@ pub(crate) fn estimate_tool(tool: &ToolDef) -> u32 {
     estimate_text_tokens(&encoded)
 }
 
-/// 工具列表的声明估算：逐个求和
 pub(crate) fn estimate_tools(tools: &[ToolDef]) -> u32 {
     tools.iter().map(estimate_tool).sum()
 }
@@ -24,9 +23,8 @@ const ASCII_CHARS_PER_TOKEN: f32 = 4.0;
 ///
 /// 非 ASCII 取「1 字 1 token」是偏保守的一侧：中文分词器实测约 0.7–1
 /// token/字，而两侧出错的代价不对等——低估会让上下文悄悄超出预算被服务端
-/// 拒（400），高估只是提前压缩。此前这一支写的是字节数除以 1.5（注释却写
-/// 1.5 字符/token）：一个汉字 3 字节估成 2 token，中文为主的会话里把上下文
-/// 夸大了 2 倍以上，默认压缩线被误触，白跑一次全量历史摘要
+/// 拒（400），高估只是提前压缩。不按字节数除以 1.5 估：一个汉字 3 字节会
+/// 估成 2 token，中文为主的会话里把上下文夸大 2 倍以上
 pub(crate) fn estimate_text_tokens(text: &str) -> u32 {
     if text.is_empty() {
         return 0;

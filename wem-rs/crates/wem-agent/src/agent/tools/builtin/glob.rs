@@ -6,7 +6,6 @@ use serde::Deserialize;
 
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-/// Glob 结果上限
 const MAX_GLOB_RESULTS: usize = 200;
 
 pub(crate) struct Glob;

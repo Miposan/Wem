@@ -15,7 +15,6 @@ pub struct RetryPolicy {
     pub max_retries: u32,
     /// 首次重试的基础延迟
     pub base_delay: Duration,
-    /// 最大延迟上限
     pub max_delay: Duration,
 }
 

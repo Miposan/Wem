@@ -417,7 +417,7 @@ impl ContextManager {
     }
 
     /// 后台摘要此刻能不能起。判据住在这里（状态在 cm 手上），由压缩决策消费——
-    /// 此前是「先请求、取走时再悄悄丢掉」：管线以为挂上了，实际没起任务
+    /// 不先判就请求的话，超额的只能在取走时悄悄丢掉，管线却以为挂上了
     pub(crate) fn summary_gate(&self) -> decide::SummaryGate {
         if self.compact_state.in_flight.is_some() || self.compact_state.pending.is_some() {
             return decide::SummaryGate::Busy;
@@ -585,11 +585,10 @@ impl ContextManager {
     /// 环境快照比对（pipeline 每步调一次）：首次建基线、变了给注入文本、
     /// 没变什么都不做。
     ///
-    /// 基线必须在这里建立：此前是调用方先问 has_environment_baseline
-    /// 再决定「首次进 system / 之后走注入」，而基线只在 diff 分支里赋值——
-    /// 于是基线永远不存在，每步都把当前环境重拼进 system 尾部（system 是
-    /// 整段请求的字节前缀，尾部一变后面所有历史的缓存全废），注入分支成了
-    /// 死代码。状态机收进这一个方法，调用方没法写错
+    /// 基线必须在这里建立，调用方不该先问 has_environment_baseline 再决定
+    /// 走哪条路：基线只在 diff 分支里赋值，那样基线永远不存在，每步都把
+    /// 当前环境重拼进 system 尾部（system 是整段请求的字节前缀，尾部一变
+    /// 后面所有历史的缓存全废）。状态机收进这一个方法，调用方没法写错
     pub(crate) fn observe_environment(&mut self, next: &EnvironmentSnapshot) -> EnvironmentDelta {
         if self.environment_baseline_due() {
             self.last_environment = Some(next.clone());
@@ -769,10 +768,6 @@ mod tests {
 
     /// 环境比对的状态机：首次建基线（调用方把快照拼进 system），之后只有
     /// 变化才给注入文本。
-    ///
-    /// 曾经基线只在「变化分支」里赋值而该分支要求基线已存在——基线永远建不
-    /// 起来，每步都把当前环境重拼进 system 尾部（system 是请求前缀，尾部一
-    /// 变，后面所有历史的前缀缓存全废），注入分支成了死代码
     #[test]
     fn environment_baseline_is_established_on_first_observation() {
         let mut cm = cm_with(ContextPolicy::default());

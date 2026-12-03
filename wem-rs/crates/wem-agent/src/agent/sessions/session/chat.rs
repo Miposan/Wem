@@ -74,7 +74,7 @@ impl Session {
         }
         // 排队回执不发 SystemNotice：InputQueued 事件已携带排队信息（id / 文本 /
         // 来源 / 档位），TUI 的排队区据此渲染——再发一条文本通知就是同一事实
-        // 走两条路，客户端还得靠猜前缀过滤（此前正是这样）
+        // 走两条路，客户端还得靠猜前缀过滤
         self.signal_metadata();
         Ok(())
     }
@@ -178,8 +178,7 @@ impl Session {
     ///
     /// 队列一条都不动。打断是「这一轮别跑了」，不是「我排的话不要了」——
     /// 本轮退出后 run 的收尾看见队列非空会自动起下一轮（见 PreparedRun::spawn_after
-    /// 的收尾段），排着的消息按序投递出去。此前这里把「并入本轮」一档作废并
-    /// 逐条广播 InputClaimed，实拍后果是「一打断，排队里的话就没了」
+    /// 的收尾段），排着的消息按序投递出去。
     pub async fn abort(&self) -> Result<(), String> {
         let _lease = self
             .work_lease()
@@ -211,13 +210,9 @@ impl Session {
         let runtime = self.runtime();
         // 周期进度只排队（等下次本来就动起来的边界时看到），静默保底
         // 提醒以及其余来源（任务完成 / 子 agent 汇报 / 定时 / 系统）都
-        // 唤醒目标 agent。此前有一层「连续唤醒预算」（3 次封顶、用户输入
-        // 重置）：预算耗尽后通知只入队不唤醒，agent 干等着没人叫醒——把
-        // 「极端情况下可能多醒一次」换成了「确定性丢唤醒」，报告与完成
-        // 通知全部滞留到用户下次说话（实拍子 agent 汇报丢失），且它的递减
-        // 写法（then_some 立即求值）在预算归零时 usize 下溢 panic。自激
-        // 循环的真正防线在别处：进度不唤醒、task_output 节流、提示词禁
-        // 等待型任务、子 agent 可在等任务时结束本轮。删掉
+        // 唤醒目标 agent。不设唤醒预算：自激循环的防线在别处——进度不
+        // 唤醒、task_output 节流、提示词禁等待型任务、子 agent 可在等
+        // 任务时结束本轮
         let wake = notice.wakes();
         if !wake {
             tracing::info!(source = %notice.source.label(), "通知只入队、不唤醒");

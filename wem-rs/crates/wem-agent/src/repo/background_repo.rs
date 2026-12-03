@@ -10,7 +10,6 @@ use wem_db::{Db, TaskStore};
 /// 登记行（读出形态）
 pub(crate) use wem_db::BackgroundTaskRow;
 
-/// 出生登记：插入 running 行
 pub(crate) fn insert_running(
     db: &Db,
     id: &str,
@@ -24,7 +23,6 @@ pub(crate) fn insert_running(
     }
 }
 
-/// 落定：状态 + 结局说明 + 时间戳
 pub(crate) fn settle(db: &Db, id: &str, status: &str, outcome_summary: &str, settled_at: &str) {
     if let Err(e) = db.settle_task(id, status, outcome_summary, settled_at) {
         tracing::warn!("后台任务落定登记失败: {e}");

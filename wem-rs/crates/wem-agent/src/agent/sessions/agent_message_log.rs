@@ -297,8 +297,8 @@ fn record(row: &crate::repo::session_repo::LoadedMessage) -> MessageRecord {
 
 /// 检索判据：正文、思考、工具名与参数、工具结果等一律参与匹配。
 ///
-/// 两个检索入口（时间线内搜索 / 归档搜索）共用这一份——此前各写一遍，
-/// 一个只看正文、一个看全部内容，同一个 query 给出不同结果
+/// 两个检索入口（时间线内搜索 / 归档搜索）共用这一份——分开写会一个只看
+/// 正文、一个看全部内容，同一个 query 给出不同结果
 fn message_matches(message: &LedgerMessage, needle_lower: &str) -> bool {
     searchable_text(message).contains(needle_lower)
 }

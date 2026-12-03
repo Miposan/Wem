@@ -420,7 +420,7 @@ impl Session {
 
     /// 清空对话（/clear）：先往流里写清空边界（持久事实），再清内存上下文。
     /// 只清内存会让「界面空了、恢复后又全回来」；只写事件不清内存则这一轮请求
-    /// 还带着旧历史——曾经就是这样：清空后第一条消息仍撞同一个 400
+    /// 还带着旧历史，清空后第一条消息仍撞同一个 400
     pub async fn clear_conversation(&self) -> Result<(), String> {
         let _lease = self
             .work_lease()

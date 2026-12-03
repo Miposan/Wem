@@ -75,7 +75,6 @@ pub struct Session {
     pub(super) task_notifications_cancel: tokio_util::sync::CancellationToken,
     /// 主 agent 恒在
     pub(crate) main_agent: AgentEntry,
-    /// 子 agent 池
     pub(crate) sub_agents: Arc<DashMap<String, Arc<Mutex<AgentEntry>>>>,
     /// 池级命名与容量约束必须在一个临界区里检查和提交。
     pub(super) sub_pool_lock: Arc<Mutex<()>>,
@@ -149,7 +148,6 @@ impl Session {
             .expect("主 agent 恒有运行时")
     }
 
-    /// 本会话的消息历史。
     pub(crate) fn agent_message_log(&self) -> AgentMessageLog {
         self.deps
             .main_agent_message_log(&main_agent_key(&self.id), &self.id)

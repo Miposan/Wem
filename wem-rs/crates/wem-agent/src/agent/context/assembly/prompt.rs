@@ -151,7 +151,6 @@ pub(crate) fn sub_agent_rules_section() -> String {
         .to_string()
 }
 
-/// 安全约束段
 pub(crate) fn safety_section() -> String {
     "## Safety\n\
      - Preserve existing file content unless explicitly asked to overwrite.\n\

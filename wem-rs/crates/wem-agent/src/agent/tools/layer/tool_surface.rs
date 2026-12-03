@@ -66,8 +66,8 @@ pub fn is_core_source(source: &str) -> bool {
 ///
 /// 白名单只对子 agent 起裁剪作用（父级给它哪几样，它就只该有哪几样）。
 /// 主 agent 一律跟着注册表走：内核新增、删除、改名工具，下一步自动生效——
-/// 此前主 agent 也按白名单裁剪，而白名单是创建会话时物化的「当时的全部工具」
-/// 快照，结果后加的内置工具（history_search / timer / source_list …）对老会话
+/// 主 agent 若也按白名单裁剪，而白名单是创建会话时物化的「当时的全部工具」
+/// 快照，后加的内置工具（history_search / timer / source_list …）对老会话
 /// 永远不可见。显式列表里不在注册表中的名字照旧静默剔除（拼写错误 / 已下架）
 /// allowed 进来之前已由调用方按注册表的别名表归一成规范名
 fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<String> {
@@ -141,9 +141,9 @@ impl AgentToolSet {
             let source_key = source.as_str().to_string();
             discoverable_sources.insert(source_key.clone());
             // 可选来源只有被「点名启用」才进候选：enabled_sources 里点了这个来源，
-            // 或者白名单里点了它的某个 operation。此前写的是「白名单非空就全部
-            // 候选」——那是把「点名」当成了「开了开关」，谁的白名单里有个别的
-            // 工具，所有可选来源都会被拉进声明面
+            // 或者白名单里点了它的某个 operation。「白名单非空就全部候选」是把
+            // 「点名」当成了「开了开关」：谁的白名单里有个别的工具，所有可选
+            // 来源都会被拉进声明面
             let named = allowed.iter().any(|a| a == name);
             if is_core_source(&source_key)
                 || named

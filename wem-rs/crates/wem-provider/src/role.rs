@@ -5,7 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 消息角色
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {

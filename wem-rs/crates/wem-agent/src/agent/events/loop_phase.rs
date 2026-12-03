@@ -4,7 +4,6 @@
 //! 阶段之间允许怎么走也住这里：它是这个枚举自己的规则，循环只是照着执行——
 //! 走到非法的一步就报错，整轮打断。
 
-/// AgentLoop 当前处在哪一步。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopPhase {
     Initializing,
