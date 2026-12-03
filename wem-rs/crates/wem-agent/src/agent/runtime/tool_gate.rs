@@ -321,6 +321,14 @@ impl AgentLoop {
                     ),
                 ),
                 Err(error) => {
+                    // 留痕：参数解析失败只回给模型不够——出了「工具卡住」这类问题，
+                    // 没有这条日志就查不到现场（是模型写坏了，还是参数被截断）
+                    tracing::warn!(
+                        tool = %call.name,
+                        args_bytes = call.args_json.len(),
+                        %error,
+                        "工具参数解析失败"
+                    );
                     let _ = self.deps.event_tx.send(AgentUpdate::ToolCallBegin {
                         id: call.id.clone(),
                         name: call.name.clone(),
