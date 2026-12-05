@@ -290,7 +290,7 @@ pub trait TaskStop: Send + Sync {
 
 ```rust
 pub struct ToolEntry {
-    pub source: Option<SourceId>, // 归属来源；运行时注入的协议操作为 None
+    pub source: Option<ToolSource>, // 归属来源；运行时注入的协议操作为 None
     pub handler: ToolHandler,      // Plain / Fs / Shell
     pub origin: ToolOrigin,
     pub provider_verdict: Option<ToolVerdict>, // 外部来源给的静态风险提示

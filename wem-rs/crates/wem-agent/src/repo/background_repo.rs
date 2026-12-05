@@ -8,9 +8,9 @@
 use wem_db::{Db, TaskStore};
 
 /// 登记行（读出形态）
-pub(crate) use wem_db::BackgroundTaskRow;
+pub use wem_db::BackgroundTaskRow;
 
-pub(crate) fn insert_running(
+pub fn insert_running(
     db: &Db,
     id: &str,
     origin_session: &str,
@@ -23,7 +23,7 @@ pub(crate) fn insert_running(
     }
 }
 
-pub(crate) fn settle(db: &Db, id: &str, status: &str, outcome_summary: &str, settled_at: &str) {
+pub fn settle(db: &Db, id: &str, status: &str, outcome_summary: &str, settled_at: &str) {
     if let Err(e) = db.settle_task(id, status, outcome_summary, settled_at) {
         tracing::warn!("后台任务落定登记失败: {e}");
     }
@@ -52,7 +52,7 @@ pub(crate) fn delete_many(db: &Db, ids: &[String]) {
 }
 
 /// 按会话查登记行（编队枚举：Session::roster 用），启动时间倒序
-pub(crate) fn list_by_session(db: &Db, session_id: &str) -> Result<Vec<BackgroundTaskRow>, String> {
+pub fn list_by_session(db: &Db, session_id: &str) -> Result<Vec<BackgroundTaskRow>, String> {
     db.tasks_in_session(session_id)
         .map_err(|error| format!("后台任务查询失败: {error}"))
 }
@@ -63,7 +63,7 @@ mod tests {
 
     /// init_memory_db 已建全部表（含 background_tasks）
     fn mem_db() -> Db {
-        crate::repo::init_memory_db()
+        wem_db::init_memory_db()
     }
 
     #[test]

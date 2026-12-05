@@ -1,12 +1,12 @@
 //! wem.json 的顶层形状：数据库、agent 段、语音段
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
 
 use super::audio::AudioConfig;
 use super::context::{ContextLimits, ContextPolicy};
-use super::hooks::HookConfig;
+use super::hook::HookConfig;
 use super::mcp::McpServerConfig;
 use super::provider::ProviderInfo;
 
@@ -32,6 +32,67 @@ pub struct DatabaseConfig {
 
 fn default_idle_timeout_secs() -> u64 {
     300
+}
+
+/// 一个 agent 档：这次要什么样的 agent。字段全可缺省，缺省 = 代码里的常量——
+/// 不写 profile 段就是今天的行为。档只在会话开始时生效，中途不换（前缀缓存）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Profile {
+    /// 工具名单（缺省 = 默认清单）。名字必须是注册表里的规范名或别名
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    /// 压缩线：占上下文窗口的比例，越线起后台摘要
+    #[serde(default)]
+    pub compact_threshold: Option<f32>,
+    /// 热区下限（token）：压缩后保留的最近窗口不小于它
+    #[serde(default)]
+    pub hot_window_floor_tokens: Option<u32>,
+    /// 一批工具调用的并发上限
+    #[serde(default)]
+    pub max_tool_concurrency: Option<usize>,
+    /// 子 agent 并发上限
+    #[serde(default)]
+    pub sub_agent_concurrency: Option<usize>,
+}
+
+/// 档表：档名 → 档。重复档名在反序列化时就报错——serde 的 map 对重复键默认
+/// 后者覆盖，静默覆盖比重名报错难查得多
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProfileTable(pub BTreeMap<String, Profile>);
+
+impl ProfileTable {
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Profile)> {
+        self.0.iter()
+    }
+}
+
+impl<'de> Deserialize<'de> for ProfileTable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
+
+        struct TableVisitor;
+
+        impl<'de> Visitor<'de> for TableVisitor {
+            type Value = ProfileTable;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("档名到 agent 档的映射")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut table = BTreeMap::new();
+                while let Some((name, profile)) = map.next_entry::<String, Profile>()? {
+                    if table.contains_key(&name) {
+                        return Err(A::Error::custom(format!("profile 档名重复：{name}")));
+                    }
+                    table.insert(name, profile);
+                }
+                Ok(ProfileTable(table))
+            }
+        }
+
+        deserializer.deserialize_map(TableVisitor)
+    }
 }
 
 /// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——全局层。
@@ -87,6 +148,9 @@ pub struct AgentSettings {
     /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
     #[serde(default)]
     pub context_policy: ContextPolicy,
+    /// 档表（缺省 = 空表 = 全部走代码里的常量）
+    #[serde(default)]
+    pub profile: ProfileTable,
 }
 
 impl Default for AgentSettings {
@@ -109,6 +173,7 @@ impl Default for AgentSettings {
             providers: Vec::new(),
             context_limits: ContextLimits::default(),
             context_policy: ContextPolicy::default(),
+            profile: ProfileTable::default(),
         }
     }
 }

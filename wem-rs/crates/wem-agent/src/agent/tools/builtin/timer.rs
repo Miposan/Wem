@@ -18,8 +18,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agent::tasks::Notice;
-use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
+use crate::agent::sessions::notice_bus::Notice;
+use crate::agent::tools::{
+    Tool, ToolContext, ToolContextCapabilities, ToolResult, parse_tool_args, schema_for,
+};
 
 /// 单次定时上限：一小时。更长的等待应落在任务通知上，而不是定时器
 const MAX_AFTER_SECS: u64 = 3600;
@@ -84,15 +86,15 @@ impl Tool for Timer {
         }
 
         // 主 agent 用 None（通知循环按 MAIN_AGENT_ID 路由），子 agent 投给自己
-        let target = (ctx.ident.agent_id != crate::agent::identity::MAIN_AGENT_ID)
+        let target = (ctx.ident.agent_id != crate::agent::sessions::MAIN_AGENT_ID)
             .then(|| ctx.ident.agent_id.clone());
         // 来源前缀（[timer]）由 InboundSource::label 统一生成，这里只给正文
         let text = note.clone();
         let after = std::time::Duration::from_secs(a.after_secs);
-        ctx.resources.tasks.notify_after(
+        ctx.inbox().notify_after(
             after,
             Notice::timer(target, text),
-            ctx.env.session_cancel.clone(),
+            ctx.env.scope_cancel.clone(),
         );
 
         ToolResult::ok(format!(
@@ -104,7 +106,7 @@ impl Tool for Timer {
 
 pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
-        crate::agent::source_id::SourceId::builtin("system"),
+        crate::agent::tool_source::ToolSource::builtin("system"),
         std::sync::Arc::new(Timer),
     );
 }

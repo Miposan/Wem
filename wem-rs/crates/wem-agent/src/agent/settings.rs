@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::agent::context::{ContextLimits, ContextPolicy};
-use crate::agent::hooks::HookConfig;
+use crate::agent::hook::HookConfig;
 use wem_provider::ProviderInfo;
 
 /// Agent 子系统配置（模型路由 + 工具 + hooks）——全局层。

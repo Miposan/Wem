@@ -41,9 +41,7 @@ use crate::role::Role;
 
 use crate::from_anthropic_parts;
 use crate::message::ProviderMessage;
-use crate::{
-    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
-};
+use crate::{GenerationEvent, GenerationStream, Provider, ProviderConfig, ProviderError, ToolDef};
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
 // 对应 POST /v1/messages 的请求体
@@ -374,7 +372,7 @@ impl Provider for AnthropicClient {
         system: &str,
         messages: &[ProviderMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationEventStream, ProviderError> {
+    ) -> Result<GenerationStream, ProviderError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
 
@@ -438,12 +436,15 @@ impl Provider for AnthropicClient {
         // 共享 http::sse_stream：byte stream → SSE → 解析器（跨事件有状态：
         // content block index → tool_use id 映射，用 Mutex 持有）
         let parser = std::sync::Mutex::new(AnthropicStreamParser::new());
-        Ok(crate::http::sse_stream(resp, move |data| {
-            parser
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .parse_event(data)
-        }))
+        Ok(GenerationStream::new(crate::http::sse_stream(
+            resp,
+            move |data| {
+                parser
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .parse_event(data)
+            },
+        )))
     }
 
     /// 非流式：摘要这类一次性调用。缓存断点照打——调用方传的是「真实请求的

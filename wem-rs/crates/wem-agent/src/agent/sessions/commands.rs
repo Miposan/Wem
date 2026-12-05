@@ -90,7 +90,7 @@ impl SessionRegistry {
     pub async fn list_snapshots(
         &self,
         id: &str,
-    ) -> Option<Vec<(String, crate::agent::snapshots::SnapshotManifest)>> {
+    ) -> Option<Vec<(String, crate::agent::sessions::SnapshotManifest)>> {
         self.commands().load(id).await.map(|s| s.list_snapshots())
     }
 

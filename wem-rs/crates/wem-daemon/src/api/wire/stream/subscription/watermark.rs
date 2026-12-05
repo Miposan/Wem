@@ -80,7 +80,7 @@ mod tests {
 
     fn stream_event(epoch: &str, seq: u64) -> SequencedUpdate {
         SequencedUpdate {
-            session_id: "s".into(),
+            scope_id: "s".into(),
             agent_id: "main".into(),
             epoch: epoch.into(),
             seq,

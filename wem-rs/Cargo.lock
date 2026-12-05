@@ -4438,7 +4438,6 @@ dependencies = [
  "base64",
  "chrono",
  "dashmap",
- "eventsource-stream",
  "futures",
  "globset",
  "ignore",
@@ -4450,8 +4449,32 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "sherpa-onnx",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "wem-agent-core",
+ "wem-db",
+ "wem-layout",
+ "wem-provider",
+]
+
+[[package]]
+name = "wem-agent-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "globset",
+ "regex",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
  "similar",
  "tempfile",
  "thiserror 2.0.18",
@@ -4459,7 +4482,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
- "wem-db",
  "wem-layout",
  "wem-provider",
 ]

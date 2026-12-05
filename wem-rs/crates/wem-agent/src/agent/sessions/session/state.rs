@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
-use crate::agent::identity::MAIN_AGENT_ID;
+use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
 use crate::agent::event_stream::AgentEventStream;
@@ -69,8 +69,17 @@ pub struct Session {
     /// 最后一次有人在用是什么时候（命令入口刷新它）：闲置卸载从这一时刻起算。
     /// 事件流不刷新它——每条流另记自己上一条事件的时刻，两处一起判闲置
     last_active: std::sync::Mutex<Instant>,
-    /// Session 独占的执行资源：任务、进程、后台任务和文件追踪
+    /// Session 独占的执行资源：文件追踪、后台钩子与工具能力包
     pub(crate) execution: Arc<ExecutionResources>,
+    /// 作业登记（框架）、收件箱（通知路由）与进程执行器（起与停）：
+    /// Session 自己管生命周期
+    pub(crate) tasks: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
+    pub(crate) inbox: Arc<crate::agent::sessions::notice_bus::NoticeBus>,
+    pub(crate) background: Arc<crate::agent::process::ProcessExecutor>,
+    /// 两个存储出口的实现（工具产物、编辑快照）：会话数据目录按本会话 id 派生，
+    /// 主/子 agent 的 RuntimeDeps 都拿这一份
+    pub(crate) artifacts: Arc<crate::agent::sessions::artifact_store::SessionArtifactStore>,
+    pub(crate) snapshots: Arc<crate::agent::sessions::SnapshotStore>,
     /// 停止本 Session 的任务通知消费循环；卸载或销毁时触发
     pub(super) task_notifications_cancel: tokio_util::sync::CancellationToken,
     /// 主 agent 恒在
@@ -93,6 +102,11 @@ pub(crate) struct SessionInit {
     pub event_tx: AgentEventStream,
     pub metadata_tx: broadcast::Sender<String>,
     pub execution: Arc<ExecutionResources>,
+    pub tasks: Arc<wem_agent_core::agent::background::BackgroundRegistry>,
+    pub inbox: Arc<crate::agent::sessions::notice_bus::NoticeBus>,
+    pub background: Arc<crate::agent::process::ProcessExecutor>,
+    pub artifacts: Arc<crate::agent::sessions::artifact_store::SessionArtifactStore>,
+    pub snapshots: Arc<crate::agent::sessions::SnapshotStore>,
     pub deps: SessionDeps,
 }
 
@@ -108,6 +122,11 @@ impl Session {
             event_tx,
             metadata_tx,
             execution,
+            tasks,
+            inbox,
+            background,
+            artifacts,
+            snapshots,
             deps,
         } = init;
         let main_agent = AgentEntry {
@@ -125,6 +144,11 @@ impl Session {
             session_cancel,
             last_active: std::sync::Mutex::new(Instant::now()),
             execution,
+            tasks,
+            inbox,
+            background,
+            artifacts,
+            snapshots,
             task_notifications_cancel: tokio_util::sync::CancellationToken::new(),
             main_agent,
             sub_agents: Arc::new(DashMap::new()),
@@ -223,14 +247,13 @@ impl Session {
                 return false;
             }
         }
-        if self.execution.background.has_active_tasks() {
+        if self.background.has_active_tasks() {
             return false;
         }
-        if self.execution.tasks.has_pending_notices() {
+        if self.inbox.has_pending_notices() {
             return false;
         }
-        self.execution
-            .tasks
+        self.tasks
             .list()
             .iter()
             .all(|task| task.status.is_terminal())
@@ -344,7 +367,7 @@ impl Session {
             }
         }
         drop(self.wait_closed().await);
-        self.execution.background.shutdown().await;
+        self.background.shutdown().await;
     }
 }
 

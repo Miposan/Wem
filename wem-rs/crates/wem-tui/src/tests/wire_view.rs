@@ -408,8 +408,8 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
     }
 }
 
-pub(crate) fn stats_view(snapshot: &wem_agent::agent::stats::StatsSnapshot) -> StatsSnapshot {
-    let wem_agent::agent::stats::StatsSnapshot {
+pub(crate) fn stats_view(snapshot: &wem_agent::agent::tool_stats::StatsSnapshot) -> StatsSnapshot {
+    let wem_agent::agent::tool_stats::StatsSnapshot {
         total_steps,
         total_tokens_in,
         total_tokens_out,
@@ -460,10 +460,10 @@ pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
 
 // ─── 身份、配置、运行事实与权限 ─────────────────────────────────
 
-pub(crate) fn agent_kind_view(kind: wem_agent::agent::identity::AgentKind) -> AgentKind {
+pub(crate) fn agent_kind_view(kind: wem_agent::agent::runtime::AgentKind) -> AgentKind {
     match kind {
-        wem_agent::agent::identity::AgentKind::Main => AgentKind::Main,
-        wem_agent::agent::identity::AgentKind::Sub => AgentKind::Sub,
+        wem_agent::agent::runtime::AgentKind::Main => AgentKind::Main,
+        wem_agent::agent::runtime::AgentKind::Sub => AgentKind::Sub,
     }
 }
 

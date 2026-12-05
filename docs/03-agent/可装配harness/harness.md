@@ -10,21 +10,45 @@
 - **业务**：知道「这是谁的对话、能做哪些事、记在哪里」的那部分。它像车身，决定这台机器装在什么车上、给谁开。
 - **档**：一组参数。发动机转速上限、座椅位置、导航偏好。换一组参数，同一台机器开起来不一样。
 
-现在的问题是：发动机和车身焊死了。引擎直接伸手去拿「会话的队列」「权限引擎」「账本」——它认识「会话」这个概念。
+## core 的边界
 
-焊死的代价：想造第二辆车（比如后台自动整理笔记，不需要会话、不需要窗口），得把整台车拆了。
+一句话：**core 与业务无关、与 agent 具体如何配置无关。**
+
+判断一样东西该不该在 core，只问一句：它知不知道业务、知不知道 agent 怎么配置？知道就不该在。
+
+按这条，下面这些都不在 core：
+
+- 谁是主 agent。一个会话一个主 agent、子 agent 归谁派，是业务的规矩
+- 会话与作用域。core 只收一个不透明的关联键，不解释、不查询、不判断归属
+- 产物与快照存哪。目录布局是业务的配置，core 只说「这个结果太大了，你存哪」
+- 用不用 git。环境探针是业务的选择，core 只拿探针采回来的事实
+- 文案。模型看得见的每一句话都在业务侧，core 只有接口
+
+留在 core 的是机制：循环骨架、事件序号、计量、装配骨架、压缩、权限门、工具平台，以及那些「框架必须问业务」的接口。
+
+四条硬边界，每条一句理由：
+
+1. 不碰盘。产物、快照、指纹都走注入的存储接口，core 不知道目录布局
+2. 不起进程。起进程是业务的手艺，core 只在 hook 里起进程，那是明确的框架钩子，唯一例外
+3. 不认识会话。core 只收一个不透明的关联键，不解释、不查询、不判断归属
+4. 没有文案。模型可见的字符串全在业务侧，core 只有接口
 
 ## 缝画在哪
 
-引擎只需要外面回答五个问题：
+引擎只需要外面回答几个问题：
 
 - 模型怎么调
 - 内部消息怎么翻成模型能读的
 - 工具怎么执行
 - 事件发给谁
 - 上下文要不要压、怎么压
+- 工具面给谁、给哪些
+- 文案怎么写
+- 产物与快照存哪
+- 环境事实从哪采
+- 后台作业怎么起
 
-这五个问题定义成接口，**引擎在下、业务在上**：接口写在引擎这边，业务实现后交进来。引擎从此不认识「会话」，只认识这五个「谁」。
+这些问题定义成接口，**引擎在下、业务在上**：接口写在引擎这边，业务实现后交进来。引擎从此不认识「会话」，只认识这些「谁」。
 
 两件事**不进引擎**，它们是业务挂在钩子上的：
 
@@ -215,57 +239,37 @@ harness 是内核跑一轮对话的那套骨架加策略：取输入、装配上
 - 上帝类。4348 行把持久化、压缩、重试、扩展、工具注册塞在一处，靠六个 install 方法叠加，读不出顺序依赖。我们拆成模块挂到会话上
 - 事件无序号。它靠对象引用把消息和会话条目对回去，indexOf 兜底。我们的 epoch 加 seq 更强，别退回去
 
-## 十、接口形状（草案）
+## 十、接口清单
 
-五条接口都定义在引擎侧（wem-agent/src/agent/runtime/），业务在 sessions/ 实现，装配时交进去。引擎源码里不许出现 sessions:: 的引用。
+签名以代码为准，这里只列类别与「框架什么时候问它」。写签名会过期：这一轮里它们改过三次。
 
-一，模型调用。
+事件出口。循环每产生一个事实就问一次，谁在听、听了做什么，框架不知道。
 
-`ust pub(crate) trait ModelStream {     async fn stream(&self, input: StepInput) -> Result<ModelOutput, ProviderError>; }`
+模型调用。循环要调模型时问一次；重试、备选切换、流内恢复都在实现里。
 
-现在由
-untime::agent::AgentRuntime 直接持有 ModelRegistry 实现。改法：AgentRuntime 实现这个 trait，循环只收 Arc<dyn ModelStream></dyn>。备选切换、重试、流内恢复留在实现里，循环不认识。
+工具执行。循环拿到一批工具调用时问一次；权限门、并发、审批、审计全在实现里，循环拿不到工具本体与放行凭据。
 
-二，消息转换。
+上下文投影。每次调模型前问一次：内部视图翻成什么；业务自定义的角色在这里翻译，框架不认识它们。
 
-`ust pub(crate) trait ContextProject {     fn to_provider_messages(&self, view: &ContextView) -> Vec<ProviderMessage>; }`
+压缩。三个时机各问一次：用量校准后要不要排一次压缩、装配出口有没有压不动的警告、模型报超窗后怎么就地恢复。判据与手段都在实现里。
 
-现在散在 context/assembly/composer.rs 与 metering/validate.rs。改法：合成一个实现，循环在每次调模型前调它。业务自定义的角色（子 agent 汇报、系统提示）在这里翻译，引擎不认识这些角色。
+工具面。每步问一次：这个角色该拿哪些工具。名单是业务给的，框架不认识任何工具名。
 
-三，工具执行。
+文案。框架要说任何一句模型看得见的话之前问一次。不给默认实现，一给默认值，那段话就变成事实上的产品文案。
 
-`ust pub(crate) trait ToolRunner {     async fn run(&self, calls: Vec<PendingToolCall>, session: SessionId) -> Vec<ToolCallOutcome>; }`
+存储。产物超预算时问「存哪」，编辑前问「快照存哪」。目录布局、文件名、怎么写，全在实现里。
 
-现在循环直接调 execute_tools，而它认识 AgentToolSet、Clearance、ToolContext。改法：	ool_gate 实现这个 trait，循环只收 Arc<dyn ToolRunner></dyn>。权限门仍在实现里，循环拿不到工具本体。
+环境探针。装配环境段时问：仓库根在哪、目录叫什么、git 什么状态。跑 git 是业务的 手艺，框架不认识 git。
 
-四，事件出口。
+后台作业。有活要放后台时问「怎么起」；登记、落定、输出、通知、交接由框架管，起法由实现给。
 
-`ust pub(crate) trait EventSink {     fn emit(&self, update: AgentUpdate); }`
+不进框架的两样：
 
-现在循环直接 event_tx.send。改法：收一个 sink，AgentEventStream 实现它。序号、环形缓冲、续传水位全在实现里，循环只管发。
+- 权限。工具执行的实现里过权限引擎，拿到放行凭据才构造工具上下文。循环既不认识引擎也不认识凭据
+- 账本。事件出口的实现里监听消息结束，由业务落盘。框架不写盘
 
-五，上下文变换（可选）。
+装配点在业务的会话装配处：把上面这些实现组装好交给循环。无界面运行给一组更瘦的实现（不落盘、不压缩、工具只读）。
 
-`ust pub(crate) trait ContextTransform {     fn transform(&self, view: &mut ContextView) -> Option<CompactionNotice>; }`
-
-现在压缩判据在 context::compaction::decide，循环每步调它。改法：ContextManager 实现这个 trait，循环在装配后调一次。不传就不压（headless 场景用得上）。
-
-不进引擎的两样怎么挂：
-
-- 权限。ToolRunner 的实现里过 PermissionEngine，拿 Clearance 才构造 ToolContext。循环既不认识引擎也不认识凭据
-- 账本。EventSink 的实现里监听 AgentUpdate::StepProgress 与 LoopEnd，由 sessions 落盘。引擎不写盘
-
-装配点在 sessions/session_deps.rs：把五个 Arc<dyn ...> 组装好交给循环。wem run 这条 headless 路径给一组更瘦的实现（不落盘、不压缩、工具只读）。
-
-动的顺序：
-
-1. 先抽 EventSink，最薄，纯搬家
-2. 再抽 ModelStream，把备选切换与重试留在实现里
-3. 抽 ToolRunner，这一刀最值钱，循环从此拿不到工具本体
-4. 抽 ContextProject 与 ContextTransform
-5. 第二个消费方（headless）出现时再拆 crate
-
-每步行为零变化，cargo test -p wem-agent 一条不改全过。
 
 ## 十一、示意图
 

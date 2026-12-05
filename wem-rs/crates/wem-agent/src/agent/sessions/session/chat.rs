@@ -8,17 +8,17 @@
 use std::sync::Arc;
 
 use crate::agent::events::AgentUpdate;
-use crate::agent::identity::MAIN_AGENT_ID;
 use crate::agent::inbox::QueuedInput;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::MessageSender;
+use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
 use crate::agent::ledger::InputCommand;
 use crate::agent::ledger::InputPersistFn;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery};
+use crate::agent::sessions::notice_bus::Notice;
 use crate::agent::sessions::types::StartChatError;
-use crate::agent::tasks::Notice;
 
 use super::state::Session;
 

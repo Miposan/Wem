@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
-use crate::agent::identity::MAIN_AGENT_ID;
 use crate::agent::ledger::MessageKind;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::config::AgentConfig;
+use crate::agent::sessions::MAIN_AGENT_ID;
 use tokio::sync::Mutex;
 
 use crate::agent::ledger::LedgerMessage;
 
-use crate::agent::event_stream::AgentEventStream;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
 use crate::agent::sessions::channels::SessionChannels;
+use crate::agent::tools::EventSink;
 
 use super::state::{AgentEntry, AgentTransition, Session};
 
@@ -165,6 +165,13 @@ impl Session {
         let agent_id = format!("sub-{}", uuid::Uuid::new_v4().simple());
         // 名字：规范化后必须在本会话内唯一（寻址按名字唯一匹配的前提）
         let name = normalize_agent_name(name.as_deref());
+        // 名字是寻址键：撞上主 agent 的 id 就等于给主 agent 造了个同名影子，
+        // 之后按名字找谁都不确定（工具侧同样先拒，这里是造人路径上的兜底）
+        if name == MAIN_AGENT_ID {
+            return Err(format!(
+                "名字「{name}」是主 agent 的 id，会把它顶掉；换一个名字"
+            ));
+        }
         if self.sub_agent_name_taken(&name).await {
             return Err(format!(
                 "名字「{name}」已被本会话另一个子 agent 占用，换一个"
@@ -199,9 +206,8 @@ impl Session {
             SpawnOrigin::Fresh => {
                 let mut config = main_runtime.lock().await.config.clone();
                 config.allowed_tools = narrow(config.allowed_tools)?;
-                config.system_prompt_override = Some(
-                    crate::agent::context::sub_agent_identity_section(MAIN_AGENT_ID, task),
-                );
+                config.system_prompt_override =
+                    Some(self.deps.prompt.sub_agent_identity(MAIN_AGENT_ID, task));
                 (config, vec![initial_message.clone()], None)
             }
             // 复制：全量继承调用方此刻的上下文——不裁历史、不重排、不换前缀
@@ -209,9 +215,8 @@ impl Session {
             SpawnOrigin::Copy => {
                 let mut cp = main_runtime.lock().await.checkpoint().await;
                 cp.config.allowed_tools = narrow(cp.config.allowed_tools)?;
-                cp.config.system_prompt_override = Some(
-                    crate::agent::context::sub_agent_copy_identity_section(MAIN_AGENT_ID, task),
-                );
+                cp.config.system_prompt_override =
+                    Some(self.deps.prompt.copy_identity(MAIN_AGENT_ID, task));
                 let mut context = cp.context.clone();
                 context.push(initial_message.clone());
                 (cp.config.clone(), context, Some(cp))
@@ -224,10 +229,13 @@ impl Session {
                 cp.parent = MAIN_AGENT_ID.to_string();
                 cp.context = initial_context.clone();
                 let deps = self.deps.runtime_deps(
-                    event_tx.clone(),
+                    Arc::new(event_tx.clone()),
                     self.deps.sub_persist_fn(agent_id.clone()),
                     self.deps.sub_input_persist_fn(agent_id.clone()),
                     self.execution.clone(),
+                    self.artifacts.clone(),
+                    self.snapshots.clone(),
+                    self.session_cancel.clone(),
                 );
                 Arc::new(Mutex::new(AgentRuntime::from_checkpoint(
                     cp,
@@ -241,7 +249,7 @@ impl Session {
                     agent_id.clone(),
                     config.clone(),
                     initial_context.clone(),
-                    event_tx.clone(),
+                    Arc::new(event_tx.clone()),
                 )
                 .await,
             )),
@@ -303,13 +311,16 @@ impl Session {
         agent_id: String,
         config: AgentConfig,
         initial_context: Vec<LedgerMessage>,
-        event_tx: AgentEventStream,
+        sink: Arc<dyn EventSink>,
     ) -> AgentRuntime {
         let deps = self.deps.runtime_deps(
-            event_tx,
+            sink,
             self.deps.sub_persist_fn(agent_id.clone()),
             self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
+            self.artifacts.clone(),
+            self.snapshots.clone(),
+            self.session_cancel.clone(),
         );
         // 权限继承：运行时规则（审批沉淀）随主 agent 走，子 agent 与主共用同一引擎
         let permission = self.runtime().lock().await.permission.clone();
@@ -408,16 +419,16 @@ impl Session {
         self.signal_metadata();
         if let Some(reason) = unreported_failure {
             let name = self.agent_label(agent_id).await;
-            self.execution
-                .tasks
-                .notify(crate::agent::tasks::Notice::sub_agent_report(
+            self.inbox.notify(
+                crate::agent::sessions::notice_bus::Notice::sub_agent_report(
                     agent_id,
                     name,
                     format!(
                         "子 agent run 失败，任务未完成：{reason}\n它已回待机；需要的话用 \
                      send_to_sub_agent 唤醒它继续，或 release_agent 释放。"
                     ),
-                ));
+                ),
+            );
         }
     }
 
@@ -531,7 +542,6 @@ impl Session {
         // 还在跑的后台命令——不留孤儿进程（进程的 OS 生命周期
         // 不比 agent 的会话生命周期长）
         let owned: Vec<_> = self
-            .execution
             .tasks
             .list()
             .into_iter()
@@ -571,10 +581,13 @@ impl Session {
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let sub_tx = self.new_member_stream(&agent_id);
         let deps = self.deps.runtime_deps(
-            sub_tx.clone(),
+            Arc::new(sub_tx.clone()),
             self.deps.sub_persist_fn(agent_id.clone()),
             self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
+            self.artifacts.clone(),
+            self.snapshots.clone(),
+            self.session_cancel.clone(),
         );
         // fork 与 spawn 共用主 agent 那一个权限引擎（构造时交出，不是构造后覆盖）
         let runtime = Arc::new(Mutex::new(AgentRuntime::from_checkpoint(
@@ -669,7 +682,6 @@ impl Session {
             // 有后台任务在跑就不是「真空闲」：休眠会销毁 runtime，而任务完成
             // 通知还要送到它这里——先等任务收束，下一轮扫描再看
             if self
-                .execution
                 .tasks
                 .list()
                 .iter()
@@ -722,7 +734,7 @@ impl Session {
     ) -> Result<(), String> {
         self.deliver_to_sub_agent(
             agent_id,
-            crate::agent::tasks::Notice::user(text.to_string()),
+            crate::agent::sessions::notice_bus::Notice::user(text.to_string()),
         )
         .await
     }
@@ -730,7 +742,7 @@ impl Session {
     pub(crate) async fn deliver_to_sub_agent(
         self: &Arc<Self>,
         agent_id: &str,
-        notice: crate::agent::tasks::Notice,
+        notice: crate::agent::sessions::notice_bus::Notice,
     ) -> Result<(), String> {
         let run_lease = self
             .work_lease()
@@ -796,8 +808,13 @@ impl Session {
                 .ok_or_else(|| format!("子 Agent {agent_id} 缺少当前配置"))?;
             let viewed = history.effective_messages()?;
             let runtime = Arc::new(Mutex::new(
-                self.build_sub_runtime(agent_id.clone(), config, viewed, entry.event_tx.clone())
-                    .await,
+                self.build_sub_runtime(
+                    agent_id.clone(),
+                    config,
+                    viewed,
+                    Arc::new(entry.event_tx.clone()),
+                )
+                .await,
             ));
             let outcome = AgentRuntime::deliver(
                 &runtime,
@@ -865,13 +882,13 @@ impl Session {
             return Err("会话正在关闭，消息未送达".to_string());
         };
         let name = self.agent_label(&agent_id).await;
-        self.execution
-            .tasks
-            .notify(crate::agent::tasks::Notice::sub_agent_report(
+        self.inbox.notify(
+            crate::agent::sessions::notice_bus::Notice::sub_agent_report(
                 &agent_id,
                 name,
                 text.to_string(),
-            ));
+            ),
+        );
         runtime.lock().await.mark_sent_to_main();
         Ok(())
     }

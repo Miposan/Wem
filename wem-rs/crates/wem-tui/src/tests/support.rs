@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use wem_agent::agent::hooks::HookEngine;
+use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;

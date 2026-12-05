@@ -3,11 +3,10 @@
 //! 变化的理由：可调的旋钮会变（模型、思考档位、可选来源）；落库纪律不变——
 //! 运行时锁只包住「读旧值 + 写新值」，持久层 IO 在锁外，失败再取锁回滚。
 
-use crate::agent::identity::{AgentKind, MAIN_AGENT_ID};
 use crate::agent::runtime::config::AgentConfig;
+use crate::agent::sessions::MAIN_AGENT_ID;
+use crate::agent::tools::ToolSurface;
 use crate::repo::agent_repo::main_agent_key;
-
-use crate::agent::tools::ToolRole;
 
 use super::state::Session;
 
@@ -167,13 +166,9 @@ impl Session {
         // 锁纪律（同 agent_snapshot / clear_conversation）：rt 锁内只取快照，
         // cm 锁单独拿——压缩在 cm 锁内跨网络 await（最长 120s），嵌套持 rt 锁
         // 等 cm 会把 deliver / abort / 通知注入一起拖住
-        let (role, old_config, context_manager) = {
+        let (kind, old_config, context_manager) = {
             let rt = runtime.lock().await;
-            let role = match rt.kind {
-                AgentKind::Main => ToolRole::Main,
-                AgentKind::Sub => ToolRole::SubAgent,
-            };
-            (role, rt.config.clone(), rt.context_manager.clone())
+            (rt.kind, rt.config.clone(), rt.context_manager.clone())
         };
         let mut new_config = old_config.clone();
         new_config
@@ -193,9 +188,19 @@ impl Session {
         };
 
         // surface 解析与校验都在锁外
+        let old_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+            kind,
+            &old_config.allowed_tools,
+            &self.deps.tools,
+        );
+        let new_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+            kind,
+            &new_config.allowed_tools,
+            &self.deps.tools,
+        );
         let current_surface = crate::agent::tools::AgentToolSet::resolve(
             &self.deps.tools,
-            role,
+            &old_names,
             &old_config.allowed_tools,
             &old_config.enabled_sources,
             old_budget,
@@ -216,7 +221,7 @@ impl Session {
 
         let next_surface = crate::agent::tools::AgentToolSet::resolve(
             &self.deps.tools,
-            role,
+            &new_names,
             &new_config.allowed_tools,
             &new_config.enabled_sources,
             new_budget,
@@ -366,7 +371,7 @@ mod tests {
             SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
+            crate::agent::hook::HookEngine::new(Vec::new()),
         );
         let id = mgr
             .create_session(AgentConfig::default())

@@ -14,8 +14,8 @@ use futures::{StreamExt, stream};
 
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_provider::{
-    GenerationEvent, GenerationEventStream, ModelRegistry, Provider, ProviderConfig, ProviderError,
-    Usage,
+    GenerationEvent, GenerationEventStream, GenerationStream, ModelRegistry, Provider,
+    ProviderConfig, ProviderError, Usage,
 };
 
 // ─── 测试隔离 ─────────────────────────────────────────────────
@@ -91,7 +91,7 @@ impl Provider for MockProvider {
         _system: &str,
         messages: &[wem_provider::ProviderMessage],
         _tools: &[wem_provider::ToolDef],
-    ) -> Result<GenerationEventStream, ProviderError> {
+    ) -> Result<GenerationStream, ProviderError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
         let done = || {
@@ -103,13 +103,13 @@ impl Provider for MockProvider {
                 },
             })
         };
-        match step {
-            Some(Step::Fail(e)) => Err(e),
-            Some(Step::Text(t)) => Ok(Box::pin(stream::iter(vec![
+        let stream: GenerationEventStream = match step {
+            Some(Step::Fail(e)) => return Err(e),
+            Some(Step::Text(t)) => Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::TextDelta { text: t }),
                 done(),
-            ]))),
-            Some(Step::ToolCall { name, args }) => Ok(Box::pin(stream::iter(vec![
+            ])),
+            Some(Step::ToolCall { name, args }) => Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::ToolCallBegin {
                     id: "call-1".into(),
                     name,
@@ -120,8 +120,8 @@ impl Provider for MockProvider {
                 }),
                 Ok(GenerationEvent::ToolCallEnd { id: String::new() }),
                 done(),
-            ]))),
-            Some(Step::ToolCallRaw { name, args_json }) => Ok(Box::pin(stream::iter(vec![
+            ])),
+            Some(Step::ToolCallRaw { name, args_json }) => Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::ToolCallBegin {
                     id: "call-1".into(),
                     name,
@@ -132,12 +132,12 @@ impl Provider for MockProvider {
                 }),
                 Ok(GenerationEvent::ToolCallEnd { id: String::new() }),
                 done(),
-            ]))),
-            Some(Step::BrokenStream(t)) => Ok(Box::pin(stream::iter(vec![
+            ])),
+            Some(Step::BrokenStream(t)) => Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::TextDelta { text: t }),
                 Err(ProviderError::StreamParse("connection reset".into())),
-            ]))),
-            Some(Step::Sleep(delay, t)) => Ok(Box::pin(
+            ])),
+            Some(Step::Sleep(delay, t)) => Box::pin(
                 stream::once(async move {
                     tokio::time::sleep(delay).await;
                     t
@@ -145,10 +145,11 @@ impl Provider for MockProvider {
                 .flat_map(move |text| {
                     stream::iter(vec![Ok(GenerationEvent::TextDelta { text }), done()])
                 }),
-            )),
+            ),
             // 脚本耗尽：安静收尾（模型不再调用工具）
-            None => Ok(Box::pin(stream::iter(vec![done()]))),
-        }
+            None => Box::pin(stream::iter(vec![done()])),
+        };
+        Ok(GenerationStream::new(stream))
     }
 
     async fn complete_generation(
@@ -206,7 +207,7 @@ fn build_hub_with_models(
     .expect("装配测试用的模型登记表");
     let db = wem_agent::repo::init_memory_db();
     let tools = wem_agent::agent::tools::ToolRegistry::new();
-    let hooks = wem_agent::agent::hooks::HookEngine::new(vec![]);
+    let hooks = wem_agent::agent::hook::HookEngine::new(vec![]);
     Arc::new(SessionRegistry::with_db(
         db,
         SessionRegistryConfig {
@@ -467,6 +468,12 @@ async fn failed_sub_agent_notifies_main() {
         .spawn_sub_agent("review the repo", None, Some("评审".into()))
         .await
         .expect("spawn sub agent");
+    // 名字是寻址键：撞上主 agent 的 id 时，造人路径直接拒（不留同名影子）
+    let error = session
+        .spawn_sub_agent("shadow", None, Some("main".into()))
+        .await
+        .expect_err("名字不能撞主 agent");
+    assert!(error.contains("主 agent"), "{error}");
 
     let mut saw_failure_notice = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

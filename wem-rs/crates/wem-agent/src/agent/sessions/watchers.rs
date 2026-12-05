@@ -61,7 +61,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use crate::agent::hooks::HookEngine;
+    use crate::agent::hook::HookEngine;
     use crate::agent::runtime::AgentRunState;
     use crate::agent::runtime::config::AgentConfig;
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};

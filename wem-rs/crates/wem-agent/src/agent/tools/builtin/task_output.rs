@@ -6,11 +6,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::agent::shell::TerminalCleaner;
-use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
+use crate::agent::tools::{
+    Tool, ToolContext, ToolContextCapabilities, ToolResult, parse_tool_args, schema_for,
+};
 
 pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
-        crate::agent::source_id::SourceId::builtin("tasks"),
+        crate::agent::tool_source::ToolSource::builtin("tasks"),
         std::sync::Arc::new(TaskOutput::default()),
     );
 }
@@ -141,8 +143,7 @@ impl TaskOutput {
         ctx: &ToolContext,
     ) -> Result<String, String> {
         let Some(task) = ctx
-            .resources
-            .tasks
+            .tasks()
             .clone()
             .find_for_agent(&ctx.ident.agent_id, task_id)
         else {

@@ -7,7 +7,7 @@
 //! 可能要用到的字段时，这里先编译不过，逼着决定要不要跟着读。
 
 use wem_agent::agent::context::{ContextLimits, ContextPolicy};
-use wem_agent::agent::hooks::{HookConfig, HookEvent};
+use wem_agent::agent::hook::{HookConfig, HookEvent};
 use wem_agent::agent::settings::AgentSettings;
 use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
@@ -38,6 +38,7 @@ pub(crate) fn agent_settings(s: &settings::AgentSettings) -> AgentSettings {
         fallback_model: _,
         budget_tokens: _,
         mcp_servers: _,
+        profile: _,
     } = s;
     AgentSettings {
         default_model: default_model.clone(),

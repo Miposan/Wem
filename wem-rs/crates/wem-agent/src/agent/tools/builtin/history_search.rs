@@ -87,7 +87,7 @@ impl Tool for HistorySearch {
         let context = args.context.unwrap_or(DEFAULT_CONTEXT).min(MAX_CONTEXT);
 
         let hits = match ctx.resources.history.search(HistoryQuery {
-            session_id: ctx.ident.session_id.clone(),
+            scope_id: ctx.ident.scope_id.clone(),
             agent_id: ctx.ident.agent_id.clone(),
             query: query.to_string(),
             limit,
@@ -232,7 +232,7 @@ fn head_clip(text: &str, max_chars: usize) -> String {
 
 pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
-        crate::agent::source_id::SourceId::builtin("history"),
+        crate::agent::tool_source::ToolSource::builtin("history"),
         std::sync::Arc::new(HistorySearch),
     );
 }
@@ -245,13 +245,13 @@ mod tests {
 
     /// 记下调用自己的会话：检索必须按上下文里的会话路由，不能写死或串到别的会话
     struct FixedHistory {
-        session_id: String,
+        scope_id: String,
     }
 
     impl HistoryQuerySource for FixedHistory {
         fn search(&self, query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
             assert_eq!(query.agent_id, "main");
-            assert_eq!(query.session_id, self.session_id);
+            assert_eq!(query.scope_id, self.scope_id);
             assert_eq!(query.query, "decision");
             assert_eq!(query.context, 1);
             Ok(vec![HistorySearchHit {
@@ -277,8 +277,8 @@ mod tests {
     #[tokio::test]
     async fn history_search_returns_sequence_and_context() {
         let (_work_dir, mut ctx) = crate::tests::test_ctx_in_temp_dir();
-        let session_id = ctx.ident.session_id.clone();
-        ctx.resources.history = Arc::new(FixedHistory { session_id });
+        let scope_id = ctx.ident.scope_id.clone();
+        ctx.resources.history = Arc::new(FixedHistory { scope_id });
         let result = HistorySearch
             .execute(serde_json::json!({"query": "decision", "context": 1}), &ctx)
             .await;

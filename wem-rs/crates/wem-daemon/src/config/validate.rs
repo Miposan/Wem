@@ -4,7 +4,8 @@
 //! 被拦下（写进文件后连接时才炸，用户只看得到「连不上」），而形状本身（哪些字段
 //! 可以写）才是两端共享的，在 wem_protocol::settings。
 
-use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig};
+use wem_agent::agent::tools::ToolRegistry;
+use wem_protocol::settings::{MASKED_KEY_PREFIX, McpServerConfig, ProfileTable};
 
 /// 每条规则挡什么写在它的报错文案里，用户看得见的那一份才是唯一的一份。
 pub(crate) fn validate_mcp_servers(servers: &[McpServerConfig]) -> Result<(), String> {
@@ -108,9 +109,71 @@ pub(crate) fn is_masked_key(key: &str) -> bool {
     key.starts_with(MASKED_KEY_PREFIX)
 }
 
+// ─── 档 ─────────────────────────────────────────────────────────
+
+/// 档表校验：越界与未知名当场拒，文案点名「哪个档、哪个字段、允许范围」。
+/// 只查形状与注册表可见性，不决定任何运行行为（装配在读档的那一步）
+pub(crate) fn validate_profiles(
+    table: &ProfileTable,
+    registry: &ToolRegistry,
+) -> Result<(), String> {
+    for (name, profile) in table.iter() {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("profile 的档名不能为空".to_string());
+        }
+        if let Some(threshold) = profile.compact_threshold
+            && !(0.5..=0.95).contains(&threshold)
+        {
+            return Err(format!(
+                "profile「{name}」的 compact_threshold={threshold} 越界：允许 0.5–0.95"
+            ));
+        }
+        for (field, value) in [
+            ("max_tool_concurrency", profile.max_tool_concurrency),
+            ("sub_agent_concurrency", profile.sub_agent_concurrency),
+        ] {
+            if let Some(value) = value
+                && !(1..=32).contains(&value)
+            {
+                return Err(format!(
+                    "profile「{name}」的 {field}={value} 越界：允许 1–32"
+                ));
+            }
+        }
+        // 0 会让热区归零、压缩退化成每步都压：「没有」不该写成 0，所以 0 必拒
+        if let Some(floor) = profile.hot_window_floor_tokens
+            && !(1_000..=100_000).contains(&floor)
+        {
+            return Err(format!(
+                "profile「{name}」的 hot_window_floor_tokens={floor} 越界：允许 1000–100000（0 会让热区归零、压缩退化成每步都压）"
+            ));
+        }
+        if let Some(tools) = &profile.tools {
+            for tool in tools {
+                if registry.canonicalize_names(&[tool.clone()]).is_empty() {
+                    return Err(format!(
+                        "profile「{name}」的 tools 里「{tool}」不在注册表：必须是已注册的工具名（别名也算）"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{McpServerConfig, validate_mcp_servers};
+    use super::{McpServerConfig, validate_mcp_servers, validate_profiles};
+    use wem_agent::agent::tools::ToolRegistry;
+    use wem_protocol::settings::ProfileTable;
+
+    /// 装配后的注册表：内置工具按会话装配的方式注册进来
+    fn tool_registry() -> ToolRegistry {
+        let registry = ToolRegistry::new();
+        wem_agent::agent::tools::builtin::register(&registry);
+        registry
+    }
 
     fn server(json: serde_json::Value) -> McpServerConfig {
         serde_json::from_value(json).expect("parse one mcp server")
@@ -208,5 +271,66 @@ mod tests {
         ];
         let error = validate_mcp_servers(&duplicated).expect_err("同名必须被拒");
         assert!(error.contains("重名: dup"), "{error}");
+    }
+
+    /// 空档表 = 全部走代码里的常量：校验通过，行为不变
+    #[test]
+    fn empty_profile_table_passes() {
+        let registry = tool_registry();
+        assert_eq!(
+            validate_profiles(&ProfileTable::default(), &registry),
+            Ok(())
+        );
+    }
+
+    /// 越界的报错要点名「档名 + 字段 + 允许范围」
+    #[test]
+    fn out_of_range_profile_fields_are_rejected_by_name() {
+        let registry = tool_registry();
+        let table: ProfileTable = serde_json::from_value(serde_json::json!({
+            "lax": { "compact_threshold": 0.99, "max_tool_concurrency": 0, "sub_agent_concurrency": 64 }
+        }))
+        .expect("parse profiles");
+        let error = validate_profiles(&table, &registry).expect_err("越界必须拒");
+        assert!(error.contains("lax"), "{error}");
+        assert!(error.contains("compact_threshold"), "{error}");
+        assert!(error.contains("0.5–0.95"), "{error}");
+    }
+
+    /// 工具名必须在注册表里（别名也算）：写错名字当场点名
+    #[test]
+    fn unknown_tool_names_are_rejected_by_name() {
+        let registry = tool_registry();
+        let table: ProfileTable = serde_json::from_value(serde_json::json!({
+            "reviewer": { "tools": ["read_file", "nope"] }
+        }))
+        .expect("parse profiles");
+        let error = validate_profiles(&table, &registry).expect_err("未知名必须拒");
+        assert!(
+            error.contains("reviewer") && error.contains("nope"),
+            "{error}"
+        );
+    }
+
+    /// 重名在反序列化时就报错：serde 的 map 默认后者覆盖，静默覆盖比重名难查
+    #[test]
+    fn duplicate_profile_names_fail_to_parse() {
+        let error =
+            serde_json::from_str::<ProfileTable>(r#"{"a": {}, "a": {}}"#).expect_err("重名必须拒");
+        assert!(error.to_string().contains("a"), "{error}");
+    }
+
+    /// 热区下限为 0 必须拒：热区归零 = 压缩退化成每步都压（「没有」不该写成 0）
+    #[test]
+    fn zero_hot_window_floor_is_rejected() {
+        let registry = tool_registry();
+        let table: ProfileTable = serde_json::from_value(serde_json::json!({
+            "tight": { "hot_window_floor_tokens": 0 }
+        }))
+        .expect("parse profiles");
+        let error = validate_profiles(&table, &registry).expect_err("0 必须拒");
+        assert!(error.contains("tight"), "{error}");
+        assert!(error.contains("hot_window_floor_tokens"), "{error}");
+        assert!(error.contains("1000–100000"), "{error}");
     }
 }

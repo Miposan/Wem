@@ -23,9 +23,11 @@ use async_trait::async_trait;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::agent::shell::{self, TerminalCleaner};
-use crate::agent::tasks::registry::{TaskOutputSource, TaskStop};
-use crate::agent::tasks::{TaskFailureReason, TaskKind, TaskSpawn, TaskStatus};
-use crate::agent::tools::ToolContext;
+use crate::agent::tools::{ToolContext, ToolContextCapabilities};
+use wem_agent_core::agent::background::{
+    BackgroundFailureReason, BackgroundKind, BackgroundOutputSource, BackgroundSpawn,
+    BackgroundStatus, BackgroundStop,
+};
 
 /// 进程退出后给读线程的收尾窗口。关闭 ConPTY 主端会触发 EOF；即使平台
 /// 没有及时唤醒阻塞中的读，也只能截断这次快照，不能让任务永久停在 Running。
@@ -145,26 +147,27 @@ async fn start(request: &PtyRequest, ctx: &ToolContext) -> Result<Session, PtyUn
         killer: Mutex::new(child.clone_killer()),
         cancelled: AtomicBool::new(false),
     });
-    let guard = ctx.resources.tasks.clone().spawn(TaskSpawn {
+    let guard = ctx.tasks().clone().spawn(BackgroundSpawn {
         agent_id: ctx.ident.agent_id.clone(),
-        kind: TaskKind::background_command(),
+        kind: BackgroundKind::background_command(),
         summary: format!("pty: {}", request.command),
         output: Some({
             let stream = output.clone();
             Arc::new(move |_id: &str| {
                 Arc::new(PtyOutput {
                     stream: stream.clone(),
-                }) as Arc<dyn TaskOutputSource>
+                }) as Arc<dyn BackgroundOutputSource>
             })
         }),
-        stop: Some(stop.clone() as Arc<dyn TaskStop>),
+        stop: Some(stop.clone() as Arc<dyn BackgroundStop>),
+        deadline: None,
     });
     let task_id = guard.id.clone();
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     let inputs = request.inputs.clone();
     let command = request.command.clone();
     let stream = output.clone();
-    let registry = ctx.resources.tasks.clone();
+    let registry = ctx.tasks().clone();
     let worker_task_id = task_id.clone();
     let thread_task_id = task_id.clone();
     let thread_stop = stop.clone();
@@ -238,7 +241,7 @@ async fn start(request: &PtyRequest, ctx: &ToolContext) -> Result<Session, PtyUn
 
             if thread_stop.is_cancelled() {
                 done_tx.send(Completion::Cancelled).ok();
-                guard.settle(TaskStatus::Cancelled);
+                guard.settle(BackgroundStatus::Cancelled);
                 return;
             }
 
@@ -251,7 +254,7 @@ async fn start(request: &PtyRequest, ctx: &ToolContext) -> Result<Session, PtyUn
                             exit,
                             output: output.clone(),
                         },
-                        TaskStatus::Done { exit },
+                        BackgroundStatus::Done { exit },
                         completion_notice(&command, exit, &output),
                     )
                 }
@@ -262,7 +265,7 @@ async fn start(request: &PtyRequest, ctx: &ToolContext) -> Result<Session, PtyUn
                             reason: reason.clone(),
                             output: output.clone(),
                         },
-                        TaskStatus::Failed(TaskFailureReason::command(reason.clone())),
+                        BackgroundStatus::Failed(BackgroundFailureReason::command(reason.clone())),
                         format!("Background task failed (pty): {command}\n\nReason:\n{reason}"),
                     )
                 }
@@ -373,7 +376,7 @@ struct PtyOutput {
 }
 
 #[async_trait]
-impl TaskOutputSource for PtyOutput {
+impl BackgroundOutputSource for PtyOutput {
     async fn read(&self, offset: Option<usize>) -> Option<String> {
         let text = {
             let terminal = self
@@ -410,7 +413,7 @@ impl PtyStop {
 }
 
 #[async_trait]
-impl TaskStop for PtyStop {
+impl BackgroundStop for PtyStop {
     async fn stop(&self) -> bool {
         self.cancelled.store(true, Ordering::Release);
         let mut killer = self

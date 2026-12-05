@@ -1,12 +1,22 @@
-//! 工具域测试共用设施（仅测试编译）
+//! 会话层测试共用设施（仅测试编译）
 //!
-//! 最小 ToolContext 的构造只此一份——各工具测试不必各自复制，
-//! 复制出来的会随 ToolContext 字段演进各自腐烂。
+//! 工具夹具（最小 ToolContext、假 MCP 来源）随具体工具一起来到会话层；
+//! 内核的测试替身（ScriptedProvider、NoCompaction）留在 wem-agent-core。
 
 use std::sync::Arc;
 
-use crate::agent::runtime::ExecutionResources;
-use crate::agent::tools::context::{ToolContext, ToolEnv, ToolIdent, ToolResources};
+use wem_agent_core::agent::question::{Question, QuestionReply, QuestionResolution};
+use wem_agent_core::agent::runtime::ExecutionResources;
+use wem_agent_core::agent::tools::{
+    AskSink, EventSink, HistoryQuery, HistoryQuerySource, HistorySearchHit, Tool, ToolContext,
+    ToolEnv, ToolIdent, ToolRegistry, ToolResources, ToolResult,
+};
+
+use wem_agent_core::agent::background::BackgroundRegistry;
+
+use crate::agent::process::ProcessExecutor;
+use crate::agent::sessions::notice_bus::NoticeBus;
+use crate::agent::tools::ToolCapabilities;
 
 // ─── 数据根隔离 ──────────────────────────────────────────────
 
@@ -46,15 +56,55 @@ pub(crate) fn unique_session_id(label: &str) -> String {
     format!("{label}-{}", uuid::Uuid::new_v4().simple())
 }
 
+/// 会话级执行资源的测试装配：与 SessionDeps::session_execution 同一条路，
+/// 只是不落库（纯内存）
+pub(crate) fn test_execution(session_id: &str) -> Arc<ExecutionResources> {
+    let inbox = Arc::new(NoticeBus::new(session_id.to_string()));
+    let tasks = Arc::new(BackgroundRegistry::new(
+        Arc::new(|| {}),
+        inbox.clone(),
+        Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+    ));
+    let background = Arc::new(ProcessExecutor::new(
+        session_id.to_string(),
+        tasks.clone(),
+        None,
+    ));
+    let execution = Arc::new(ExecutionResources::new(
+        Arc::new(
+            wem_agent_core::agent::tools::file_tracker::FileReadTracker::persistent(Arc::new(
+                crate::agent::sessions::fingerprint_store::FileFingerprintStore::at_data_root(),
+            )),
+        ),
+        tasks.clone(),
+        Arc::new(ToolCapabilities {
+            background: background.clone(),
+            tasks: tasks.clone(),
+            inbox: inbox.clone(),
+        }),
+    ));
+    execution
+}
+
 // ─── 上下文与工具 ────────────────────────────────────────────
 
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
-/// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
+/// progress 出口指向无人订阅的事件流（工具回报进度是安全空操作）。
+/// 注册表按装配的样子补齐内置工具——内省工具（source_list / source_get）
+/// 靠它看到来源
 pub(crate) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
-    test_ctx_with(
-        working_dir,
-        Arc::new(crate::agent::tools::ToolRegistry::new()),
-    )
+    let sources = Arc::new(ToolRegistry::new());
+    crate::agent::tools::builtin::register(&sources);
+    test_ctx_with(working_dir, sources)
+}
+
+/// 把一份现成的上下文改绑到另一个会话 id：ident 与产物存储一起换，
+/// 等价于「用新 id 构造」。只改 ident 不改存储，落盘会进原会话的目录
+pub(crate) fn rebind_scope(ctx: &mut ToolContext, session_id: impl Into<String>) {
+    let session_id = session_id.into();
+    ctx.artifacts =
+        Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&session_id));
+    ctx.ident.scope_id = session_id;
 }
 
 /// 独占工作目录里的上下文：目录随返回值交给调用方，必须绑到变量上活到用例
@@ -68,18 +118,16 @@ pub(crate) fn test_ctx_in_temp_dir() -> (tempfile::TempDir, ToolContext) {
 /// 指定工具箱的上下文：要断言目录里出现某个来源（今天可选来源只剩 MCP）时用
 pub(crate) fn test_ctx_with(
     working_dir: &std::path::Path,
-    sources: Arc<crate::agent::tools::ToolRegistry>,
+    sources: Arc<ToolRegistry>,
 ) -> ToolContext {
     // 上下文里挂着落盘的工具产物与会写穿的文件追踪器，两个都落在数据根下
     init_test_data_root();
     let session_id = unique_session_id("test");
-    let progress = crate::agent::event_stream::AgentEventStream::new(session_id.clone(), "main");
-    let (roster_tx, _) = tokio::sync::broadcast::channel(1);
-    let execution = Arc::new(ExecutionResources::for_session(
-        None,
+    let progress: Arc<dyn EventSink> = Arc::new(crate::agent::event_stream::AgentEventStream::new(
         session_id.clone(),
-        roster_tx,
+        "main",
     ));
+    let execution = test_execution(&session_id);
     let visible_sources: std::collections::HashSet<String> = sources
         .source_ids()
         .into_iter()
@@ -90,16 +138,18 @@ pub(crate) fn test_ctx_with(
         .filter(|source| crate::agent::tools::is_core_source(source))
         .cloned()
         .collect();
+    let artifacts =
+        Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&session_id));
     ToolContext {
         ident: ToolIdent {
             call_id: "test-call".to_string(),
-            session_id,
+            scope_id: session_id,
             agent_id: "main".to_string(),
         },
         env: ToolEnv {
             working_dir: working_dir.to_path_buf(),
             cancel: tokio_util::sync::CancellationToken::new(),
-            session_cancel: tokio_util::sync::CancellationToken::new(),
+            scope_cancel: tokio_util::sync::CancellationToken::new(),
             context_used: 0,
             context_max: 0,
         },
@@ -109,31 +159,27 @@ pub(crate) fn test_ctx_with(
             visible_sources: Arc::new(visible_sources),
             active_sources: Arc::new(active_sources),
             deferred_sources: Arc::new(Default::default()),
-            background: execution.background.clone(),
-            tasks: execution.tasks.clone(),
             file_tracker: execution.file_tracker.clone(),
             // 默认按「放弃」返回；需要断言回答的测试自行替换（见 ask_user 测试）
             ask: Arc::new(NoAnswer),
             // 默认不落快照（测试不触碰真实数据目录）
             snapshot: Arc::new(|_| {}),
         },
+        capabilities: execution.capabilities.clone(),
+        artifacts,
         progress,
         // 单元测试直接驱动工具本体（不经执行门），凭据走过测试专用通道
-        clearance: crate::agent::permission::Clearance::for_test(),
+        clearance: wem_agent_core::agent::permission::Clearance::for_test(),
     }
 }
 
 /// 装一个假的 MCP 来源（一个 operation）。可选来源的用例靠它：内核自带的
 /// 来源全是核心能力，可选来源只剩 MCP 这一种，没有内置的可选来源可借。
-pub(crate) fn install_optional_source(
-    reg: &crate::agent::tools::registry::ToolRegistry,
-    server: &str,
-    operation: &str,
-) {
+pub(crate) fn install_optional_source(reg: &ToolRegistry, server: &str, operation: &str) {
     struct Probe(String);
 
     #[async_trait::async_trait]
-    impl crate::agent::tools::interface::Tool for Probe {
+    impl Tool for Probe {
         fn name(&self) -> &str {
             &self.0
         }
@@ -143,19 +189,11 @@ pub(crate) fn install_optional_source(
         fn input_schema(&self) -> serde_json::Value {
             serde_json::json!({})
         }
-        fn summary(
-            &self,
-            _: &serde_json::Value,
-            _: &crate::agent::tools::result::ToolResult,
-        ) -> String {
+        fn summary(&self, _: &serde_json::Value, _: &ToolResult) -> String {
             "probe".into()
         }
-        async fn execute(
-            &self,
-            _: serde_json::Value,
-            _: &ToolContext,
-        ) -> crate::agent::tools::result::ToolResult {
-            crate::agent::tools::result::ToolResult::ok("ok")
+        async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> ToolResult {
+            ToolResult::ok("ok")
         }
     }
 
@@ -168,13 +206,12 @@ pub(crate) fn install_optional_source(
     .expect("fake MCP source registers");
 }
 
+// ─── 空替身 ──────────────────────────────────────────────────
+
 struct EmptyHistory;
 
-impl crate::agent::tools::context::HistoryQuerySource for EmptyHistory {
-    fn search(
-        &self,
-        _query: crate::agent::tools::context::HistoryQuery,
-    ) -> Result<Vec<crate::agent::tools::context::HistorySearchHit>, String> {
+impl HistoryQuerySource for EmptyHistory {
+    fn search(&self, _query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
         Ok(Vec::new())
     }
 }
@@ -183,15 +220,15 @@ impl crate::agent::tools::context::HistoryQuerySource for EmptyHistory {
 struct NoAnswer;
 
 #[async_trait::async_trait]
-impl crate::agent::tools::context::AskSink for NoAnswer {
+impl AskSink for NoAnswer {
     async fn ask(
         &self,
-        _questions: Vec<crate::agent::question::Question>,
+        _questions: Vec<Question>,
         _auto_resolution_ms: Option<u64>,
-    ) -> crate::agent::question::QuestionReply {
-        crate::agent::question::QuestionReply {
+    ) -> QuestionReply {
+        QuestionReply {
             answers: Vec::new(),
-            resolution: crate::agent::question::QuestionResolution::Dismissed,
+            resolution: QuestionResolution::Dismissed,
         }
     }
 }

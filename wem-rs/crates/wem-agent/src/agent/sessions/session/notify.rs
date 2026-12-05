@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use crate::agent::ledger::HistoryWrite;
-use crate::agent::tasks::Notice;
+use crate::agent::sessions::notice_bus::Notice;
 
 use super::state::Session;
 
@@ -20,11 +20,11 @@ impl Session {
     /// 都只影响那一条（deliver_one_notice 内部消化）。没有这层边界，一次
     /// 投递 panic 会无声杀死整个泵，之后所有完成通知都在总线上被丢弃
     pub(crate) fn start_task_notifications(self: &Arc<Self>) {
-        let tasks = self.execution.tasks.clone();
+        let inbox = self.inbox.clone();
         let cancel = self.task_notifications_cancel.clone();
         let session = Arc::downgrade(self);
         tokio::spawn(async move {
-            let Some(mut notices) = tasks.take_receiver().await else {
+            let Some(mut notices) = inbox.take_receiver().await else {
                 tracing::warn!("通知接收端已被取走：本会话将收不到任务完成通知");
                 return;
             };
@@ -106,7 +106,6 @@ impl Session {
             .await
             .ok_or_else(|| "会话正在关闭，不能终止任务".to_string())?;
         let row = self
-            .execution
             .tasks
             .find(task_id)
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
@@ -129,7 +128,6 @@ impl Session {
         offset: Option<usize>,
     ) -> Result<Option<String>, String> {
         let row = self
-            .execution
             .tasks
             .find(task_id)
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
@@ -147,8 +145,11 @@ impl Session {
     /// 状态位不进上下文，模型因此只知道「任务没了」，不知道为什么。
     /// 这条消息补上原因，让下一轮能自己决定要不要重跑。返回写入的任务数。
     pub fn note_tasks_interrupted_by_retirement(&self) -> usize {
-        let running = self.execution.tasks.running();
-        let Some(message) = crate::agent::tasks::interruption_notice(&running) else {
+        let running = self.tasks.running();
+        let Some(message) = crate::agent::sessions::notice_bus::interruption_notice(
+            &running,
+            self.deps.prompt.as_ref(),
+        ) else {
             return 0;
         };
         match self
@@ -190,11 +191,10 @@ mod tests {
 
         mgr.get_session(&first)
             .unwrap()
-            .execution
-            .tasks
+            .inbox
             // 系统提示来源：验证通知只被所属会话消费。到达信号是 InputQueued
             //（注入队列即发出）——SystemNotice 只留给不进队列的纯广播
-            .notify(crate::agent::tasks::Notice::system(
+            .notify(crate::agent::sessions::notice_bus::Notice::system(
                 None,
                 "first finished".into(),
             ));
@@ -235,15 +235,9 @@ mod tests {
             .expect("session event channel")
             .subscribe();
 
-        mgr.get_session(&id)
-            .unwrap()
-            .execution
-            .tasks
-            .notify(crate::agent::tasks::Notice::task(
-                "main",
-                "t1",
-                "build ok".into(),
-            ));
+        mgr.get_session(&id).unwrap().inbox.notify(
+            crate::agent::sessions::notice_bus::Notice::task("main", "t1", "build ok".into()),
+        );
 
         // 注入会起轮，状态机也会产生事件；只断言「没有对话流通知」——
         // 任务完成不该以 SystemNotice 的形式出现在对话区

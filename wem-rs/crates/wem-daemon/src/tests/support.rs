@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use wem_agent::agent::SessionRegistry;
-use wem_agent::agent::hooks::HookEngine;
+use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::tools::ToolRegistry;
 
 use crate::api::methods::{blocks, documents};

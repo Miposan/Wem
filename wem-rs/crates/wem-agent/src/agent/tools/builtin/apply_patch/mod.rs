@@ -10,5 +10,4 @@ mod exec;
 mod patch;
 mod tool;
 
-pub(crate) use patch::patch_targets;
 pub(crate) use tool::register;

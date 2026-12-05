@@ -25,7 +25,8 @@ use crate::message::ProviderMessage;
 use crate::usage::Usage;
 
 use crate::{
-    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
+    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
+    ProviderError, ToolDef,
 };
 
 /// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
@@ -278,8 +279,10 @@ impl Provider for ChatClient {
         system: &str,
         messages: &[ProviderMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationEventStream, ProviderError> {
-        self.stream_chat(system, messages, tools).await
+    ) -> Result<GenerationStream, ProviderError> {
+        Ok(GenerationStream::new(
+            self.stream_chat(system, messages, tools).await?,
+        ))
     }
 
     async fn complete_generation(

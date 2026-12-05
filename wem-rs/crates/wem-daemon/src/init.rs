@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use wem_agent::agent::hooks::HookEngine;
+use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
 use wem_agent::agent::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::repo::Db;
@@ -33,6 +33,11 @@ pub(crate) async fn init() -> DaemonContext {
 
     let model_registry = build_model_registry(&cfg);
     let tools = build_tools(&cfg);
+    // 启动即校验档：坏档不允许带着跑起来（写盘与热重载走 commit::apply 的同一份校验）
+    if let Err(error) = crate::config::validate::validate_profiles(&cfg.agent.profile, &tools) {
+        tracing::error!("配置 profile 段不合法：{error}");
+        std::process::exit(1);
+    }
     recover_interrupted_tasks(&db);
     let hub = build_runtime(&cfg, db.clone(), model_registry.clone(), tools);
     // 启动与配置热重载走同一个对齐入口：连不上的 server 记 warn 跳过

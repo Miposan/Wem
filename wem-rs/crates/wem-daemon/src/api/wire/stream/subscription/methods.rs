@@ -89,7 +89,7 @@ pub(crate) async fn session_subscribe(
     let Some(events) = state
         .daemon
         .session_manager
-        .subscribe_agent_events(session_id, wem_agent::agent::identity::MAIN_AGENT_ID)
+        .subscribe_agent_events(session_id, wem_agent::agent::sessions::MAIN_AGENT_ID)
         .await
     else {
         return Response::error(
@@ -110,7 +110,7 @@ pub(crate) async fn session_subscribe(
     let (watermark, replay, resumed) = resume_or_snapshot(
         &state.daemon.session_manager,
         session_id,
-        wem_agent::agent::identity::MAIN_AGENT_ID,
+        wem_agent::agent::sessions::MAIN_AGENT_ID,
         params.get("since"),
         &view.main_agent.stream_epoch,
         view.main_agent.last_seq,
@@ -131,7 +131,7 @@ pub(crate) async fn session_subscribe(
         .replace(
             format!(
                 "agent:{session_id}:{}",
-                wem_agent::agent::identity::MAIN_AGENT_ID
+                wem_agent::agent::sessions::MAIN_AGENT_ID
             ),
             events_token.clone(),
         )
@@ -148,7 +148,7 @@ pub(crate) async fn session_subscribe(
         watermark,
         replay,
         session_id.to_string(),
-        wem_agent::agent::identity::MAIN_AGENT_ID.to_string(),
+        wem_agent::agent::sessions::MAIN_AGENT_ID.to_string(),
         conn.sink.clone(),
         events_token,
     ));
@@ -176,7 +176,7 @@ pub(crate) async fn session_unsubscribe(id: Id, params: &Value, conn: &Connectio
         .subscriptions
         .cancel(&format!(
             "agent:{session_id}:{}",
-            wem_agent::agent::identity::MAIN_AGENT_ID
+            wem_agent::agent::sessions::MAIN_AGENT_ID
         ))
         .await;
     reply::success(

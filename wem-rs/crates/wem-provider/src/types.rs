@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
 use crate::endpoint::WireApi;
+use crate::generation_stream::GenerationStream;
 use crate::message::ProviderMessage;
 use crate::usage::Usage;
 
@@ -294,7 +295,7 @@ pub trait Provider: Send + Sync {
         system: &str,
         messages: &[ProviderMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationEventStream, ProviderError>;
+    ) -> Result<GenerationStream, ProviderError>;
 
     /// 一次性生成：等完整文本再返回。
     ///

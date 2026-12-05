@@ -65,7 +65,8 @@ pub(crate) async fn push_metadata(
 /// 流上的一条内核更新 → 线上的一帧：身份与序号原样带走，事件本体走 agent_event
 pub(crate) fn agent_stream_event(event: &SequencedUpdate) -> AgentStreamEvent {
     AgentStreamEvent {
-        session_id: event.session_id.clone(),
+        // 线上字段名照旧是 session_id；内核那头叫 scope_id（业务给的关联键）
+        session_id: event.scope_id.clone(),
         agent_id: event.agent_id.clone(),
         epoch: event.epoch.clone(),
         seq: event.seq,

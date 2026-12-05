@@ -21,6 +21,9 @@ pub(crate) fn apply(
     cfg: Arc<Config>,
 ) -> Result<wem_agent::agent::sessions::ReloadSummary, String> {
     let settings = super::kernel::agent_settings(&cfg.agent);
+    // 档的合法性在换运行时之前判：越界/未知名不让它进任何新会话
+    //（写盘路径与热重载共用这里，一次校验两条入口都覆盖）
+    super::validate::validate_profiles(&cfg.agent.profile, &state.session_manager.tool_registry())?;
     let summary = state.session_manager.reload_config(&settings)?;
     state
         .mcp_align

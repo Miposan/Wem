@@ -336,12 +336,15 @@ pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
 mod tests {
     use super::*;
     use crate::agent::tools::Tool;
+    use crate::agent::tools::ToolContextCapabilities;
 
     /// 命令只有一条工具：前缀与后台都在 shell_exec 上。工具名越少，
     /// 模型选择越少、请求前缀越稳。
     #[test]
     fn shell_tool_family_is_one_name() {
-        let names = crate::agent::tools::ToolRegistry::new().all_names();
+        let registry = crate::agent::tools::ToolRegistry::new();
+        crate::agent::tools::builtin::register(&registry);
+        let names = registry.all_names();
         assert!(names.iter().any(|name| name == "shell_exec"));
     }
 
@@ -417,10 +420,7 @@ mod tests {
             "错误应说明缺失字段: {out:?}"
         );
         assert!(
-            ctx.resources
-                .tasks
-                .list_for_agent(&ctx.ident.agent_id)
-                .is_empty(),
+            ctx.tasks().list_for_agent(&ctx.ident.agent_id).is_empty(),
             "缺 description 时不得启动任务"
         );
     }
@@ -430,7 +430,7 @@ mod tests {
     #[tokio::test]
     async fn quick_foreground_command_returns_without_duplicate_notice() {
         let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx.resources.tasks.take_receiver().await.unwrap();
+        let mut notices = ctx.inbox().take_receiver().await.unwrap();
         let command = if cfg!(target_os = "windows") {
             "Write-Output ok"
         } else {
@@ -450,7 +450,7 @@ mod tests {
         assert!(!out.is_error(), "{out:?}");
         assert!(out.content.contains("ok"), "{out:?}");
         assert!(notices.try_recv().is_err(), "等待期内完成不应再发通知");
-        let tasks = ctx.resources.tasks.list_for_agent(&ctx.ident.agent_id);
+        let tasks = ctx.tasks().list_for_agent(&ctx.ident.agent_id);
         assert!(tasks.is_empty(), "快速前台命令不应留下长任务登记行");
     }
 
@@ -459,12 +459,7 @@ mod tests {
     #[tokio::test]
     async fn backgrounded_command_notifies_after_waiter_gave_up() {
         let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx
-            .resources
-            .tasks
-            .take_receiver()
-            .await
-            .expect("通道未被取走");
+        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
         let command = if cfg!(target_os = "windows") {
             "Start-Sleep -Milliseconds 400; Write-Output done"
         } else {
@@ -519,12 +514,12 @@ mod tests {
 
         assert!(!out.is_error(), "{out:?}");
         assert!(out.content.contains("moved to background task"), "{out:?}");
-        let tasks = ctx.resources.tasks.list_for_agent(&ctx.ident.agent_id);
+        let tasks = ctx.tasks().list_for_agent(&ctx.ident.agent_id);
         assert_eq!(tasks.len(), 1, "自动转后台应复用同一个任务登记行");
         let task = &tasks[0];
         assert_eq!(
             task.kind,
-            crate::agent::tasks::TaskKind::background_command()
+            wem_agent_core::agent::background::BackgroundKind::background_command()
         );
         assert!(!task.status.is_terminal(), "长命令应继续运行");
 
@@ -538,12 +533,7 @@ mod tests {
     #[tokio::test]
     async fn background_task_reports_progress_on_its_own() {
         let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx
-            .resources
-            .tasks
-            .take_receiver()
-            .await
-            .expect("通道未被取走");
+        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
         // 一条真跑三秒的命令（纯 Start-Sleep 现在会被拒）：每拍吐一行，
         // 进度才有新增输出可报
         let command = if cfg!(target_os = "windows") {
@@ -597,8 +587,7 @@ mod tests {
 
         // 收尾：不必等满三秒
         let stop = ctx
-            .resources
-            .tasks
+            .tasks()
             .list_for_agent(&ctx.ident.agent_id)
             .first()
             .and_then(|task| task.stop.clone());
@@ -626,10 +615,7 @@ mod tests {
         assert!(out.content.contains("不要用 sleep 等任务"), "{out:?}");
         assert!(out.content.contains("timer"), "要指出 timer 工具: {out:?}");
         assert!(
-            ctx.resources
-                .tasks
-                .list_for_agent(&ctx.ident.agent_id)
-                .is_empty(),
+            ctx.tasks().list_for_agent(&ctx.ident.agent_id).is_empty(),
             "被拒的命令不得启动任务"
         );
     }
@@ -656,8 +642,7 @@ mod tests {
 
         // 收尾：真跑了的话别留后台进程
         let stop = ctx
-            .resources
-            .tasks
+            .tasks()
             .list_for_agent(&ctx.ident.agent_id)
             .first()
             .and_then(|task| task.stop.clone());
@@ -723,10 +708,7 @@ mod tests {
             "{out:?}"
         );
         assert!(
-            ctx.resources
-                .tasks
-                .list_for_agent(&ctx.ident.agent_id)
-                .is_empty(),
+            ctx.tasks().list_for_agent(&ctx.ident.agent_id).is_empty(),
             "被拒的命令不得启动任务"
         );
     }

@@ -165,6 +165,35 @@ impl Tool for SpawnAgent {
             Err(e) => return ToolResult::error(e),
         };
         let ctrl = &self.control;
+        // 三条业务规则先判，再建成员：给具体原因，别让模型面对哑谜
+        if ctx.ident.agent_id != crate::agent::sessions::MAIN_AGENT_ID {
+            return ToolResult::error(
+                "只有主 agent 能派发子 agent；你已经是子 agent——把任务做完，用 send_to_main 交回结果",
+            );
+        }
+        match ctrl.agent_pool_usage(&ctx.ident.scope_id).await {
+            Ok((used, limit)) if used >= limit => {
+                return ToolResult::error(format!(
+                    "子 agent 池已满（{used}/{limit}）：先用 release_agent 释放一个不再需要的，再派新的"
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => return ToolResult::error(error),
+        }
+        // 防的是「派一个与本会话主 agent 同 id 的成员，把主 agent 顶掉」：
+        // 名字就是寻址键（send_to_sub_agent / release_agent 都按名字找），
+        // 撞上就是同名两个成员，之后按名字找谁都不确定。子 agent 派不了活
+        // （上一条已挡），这里挡的是名字撞上主 agent / 调用方自己
+        if let Some(name) = a.name.as_deref() {
+            let name = name.trim();
+            if !name.is_empty()
+                && (name == crate::agent::sessions::MAIN_AGENT_ID || name == ctx.ident.agent_id)
+            {
+                return ToolResult::error(format!(
+                    "不能派发自己：成员名字「{name}」与本会话主 agent 同 id，会把它顶掉；换一个名字"
+                ));
+            }
+        }
         // 名字标签先算好（a.name 随后被移进 spawn 调用）
         let label = a
             .name
@@ -174,11 +203,11 @@ impl Tool for SpawnAgent {
             .map(|n| format!("「{n}」"));
         let dispatched = match a.origin {
             SpawnOrigin::Fresh => {
-                ctrl.spawn_sub_agent(&ctx.ident.session_id, &a.task, a.tools, a.name)
+                ctrl.spawn_sub_agent(&ctx.ident.scope_id, &a.task, a.tools, a.name)
                     .await
             }
             SpawnOrigin::Copy => {
-                ctrl.spawn_copy_agent(&ctx.ident.session_id, &a.task, a.tools, a.name)
+                ctrl.spawn_copy_agent(&ctx.ident.scope_id, &a.task, a.tools, a.name)
                     .await
             }
         };
@@ -233,7 +262,7 @@ impl Tool for AgentList {
     }
 
     async fn execute(&self, _args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        match self.control.list_agents(&ctx.ident.session_id).await {
+        match self.control.list_agents(&ctx.ident.scope_id).await {
             Ok(agents) if agents.is_empty() => ToolResult::ok("No sub agents."),
             Ok(agents) => {
                 let mut out = String::new();
@@ -257,7 +286,7 @@ impl Tool for AgentList {
                     out.push_str(&format!("[{}] {handle}{summary}{busy}\n", a.status));
                 }
                 // 池接近上限时提醒释放：名单是模型主动看的，提醒跟着它出现
-                if let Ok((used, max)) = self.control.agent_pool_usage(&ctx.ident.session_id).await
+                if let Ok((used, max)) = self.control.agent_pool_usage(&ctx.ident.scope_id).await
                     && max > 0
                     && used * 5 >= max * 4
                 {
@@ -307,7 +336,7 @@ impl Tool for ForkCurrent {
 
     async fn execute(&self, _args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let ctrl = &self.control;
-        match ctrl.fork_current(&ctx.ident.session_id).await {
+        match ctrl.fork_current(&ctx.ident.scope_id).await {
             Ok(id) => ToolResult::ok(format!(
                 "Forked to sub agent {id}. You are now free for new input."
             )),
@@ -360,7 +389,7 @@ impl Tool for ReleaseAgent {
         };
         let ctrl = &self.control;
         match ctrl
-            .release_sub_agent(&ctx.ident.session_id, &a.agent_id)
+            .release_sub_agent(&ctx.ident.scope_id, &a.agent_id)
             .await
         {
             Ok(()) => ToolResult::ok(format!("Sub agent {} released.", a.agent_id)),
@@ -421,7 +450,7 @@ impl Tool for SendToSubAgent {
         };
         let ctrl = &self.control;
         match ctrl
-            .send_to_sub_agent(&ctx.ident.session_id, &a.target_id, &a.message)
+            .send_to_sub_agent(&ctx.ident.scope_id, &a.target_id, &a.message)
             .await
         {
             Ok(()) => ToolResult::ok(format!(
@@ -484,7 +513,7 @@ impl Tool for SendToMain {
         }
         match self
             .control
-            .send_to_main(&ctx.ident.session_id, &ctx.ident.agent_id, &a.message)
+            .send_to_main(&ctx.ident.scope_id, &ctx.ident.agent_id, &a.message)
             .await
         {
             Ok(()) => ToolResult::ok("LedgerMessage queued for main agent.".to_string()),
@@ -548,7 +577,7 @@ impl Tool for SourceSetEnabled {
         match self
             .control
             .set_source_enabled(
-                &ctx.ident.session_id,
+                &ctx.ident.scope_id,
                 &ctx.ident.agent_id,
                 &a.source_id,
                 a.enabled,
@@ -594,4 +623,105 @@ pub fn register_agent_tools(
     reg.register_runtime(std::sync::Arc::new(SourceSetEnabled {
         control: control.clone(),
     }));
+}
+
+// ─── 工具面装配（业务规则） ──────────────────────────────────
+
+/// 子 agent 的工具面（正向清单）：干活要的本事，不含派发与管理。
+///
+/// 为什么是这些：读 / 写 / 改 / 搜 / 跑命令是执行任务的四肢；current_time 与
+/// timer 是它自己控制节奏的手段（timer 替代反复读 task_output 的轮询）；
+/// task_* 是它自己起的后台命令的出口；source_list / source_get 是自省（看有
+/// 哪些能力、某个来源为什么不可用）；send_to_main 是交回结果的唯一通道——
+/// 没有它，子 agent 跑完也交不回结果；source_set_enabled 让它在需要时打开
+/// 可选来源（渐进披露）。
+///
+/// 为什么不含这些：spawn_agent / fork_current / release_agent /
+/// send_to_sub_agent / agent_list 是派发与池管理，只属于主 agent（子 agent
+/// 不能再派活，否则任务树失去边界）；ask_user 是用户通道，只属于主 agent
+///（子 agent 要问用户，就把问题带回主 agent）。
+pub(crate) const SUB_AGENT_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "apply_patch",
+    "glob",
+    "grep",
+    "shell_exec",
+    "current_time",
+    "timer",
+    "task_list",
+    "task_output",
+    "task_terminate",
+    "source_list",
+    "source_get",
+    "source_set_enabled",
+    "history_search",
+    RETURN_CHANNEL,
+];
+
+/// 子 → 主的回传通道：子 agent 的白名单裁不掉它（裁掉就跑完也交不回结果）；
+/// 主 agent 没有上级，所以反过来不给主 agent
+const RETURN_CHANNEL: &str = "send_to_main";
+const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &[RETURN_CHANNEL];
+
+/// 会话侧的工具面装配。
+///
+/// - 主 agent：注册表全量 − 回传通道；白名单不参与裁剪——配置里的白名单是
+///   创建会话时物化的「当时的全部工具」快照，按它裁剪会让后加的工具
+///（history_search / timer / source_list …）对老会话永远不可见
+/// - 子 agent：正向清单 ∩ 注册表，再按白名单（spawn 的 tools 参数 narrow 后）
+///   收窄；白名单里点名可选来源的 operation（MCP 工具按需授予）是清单之外
+///   唯一的开口
+pub(crate) struct SessionToolSurface;
+
+impl crate::agent::tools::ToolSurface for SessionToolSurface {
+    fn names(
+        &self,
+        kind: crate::agent::runtime::AgentKind,
+        allowed: &[String],
+        registry: &crate::agent::tools::ToolRegistry,
+    ) -> Vec<String> {
+        let all = registry.all_names();
+        match kind {
+            crate::agent::runtime::AgentKind::Main => all
+                .into_iter()
+                .filter(|name| !MAIN_AGENT_EXCLUDED_TOOLS.contains(&name.as_str()))
+                .collect(),
+            crate::agent::runtime::AgentKind::Sub => {
+                let base: Vec<String> = SUB_AGENT_TOOLS
+                    .iter()
+                    .filter(|name| all.iter().any(|registered| registered == *name))
+                    .map(|name| (*name).to_string())
+                    .collect();
+                if allowed.is_empty() {
+                    return base;
+                }
+                let allowed = registry.canonicalize_names(allowed);
+                let mut names: Vec<String> = base
+                    .into_iter()
+                    .filter(|name| allowed.iter().any(|candidate| candidate == name))
+                    .collect();
+                // 回传通道不受白名单裁剪（见 RETURN_CHANNEL）
+                if all.iter().any(|registered| registered == RETURN_CHANNEL)
+                    && !names.iter().any(|present| present == RETURN_CHANNEL)
+                {
+                    names.push(RETURN_CHANNEL.to_string());
+                }
+                for name in &allowed {
+                    let Some(entry) = registry.get(name) else {
+                        continue;
+                    };
+                    let Some(source) = entry.source.as_ref() else {
+                        continue;
+                    };
+                    if !crate::agent::tools::is_core_source(source.as_str())
+                        && !names.iter().any(|present| present == name)
+                    {
+                        names.push(name.clone());
+                    }
+                }
+                names
+            }
+        }
+    }
 }

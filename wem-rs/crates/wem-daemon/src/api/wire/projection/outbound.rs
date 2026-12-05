@@ -505,8 +505,8 @@ fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> Contex
 // ─── 统计、会话列表与任务输出 ───────────────────────────────────
 
 /// 统计快照 → 线上快照：工具累计在线上是三元组（名, 调用数, 失败数）。
-pub(crate) fn stats_view(snapshot: &wem_agent::agent::stats::StatsSnapshot) -> StatsSnapshot {
-    let wem_agent::agent::stats::StatsSnapshot {
+pub(crate) fn stats_view(snapshot: &wem_agent::agent::tool_stats::StatsSnapshot) -> StatsSnapshot {
+    let wem_agent::agent::tool_stats::StatsSnapshot {
         total_steps,
         total_tokens_in,
         total_tokens_out,
@@ -561,10 +561,10 @@ pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
 // ─── 身份、配置与运行事实 ───────────────────────────────────────
 
 /// 角色两档一一对应
-pub(crate) fn agent_kind_view(kind: wem_agent::agent::identity::AgentKind) -> AgentKind {
+pub(crate) fn agent_kind_view(kind: wem_agent::agent::runtime::AgentKind) -> AgentKind {
     match kind {
-        wem_agent::agent::identity::AgentKind::Main => AgentKind::Main,
-        wem_agent::agent::identity::AgentKind::Sub => AgentKind::Sub,
+        wem_agent::agent::runtime::AgentKind::Main => AgentKind::Main,
+        wem_agent::agent::runtime::AgentKind::Sub => AgentKind::Sub,
     }
 }
 

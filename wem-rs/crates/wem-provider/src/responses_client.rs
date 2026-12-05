@@ -40,7 +40,8 @@ use crate::role::Role;
 use crate::message::ProviderMessage;
 use crate::usage::Usage;
 use crate::{
-    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError, ToolDef,
+    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
+    ProviderError, ToolDef,
 };
 
 pub struct ResponsesClient {
@@ -283,8 +284,10 @@ impl Provider for ResponsesClient {
         system: &str,
         messages: &[ProviderMessage],
         tools: &[ToolDef],
-    ) -> Result<GenerationEventStream, ProviderError> {
-        self.stream_responses(system, messages, tools).await
+    ) -> Result<GenerationStream, ProviderError> {
+        Ok(GenerationStream::new(
+            self.stream_responses(system, messages, tools).await?,
+        ))
     }
 
     async fn complete_generation(

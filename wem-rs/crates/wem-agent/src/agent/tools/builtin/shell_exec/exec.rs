@@ -1,8 +1,8 @@
 //! Shell executor — 前台与后台命令的执行编排。
 
 use crate::agent::shell::current;
-use crate::agent::tasks::TaskStatus;
-use crate::agent::tools::{ToolContext, ToolResult};
+use crate::agent::tools::{ToolContext, ToolContextCapabilities, ToolResult};
+use wem_agent_core::agent::background::{BackgroundCompletion, BackgroundStatus};
 
 use super::args::ShellInvocation;
 
@@ -73,8 +73,8 @@ fn pty_result(
 ) -> ToolResult {
     match outcome {
         super::pty::Outcome::Finished { exit, output } => foreground_completion(
-            crate::agent::tasks::background::ForegroundCompletion {
-                status: TaskStatus::Done { exit },
+            BackgroundCompletion {
+                status: BackgroundStatus::Done { exit },
                 output,
             },
             note,
@@ -106,23 +106,23 @@ async fn run_pipes(
     } = invocation;
     let workdir = resolve_workdir(workdir.as_deref(), ctx);
     if run_in_background {
-        let task_id = ctx.resources.background.spawn_with_report(
+        let task_id = ctx.background().spawn_with_report(
             command,
             Some(description),
             ctx.ident.agent_id.clone(),
             &workdir,
-            ctx.env.session_cancel.clone(),
+            ctx.env.scope_cancel.clone(),
             report_every_secs.map(std::time::Duration::from_secs),
         );
         return background_started(&task_id, note);
     }
 
-    let mut task = ctx.resources.background.spawn_for_foreground(
+    let mut task = ctx.background().spawn_for_foreground(
         command,
         Some(description),
         ctx.ident.agent_id.clone(),
         &workdir,
-        ctx.env.session_cancel.clone(),
+        ctx.env.scope_cancel.clone(),
     );
     let wait = foreground_wait(timeout_secs);
     tokio::select! {
@@ -134,7 +134,7 @@ async fn run_pipes(
         }
         _ = tokio::time::sleep(wait) => {
             let completion_already_arrived =
-                ctx.resources.background.promote_to_background(&task);
+                ctx.background().promote_to_background(&task);
             if completion_already_arrived {
                 let Ok(completion) = task.completion.await else {
                     return ToolResult::soft_error(
@@ -199,14 +199,11 @@ fn append_marker(mut result: ToolResult, marker: &str) -> ToolResult {
 /// 退出码非零不算「工具失败」——命令跑完了，输出（stdout 与 stderr）一行不丢，
 /// 标成结果不好让模型据此换招，但不计入连续失败保护，也不按工具名特判
 ///（grep 无匹配、diff 有差异都是 1，一律同一个形状）
-fn foreground_completion(
-    completion: crate::agent::tasks::background::ForegroundCompletion,
-    note: Option<&str>,
-) -> ToolResult {
+fn foreground_completion(completion: BackgroundCompletion, note: Option<&str>) -> ToolResult {
     let content = with_note(completion.output, note);
     match completion.status {
-        TaskStatus::Done { exit: Some(0) } => ToolResult::ok(content),
-        TaskStatus::Done { exit: Some(code) } => {
+        BackgroundStatus::Done { exit: Some(0) } => ToolResult::ok(content),
+        BackgroundStatus::Done { exit: Some(code) } => {
             let content = with_marker(content, &format!("[exit code {code}]"));
             match parser_error_advice(&content) {
                 // 命令一行都没执行：这算调用错误（计入连续失败保护），不是命令失败
@@ -215,12 +212,12 @@ fn foreground_completion(
             }
         }
         // 被信号杀死的情况上游已折成 128+信号号，走到这里的都是真拿不到码
-        TaskStatus::Done { exit: None } => {
+        BackgroundStatus::Done { exit: None } => {
             ToolResult::soft_error(with_marker(content, "[missing exit status]"))
         }
-        TaskStatus::Cancelled => ToolResult::soft_error(with_marker(content, "[aborted]")),
+        BackgroundStatus::Cancelled => ToolResult::soft_error(with_marker(content, "[aborted]")),
         // 起进程 / 等进程本身出问题：没有退出码可用，正文里已有失败说明
-        TaskStatus::Failed(_) | TaskStatus::Running => {
+        BackgroundStatus::Failed(_) | BackgroundStatus::Running | BackgroundStatus::TimedOut => {
             ToolResult::soft_error(with_marker(content, "[missing exit status]"))
         }
     }
@@ -272,11 +269,7 @@ fn resolve_workdir(workdir: Option<&str>, ctx: &ToolContext) -> std::path::PathB
 }
 
 async fn stop_task(ctx: &ToolContext, task_id: &str) {
-    let Some(task) = ctx
-        .resources
-        .tasks
-        .find_for_agent(&ctx.ident.agent_id, task_id)
-    else {
+    let Some(task) = ctx.tasks().find_for_agent(&ctx.ident.agent_id, task_id) else {
         return;
     };
     if let Some(stop) = &task.stop {
@@ -288,9 +281,9 @@ async fn stop_task(ctx: &ToolContext, task_id: &str) {
 mod tests {
     use super::*;
     use crate::agent::tools::Outcome;
+    use crate::agent::tools::Tool;
     use crate::agent::tools::builtin::shell_exec::tool::ShellExec;
     use crate::agent::tools::builtin::task_output::TaskOutput;
-    use crate::agent::tools::layer::interface::Tool;
 
     /// 非零退出不丢输出：stdout 与 stderr 都在，结论是末尾一行退出码。
     /// 命令跑完了只是结果不好——标成错误给模型看，但不是 Fault（不计入
@@ -334,8 +327,8 @@ mod tests {
     #[test]
     fn missing_command_reports_127() {
         let result = foreground_completion(
-            crate::agent::tasks::background::ForegroundCompletion {
-                status: TaskStatus::Done { exit: Some(127) },
+            BackgroundCompletion {
+                status: BackgroundStatus::Done { exit: Some(127) },
                 output: "command not found: nosuchcmd".to_string(),
             },
             None,
@@ -357,8 +350,8 @@ mod tests {
     #[test]
     fn missing_status_and_abort_have_their_own_markers() {
         let missing = foreground_completion(
-            crate::agent::tasks::background::ForegroundCompletion {
-                status: TaskStatus::Done { exit: None },
+            BackgroundCompletion {
+                status: BackgroundStatus::Done { exit: None },
                 output: "partial\n".to_string(),
             },
             None,
@@ -366,8 +359,8 @@ mod tests {
         assert_eq!(missing.content, "partial\n[missing exit status]");
 
         let aborted = foreground_completion(
-            crate::agent::tasks::background::ForegroundCompletion {
-                status: TaskStatus::Cancelled,
+            BackgroundCompletion {
+                status: BackgroundStatus::Cancelled,
                 output: "Command cancelled".to_string(),
             },
             None,
@@ -467,12 +460,7 @@ mod tests {
     async fn background_output_is_cleaned_for_the_model_and_kept_raw_on_disk() {
         crate::tests::init_test_data_root();
         let (_dir, ctx) = crate::tests::test_ctx_in_temp_dir();
-        let mut notices = ctx
-            .resources
-            .tasks
-            .take_receiver()
-            .await
-            .expect("通道未被取走");
+        let mut notices = ctx.inbox().take_receiver().await.expect("通道未被取走");
         let command = if cfg!(target_os = "windows") {
             "$e = [char]27; Write-Output \"$($e)[31mred$($e)[0m\"; \
              Write-Output \"$($e)]0;title$([char]7)\"; Write-Output done; \
@@ -490,7 +478,7 @@ mod tests {
         let out = execute_invocation(invocation, &ctx).await;
         assert!(out.content.contains("Background task"), "{out:?}");
         // 出生即登记，本上下文里只有这一条任务
-        let task = ctx.resources.tasks.list_for_agent(&ctx.ident.agent_id)[0].clone();
+        let task = ctx.tasks().list_for_agent(&ctx.ident.agent_id)[0].clone();
 
         // 等到带末行标记的进度通知：三行都已落盘（报进度以落盘为前提）。
         // 终态通知先到就是命令没跑成或落盘失败——立刻带着通知原文失败，
@@ -507,7 +495,7 @@ mod tests {
                 assert!(
                     !is_terminal,
                     "终态通知先于进度到达（任务状态 {:?}）: {:?}",
-                    ctx.resources.tasks.find(&task.id).map(|task| task.status.clone()),
+                    ctx.tasks().find(&task.id).map(|task| task.status.clone()),
                     seen_notices
                 );
                 if matches!(
@@ -523,7 +511,7 @@ mod tests {
         .unwrap_or_else(|_| {
             panic!(
                 "带 report_every_secs 的后台任务应在输出落盘后报进度（任务状态 {:?}），收到的通知: {:?}",
-                ctx.resources.tasks.find(&task.id).map(|task| task.status.clone()),
+                ctx.tasks().find(&task.id).map(|task| task.status.clone()),
                 seen_notices
             )
         });
@@ -543,10 +531,7 @@ mod tests {
             .unwrap_or_else(|| {
                 panic!(
                     "进度已报，文件必有内容（任务状态 {:?}）",
-                    ctx.resources
-                        .tasks
-                        .find(&task.id)
-                        .map(|task| task.status.clone())
+                    ctx.tasks().find(&task.id).map(|task| task.status.clone())
                 )
             });
         assert!(
@@ -593,8 +578,7 @@ mod tests {
         let task = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if let Some(task) = ctx
-                    .resources
-                    .tasks
+                    .tasks()
                     .list_for_agent(&ctx.ident.agent_id)
                     .into_iter()
                     .find(|task| task.status.is_terminal())
@@ -607,7 +591,7 @@ mod tests {
         .await
         .expect("PTY 进程退出后任务必须有终态");
         assert!(
-            matches!(task.status, TaskStatus::Done { .. }),
+            matches!(task.status, BackgroundStatus::Done { .. }),
             "{:?}",
             task.status
         );

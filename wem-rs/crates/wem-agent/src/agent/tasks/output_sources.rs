@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 
-use super::registry::{TaskOutputSource, TaskStop};
+use wem_agent_core::agent::background::{BackgroundOutputSource, BackgroundStop};
 
 /// 后台命令：读落盘文件（offset 为字符偏移，续读）
 pub struct FileOutput {
@@ -22,7 +22,7 @@ impl FileOutput {
 }
 
 #[async_trait]
-impl TaskOutputSource for FileOutput {
+impl BackgroundOutputSource for FileOutput {
     async fn read(&self, offset: Option<usize>) -> Option<String> {
         // 字节读 + lossy：运行中的文件尾部可能正好切在多字节字符中间，
         // read_to_string 会整段报错。文件不存在 = 前台等待期（按约定不落盘）
@@ -58,7 +58,7 @@ impl TokenStop {
 }
 
 #[async_trait]
-impl TaskStop for TokenStop {
+impl BackgroundStop for TokenStop {
     async fn stop(&self) -> bool {
         if self.token.is_cancelled() {
             return false;

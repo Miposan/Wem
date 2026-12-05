@@ -1,0 +1,62 @@
+[package]
+name = "wem-agent-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# 内核不认识接口层（wem-protocol）：两端共用的形状各留一份，由 daemon 投影。
+# 依赖清单里出现 wem-protocol，说明接口对象住进了内核（tests/dependencies.rs 钉着）
+# 内核也不许依赖会话与应用层（wem-agent）：依赖只有一个方向，wem-agent → 本 crate
+
+# 机器环境的约定（数据根、会话目录、日志、家目录）：谁都不拥有的底层
+wem-layout = { path = "../wem-layout" }
+# 模型提供方接入（内部内容块与角色、wire 协议投影、路由、重试）：内核的
+# 历史形状用它的内容块，出线形状在接口层，两者由 daemon 投影
+wem-provider = { path = "../wem-provider" }
+
+
+# 异步运行时
+tokio = { version = "1", features = ["full"] }
+
+# JSON 序列化/反序列化
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# serde 错误带字段路径（工具参数校验错误翻译成人话）
+serde_path_to_error = "0.1"
+
+# 时间处理
+chrono = "0.4"
+
+# Glob 模式匹配（权限系统的路径规则匹配，ripgrep 同源）
+globset = "0.4"
+
+# 错误类型定义简写（各域的 Error 枚举）
+thiserror = "2"
+
+# 异步 Stream + Future 工具
+futures = "0.3"
+
+# 日志
+tracing = "0.1"
+
+# async trait 支持
+async-trait = "0.1"
+
+# tokio 工具（CancellationToken）
+tokio-util = { version = "0.7", features = ["rt"] }
+
+# JSON Schema 自动生成（Tool 参数定义）
+schemars = "0.8"
+
+# UUID 生成
+uuid = { version = "1", features = ["v4"] }
+
+# 文本 diff（tools/layer/edit_guard.rs 的变更预览）
+similar = "2"
+
+# 危险命令识别的模式匹配（permission/safety.rs）
+regex = "1.12.3"
+
+[dev-dependencies]
+# 测试落盘用独占临时目录：随作用域删除，不在系统临时目录里留固定名字的垃圾
+tempfile = "3"

@@ -93,4 +93,4 @@
 
 规则不放这一层：取值合法性（`config/validate`）、打码与还原（判定在 `config/validate` 的 `is_masked_key`，还原在 `api/methods/secrets`）、缺省值的计算与落盘（`config/file`）都在写文件的那一端，即 `wem-daemon`。前缀本身是两端约定，`***` 开头的值原样传回表示没改，所以 `MASKED_KEY_PREFIX` 常量留在这里的 `settings/secrets.rs`，判定的那一处留 `wem-daemon/src/config/validate.rs` 的 `is_masked_key`。
 
-数据根、日志、会话目录、配置路径、端口、家目录与文件夹的规范形态也不在这里：它们是「这台机器上的约定」，住 `wem-layout`。跑 git 取分支与变更数同样不在这里：那是内核的采集动作，住 `wem-agent` 的 `folder.rs`。
+数据根、日志、会话目录、配置路径、端口、家目录与文件夹的规范形态也不在这里：它们是「这台机器上的约定」，住 `wem-layout`。跑 git 取分支与变更数同样不在这里：那是内核的采集动作，住 `wem-agent-core` 的 `agent/folder.rs`。

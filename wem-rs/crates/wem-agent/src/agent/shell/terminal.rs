@@ -14,7 +14,7 @@
 /// 分块读到的东西会切断转义序列，也会切断多字节字符：状态机跨块保留，
 /// 半截 UTF-8 尾巴留到下一块，不许把字符读坏
 #[derive(Default)]
-pub(crate) struct TerminalCleaner {
+pub struct TerminalCleaner {
     /// 上一块末尾不完整的 UTF-8 尾部
     pending: Vec<u8>,
     mode: Mode,
@@ -39,12 +39,12 @@ enum Mode {
 
 impl TerminalCleaner {
     /// 一整段已经在手：洗一遍交回。分块到达的流用 push，状态跨块保留
-    pub(crate) fn clean(text: &str) -> String {
+    pub fn clean(text: &str) -> String {
         let mut cleaner = Self::default();
         cleaner.push(text.as_bytes())
     }
 
-    pub(crate) fn push(&mut self, chunk: &[u8]) -> String {
+    pub fn push(&mut self, chunk: &[u8]) -> String {
         let mut bytes = std::mem::take(&mut self.pending);
         bytes.extend_from_slice(chunk);
         let (text, consumed) = decode_prefix(&bytes);

@@ -104,24 +104,6 @@ fn parse_header(line: &str, header: &str) -> Option<String> {
         .map(|rest| rest.trim().to_string())
 }
 
-/// patch 涉及的目标文件清单（按出现序去重）。只认文件操作头、不校验
-/// hunks——压缩摘要用它提取「动过哪些文件」这一既成事实，patch 是否
-/// 合法可执行与事实记录无关
-pub(crate) fn patch_targets(patch: &str) -> Vec<String> {
-    const HEADERS: [&str; 3] = ["*** Update File:", "*** Add File:", "*** Delete File:"];
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for line in patch.lines() {
-        let Some(path) = HEADERS.into_iter().find_map(|h| parse_header(line, h)) else {
-            continue;
-        };
-        if seen.insert(path.clone()) {
-            out.push(path);
-        }
-    }
-    out
-}
-
 /// 解析 Update File 的 hunks，返回 (hunks, next_line_index)
 fn parse_update_hunks(lines: &[&str], start: usize) -> (Vec<Hunk>, usize) {
     let mut hunks = Vec::new();
@@ -446,6 +428,7 @@ garbage
         assert!(error.contains("garbage"), "应带上原文：{error}");
     }
 
+    #[test]
     fn parse_content_with_at_at() {
         // 文件内容包含 @@ —— context 行 " @@" 不应被误认为 hunk 分隔符
         let patch = "*** Begin Patch
@@ -469,33 +452,6 @@ garbage
     #[test]
     fn parse_empty_patch_errors() {
         assert!(parse_patch("*** Begin Patch\n*** End Patch").is_err());
-    }
-
-    /// 目标清单只认文件操作头：三种头都收、按出现序去重、正文里的
-    /// *** 行不误判、非法 patch（无 hunks）照样能提出事实
-    #[test]
-    fn patch_targets_lists_file_headers_only() {
-        let patch = "*** Begin Patch\n\
-*** Update File: a.rs\n\
- -old\n\
- +new\n\
-*** Add File: b.rs\n\
-content\n\
-*** Delete File: a.rs\n\
-*** End Patch";
-        assert_eq!(
-            patch_targets(patch),
-            vec!["a.rs", "b.rs"],
-            "同文件去重且保序"
-        );
-
-        // 缺 Begin/End 头、Update 无 hunks（执行会拒绝）——事实提取不受影响
-        assert_eq!(
-            patch_targets("*** Update File: c.rs"),
-            vec!["c.rs"],
-            "不校验可执行性"
-        );
-        assert!(patch_targets("plain text\nno headers").is_empty());
     }
 
     #[test]

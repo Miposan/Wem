@@ -9,7 +9,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::agent::tools::paths::resolve_path;
-use crate::agent::tools::result::is_session_artifact;
 use crate::agent::tools::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// read_file 缺省分页上限（不显式传 limit 时的最大行数）。4000 行让常见源文件
@@ -138,7 +137,7 @@ impl Tool for FileRead {
         let mut from_artifact = true;
         for entry in &args.files {
             let path = resolve_path(&entry.path, &ctx.env.working_dir);
-            from_artifact &= is_session_artifact(&ctx.ident.session_id, &path);
+            from_artifact &= ctx.artifacts.is_artifact(&path);
             // 多文件时每段打头写路径：否则读回几段正文分不清谁是谁
             if batch {
                 out.push_str(&format!("=== {} ===\n", entry.path));
@@ -198,7 +197,7 @@ mod tests {
         let ctx = tests::test_ctx(dir.path());
         // 与生产同一条路落一份 artifact：路径落在本会话的 session_dir/tools 下
         let mut spilled = ToolResult::ok("x".repeat(100));
-        spilled.spill(&ctx.ident.session_id).await;
+        spilled.spill(ctx.artifacts.as_ref()).await;
         let artifact_path = spilled.artifact.expect("应落盘").path;
 
         let read = |paths: Vec<&str>| {
@@ -229,7 +228,7 @@ mod tests {
             "混着普通文件时，这段正文不是某份落盘内容的副本"
         );
 
-        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.session_id)).await;
+        let _ = tokio::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.scope_id)).await;
     }
 
     /// 缺省分页：一趟读满 DEFAULT_MAX_LINES 行，并写明续读方式（超限不静默截断）
@@ -266,8 +265,11 @@ mod tests {
     #[tokio::test]
     async fn binary_artifact_still_goes_through_the_image_channel() {
         let (_work_dir, mut ctx) = tests::test_ctx_in_temp_dir();
-        ctx.ident.session_id = format!("artifact-image-{}", uuid::Uuid::new_v4().simple());
-        let tools_dir = wem_layout::session_dir(&ctx.ident.session_id).join("tools");
+        tests::rebind_scope(
+            &mut ctx,
+            format!("artifact-image-{}", uuid::Uuid::new_v4().simple()),
+        );
+        let tools_dir = wem_layout::session_dir(&ctx.ident.scope_id).join("tools");
         std::fs::create_dir_all(&tools_dir).unwrap();
         let path = tools_dir.join("shot.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
@@ -285,6 +287,6 @@ mod tests {
             "{}",
             result.content
         );
-        let _ = std::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.session_id));
+        let _ = std::fs::remove_dir_all(wem_layout::session_dir(&ctx.ident.scope_id));
     }
 }

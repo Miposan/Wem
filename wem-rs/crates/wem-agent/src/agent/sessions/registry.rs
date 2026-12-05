@@ -34,7 +34,7 @@ use super::session::Session;
 use super::session_deps::SessionDeps;
 use super::types::ReloadSummary;
 use crate::agent::runtime::AgentRuntime;
-use crate::agent::runtime::resources::ExecutionResources;
+
 use crate::repo::session_repo::SessionSummary;
 
 /// 停泊表的容量。停泊只为还挂着的订阅者存在，正常用法下它就是「一条连接打开过、
@@ -154,7 +154,7 @@ impl SessionRegistry {
             SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
+            crate::agent::hook::HookEngine::new(Vec::new()),
         )
     }
 
@@ -166,7 +166,7 @@ impl SessionRegistry {
         config: SessionRegistryConfig,
         registry: wem_provider::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
-        hooks: crate::agent::hooks::HookEngine,
+        hooks: crate::agent::hook::HookEngine,
     ) -> Self {
         Self::assemble(Some(db), config, registry, tools, hooks)
     }
@@ -176,7 +176,7 @@ impl SessionRegistry {
         config: SessionRegistryConfig,
         registry: wem_provider::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
-        hooks: crate::agent::hooks::HookEngine,
+        hooks: crate::agent::hook::HookEngine,
     ) -> Self {
         let catalog = SessionCatalog::new();
         // 会话域的 agent 工具在装配期注册：构造时捕获控制回调，
@@ -184,17 +184,22 @@ impl SessionRegistry {
         // 注册必须发生在 registry 被 Arc 共享之前
         let control: Arc<dyn super::agent_tools::AgentControl> =
             Arc::new(SessionControl(catalog.shared_map()));
+        // 具体工具由业务装配：平台不注册任何工具，这里把内置工具一次补齐
+        // （daemon 交来的空注册表在 Arc 共享之前长成完整工具箱）
+        super::super::tools::builtin::register(&tools);
         super::agent_tools::register_agent_tools(&tools, control);
         let deps = SessionDeps {
             db,
             models: Arc::new(std::sync::RwLock::new(registry)),
             tools: Arc::new(tools),
             hooks: Arc::new(std::sync::RwLock::new(hooks)),
-            stats: Arc::new(crate::agent::stats::AgentStats::new()),
+            stats: Arc::new(crate::agent::tool_stats::AgentStats::new()),
             global_policy: config.global_policy,
             context_limits: Arc::new(std::sync::RwLock::new(config.context_limits)),
             max_sub_agents: Arc::new(std::sync::RwLock::new(config.max_sub_agents)),
             idle_timeout_secs: Arc::new(std::sync::RwLock::new(config.idle_timeout_secs)),
+            prompt: Arc::new(crate::agent::sessions::prompt_text::DefaultPrompt),
+            probe: Arc::new(crate::agent::folder::GitProbe),
         };
         Self {
             catalog,
@@ -264,7 +269,7 @@ impl SessionRegistry {
     fn new_main_stream(&self, session_id: &str) -> AgentEventStream {
         AgentEventStream::new_with_ledger(
             session_id,
-            crate::agent::identity::MAIN_AGENT_ID,
+            crate::agent::sessions::MAIN_AGENT_ID,
             self.deps
                 .main_agent_message_log(&main_agent_key(session_id), session_id)
                 .tool_call_ledger(),
@@ -287,17 +292,20 @@ impl SessionRegistry {
         let main_agent_id = main_agent_key(&id);
         let event_tx = channels.main();
         let metadata_tx = channels.metadata();
-        let execution = Arc::new(ExecutionResources::for_session(
-            self.deps.db.clone(),
-            id.clone(),
-            metadata_tx.clone(),
-        ));
+        let (execution, tasks, background, inbox) =
+            self.deps.session_execution(id.clone(), metadata_tx.clone());
+        let artifacts =
+            Arc::new(crate::agent::sessions::artifact_store::SessionArtifactStore::new(&id));
+        let snapshots = Arc::new(crate::agent::sessions::SnapshotStore::new(&id));
         let deps = self.deps.runtime_deps(
-            event_tx.clone(),
+            Arc::new(event_tx.clone()),
             self.deps.main_persist_fn(main_agent_id.clone(), id.clone()),
             self.deps
                 .main_input_persist_fn(main_agent_id.clone(), id.clone()),
             execution.clone(),
+            artifacts.clone(),
+            snapshots.clone(),
+            session_cancel.clone(),
         );
         let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(
             config.clone(),
@@ -314,6 +322,11 @@ impl SessionRegistry {
             event_tx,
             metadata_tx,
             execution,
+            tasks,
+            inbox,
+            background,
+            artifacts,
+            snapshots,
             deps: self.deps.clone(),
         }));
         session.start_task_notifications();
@@ -391,7 +404,7 @@ impl SessionRegistry {
         // 恢复 = 从表实例化：当前配置表恢复配置；日志派生失败时拒绝装载，
         // 不把坏流伪装成空会话
         let history = self.deps.main_agent_message_log(&main_agent_id, id);
-        let snapshot_store = crate::agent::snapshots::SnapshotStore::new(id);
+        let snapshot_store = crate::agent::sessions::SnapshotStore::new(id);
         let pending_restore = match snapshot_store.pending_restore() {
             Ok(intent) => intent,
             Err(error) => {
@@ -464,10 +477,7 @@ impl SessionRegistry {
         let Some(session) = self.get_session(id) else {
             return false;
         };
-        session
-            .execution
-            .background
-            .restore_history(&background_rows);
+        session.background.restore_history(&background_rows);
         session.restore_sub_agents(agent_rows, channels);
         // 会话回到了内存：名册可能与卸载前不一样（子 Agent 以休眠态恢复），
         // 推一次全量让还挂着的订阅者对齐
@@ -725,7 +735,7 @@ impl SessionRegistry {
         // 取消：不取消的话它攥着旧的上下文管理器跑到超时，为一个没人要的
         // 结果继续花 token
         session.session_cancel.cancel();
-        session.execution.background.shutdown().await;
+        session.background.shutdown().await;
         let channels = session.channels().await;
         let Some((_, removed_session)) = self
             .catalog
@@ -783,7 +793,7 @@ impl SessionRegistry {
             provider_count: registry.provider_count(),
             max_tokens: cfg.max_tokens,
         };
-        let hooks = crate::agent::hooks::HookEngine::new(cfg.hooks.clone());
+        let hooks = crate::agent::hook::HookEngine::new(cfg.hooks.clone());
         // 提交阶段（构建全成之后才开始动状态）
         *self.deps.models.write().unwrap_or_else(|e| e.into_inner()) = registry;
         *self.deps.hooks.write().unwrap_or_else(|e| e.into_inner()) = hooks;
@@ -822,7 +832,7 @@ impl SessionRegistry {
             .to_string()
     }
 
-    pub fn stats(&self) -> crate::agent::stats::StatsSnapshot {
+    pub fn stats(&self) -> crate::agent::tool_stats::StatsSnapshot {
         self.deps.stats.snapshot()
     }
 }
@@ -914,14 +924,15 @@ mod tests {
 
     #[test]
     fn agent_communication_tools_are_role_directional() {
+        use crate::agent::tools::ToolSurface;
         let mgr = SessionRegistry::new();
-        let main = crate::agent::tools::AgentToolSet::resolve(
+        let main_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+            crate::agent::runtime::AgentKind::Main,
+            &[],
             &mgr.deps.tools,
-            crate::agent::tools::ToolRole::Main,
-            &[],
-            &[],
-            0,
         );
+        let main =
+            crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &main_names, &[], &[], 0);
         assert!(main.contains("send_to_sub_agent"));
         assert!(!main.contains("send_to_main"));
         assert!(main.contains("release_agent"));
@@ -949,13 +960,13 @@ mod tests {
                 .any(|source_id| source_id.as_str().starts_with("runtime:"))
         );
 
-        let sub = crate::agent::tools::AgentToolSet::resolve(
+        let sub_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+            crate::agent::runtime::AgentKind::Sub,
+            &[],
             &mgr.deps.tools,
-            crate::agent::tools::ToolRole::SubAgent,
-            &[],
-            &[],
-            0,
         );
+        let sub =
+            crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &sub_names, &[], &[], 0);
         assert!(sub.contains("send_to_main"));
         assert!(!sub.contains("send_to_sub_agent"));
         assert!(!sub.contains("release_agent"));
@@ -969,15 +980,16 @@ mod tests {
     /// 回传通道不受白名单裁剪，在真实装配下同样要在。
     #[test]
     fn sub_agent_with_stale_allowlist_keeps_core_tools() {
+        use crate::agent::tools::ToolSurface;
         let mgr = SessionRegistry::new();
         let stale = vec!["file_read".to_string(), "file_write".to_string()];
-        let set = crate::agent::tools::AgentToolSet::resolve(
-            &mgr.deps.tools,
-            crate::agent::tools::ToolRole::SubAgent,
+        let names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+            crate::agent::runtime::AgentKind::Sub,
             &stale,
-            &[],
-            0,
+            &mgr.deps.tools,
         );
+        let set =
+            crate::agent::tools::AgentToolSet::resolve(&mgr.deps.tools, &names, &stale, &[], 0);
         assert!(
             set.contains("read_file"),
             "旧名 file_read 应归一为 read_file"
@@ -1013,8 +1025,8 @@ mod tests {
 
         let event_a = events_a.recv().await.unwrap();
         let event_b = events_b.recv().await.unwrap();
-        assert_eq!(event_a.session_id, a);
-        assert_eq!(event_b.session_id, b);
+        assert_eq!(event_a.scope_id, a);
+        assert_eq!(event_b.scope_id, b);
         assert_eq!(event_a.agent_id, "main");
         assert_eq!(event_b.agent_id, "main");
     }
@@ -1028,17 +1040,18 @@ mod tests {
             .create_session(AgentConfig::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
-        let _guard = session
-            .execution
-            .tasks
-            .clone()
-            .spawn(crate::agent::tasks::TaskSpawn {
-                agent_id: "main".into(),
-                kind: crate::agent::tasks::TaskKind::background_command(),
-                summary: "cargo test".into(),
-                output: None,
-                stop: None,
-            });
+        let _guard =
+            session
+                .tasks
+                .clone()
+                .spawn(wem_agent_core::agent::background::BackgroundSpawn {
+                    agent_id: "main".into(),
+                    kind: wem_agent_core::agent::background::BackgroundKind::background_command(),
+                    summary: "cargo test".into(),
+                    output: None,
+                    stop: None,
+                    deadline: None,
+                });
 
         assert_eq!(
             mgr.note_interrupted_tasks(),
@@ -1099,7 +1112,7 @@ mod tests {
             SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
+            crate::agent::hook::HookEngine::new(Vec::new()),
         )
     }
 
@@ -1156,7 +1169,7 @@ mod tests {
     #[tokio::test]
     async fn idle_unload_takes_only_sessions_that_are_idle_and_free() {
         use crate::agent::runtime::AgentRunState;
-        use crate::agent::tasks::Notice;
+        use crate::agent::sessions::notice_bus::Notice;
         use std::time::Duration;
 
         let mgr = registry_with_db();
@@ -1178,7 +1191,7 @@ mod tests {
         assert!(mgr.get_session(&id).is_some());
 
         let session = mgr.get_session(&id).unwrap();
-        session.execution.tasks.notify_after(
+        session.inbox.notify_after(
             Duration::from_secs(3600),
             Notice::timer(None, "回来看构建".into()),
             session.session_cancel.clone(),
@@ -1192,7 +1205,7 @@ mod tests {
         // 测试里直接撤销提醒（正式路径是到点投递或销毁），等它退出登记
         session.session_cancel.cancel();
         for _ in 0..100 {
-            if !session.execution.tasks.has_pending_notices() {
+            if !session.inbox.has_pending_notices() {
                 break;
             }
             tokio::task::yield_now().await;

@@ -9,11 +9,12 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex, broadcast};
 
-use crate::agent::identity::{AgentKind, MAIN_AGENT_ID};
 use crate::agent::inbox::QueuedInput;
 use crate::agent::ledger::RunEnded;
+use crate::agent::runtime::AgentKind;
 use crate::agent::runtime::AgentRunState;
 use crate::agent::runtime::config::AgentConfig;
+use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
 use crate::agent::context::{ContextStats, ContextView, UsageSamples, effective_context_budget};
@@ -21,7 +22,7 @@ use crate::agent::runtime::{AgentRuntime, ApprovalRequest, PendingInteraction, Q
 use crate::agent::sessions::types::SnapshotError;
 use crate::repo::session_repo::{HistoryEntry, HistoryPage};
 
-use crate::agent::tools::ToolRole;
+use crate::agent::tools::ToolSurface;
 
 use super::state::{AgentEntry, AgentTransition, Session};
 
@@ -272,8 +273,8 @@ impl Session {
 
     /// 组装下一次 Step 的只读上下文预览。
     pub async fn context_view(&self, agent_id: &str) -> Result<ContextView, String> {
-        let (runtime, tool_role) = if agent_id == MAIN_AGENT_ID {
-            (self.runtime(), ToolRole::Main)
+        let (runtime, kind) = if agent_id == MAIN_AGENT_ID {
+            (self.runtime(), crate::agent::runtime::AgentKind::Main)
         } else {
             let entry = self
                 .sub_agents
@@ -286,7 +287,7 @@ impl Session {
                 .runtime
                 .clone()
                 .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?;
-            (runtime, ToolRole::SubAgent)
+            (runtime, crate::agent::runtime::AgentKind::Sub)
         };
         let (agent_config, context_manager) = {
             let runtime = runtime.lock().await;
@@ -319,12 +320,17 @@ impl Session {
         };
         let cm = context_manager.lock().await;
         let user_context = cm.user_context().clone();
+        let tool_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
+            kind,
+            &agent_config.allowed_tools,
+            &self.deps.tools,
+        );
         let crate::agent::context::ContextPreview { context, usage } = cm
             .preview(crate::agent::context::PreviewRequest {
                 user_context,
                 agent_config,
                 tools: self.deps.tools.clone(),
-                tool_role,
+                tool_names,
                 context_budget,
             })
             .await?;
@@ -465,7 +471,7 @@ impl Session {
         // 与真正空闲是两回事——休眠判定与界面展示都靠它区分
         let mut running_tasks: std::collections::HashMap<String, u32> =
             std::collections::HashMap::new();
-        for task in self.execution.tasks.list() {
+        for task in self.tasks.list() {
             if !task.status.is_terminal() {
                 *running_tasks.entry(task.agent_id.clone()).or_default() += 1;
             }
@@ -516,7 +522,6 @@ impl Session {
             },
             sub_agents,
             tasks: self
-                .execution
                 .tasks
                 .list_active()
                 .into_iter()
@@ -693,7 +698,7 @@ mod tests {
             SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
+            crate::agent::hook::HookEngine::new(Vec::new()),
         );
         let id = mgr
             .create_session(AgentConfig::default())

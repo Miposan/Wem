@@ -261,7 +261,7 @@ impl Tool for Grep {
 
 pub(crate) fn register(reg: &crate::agent::tools::registry::ToolRegistry) {
     reg.register_in(
-        crate::agent::source_id::SourceId::builtin("search"),
+        crate::agent::tool_source::ToolSource::builtin("search"),
         std::sync::Arc::new(Grep),
     );
 }

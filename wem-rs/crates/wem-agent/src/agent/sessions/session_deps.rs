@@ -10,17 +10,18 @@
 //! 键 = agent_id，不进 sessions 索引表）。
 
 use std::sync::{Arc, RwLock};
+use tokio_util::sync::CancellationToken;
 
-use crate::agent::context::{ContextLimits, ContextPolicy};
+use crate::agent::context::{ContextCompactor, ContextLimits, ContextPolicy, ContextProjector};
 
-use crate::agent::event_stream::AgentEventStream;
-use crate::agent::hooks::HookEngine;
+use crate::agent::hook::HookEngine;
 use crate::agent::ledger::{InputPersistFn, PersistFn};
+use crate::agent::prompt_text::PromptText;
 use crate::agent::runtime::RuntimeDeps;
 use crate::agent::runtime::resources::ExecutionResources;
-use crate::agent::stats::AgentStats;
+use crate::agent::tool_stats::AgentStats;
 use crate::agent::tools::{
-    HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
+    EventSink, HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
     HistorySearchHit as ToolHistorySearchHit, ToolRegistry,
 };
 use crate::repo::Db;
@@ -35,8 +36,8 @@ struct SessionHistoryQuery {
 
 impl HistoryQuerySource for SessionHistoryQuery {
     fn search(&self, query: HistoryQuery) -> Result<Vec<ToolHistorySearchHit>, String> {
-        let log_key = if query.agent_id == crate::agent::identity::MAIN_AGENT_ID {
-            crate::repo::agent_repo::main_agent_key(&query.session_id)
+        let log_key = if query.agent_id == crate::agent::sessions::MAIN_AGENT_ID {
+            crate::repo::agent_repo::main_agent_key(&query.scope_id)
         } else {
             query.agent_id
         };
@@ -85,9 +86,69 @@ pub struct SessionDeps {
     pub max_sub_agents: Arc<RwLock<usize>>,
     /// 空闲多久释放内存（秒；热重载共享）：子 agent 空闲休眠与会话闲置卸载共用
     pub idle_timeout_secs: Arc<RwLock<u64>>,
+    /// 模型可见文案的出口：会话装配时确定一次，RuntimeDeps 与 ExecutionResources
+    /// 都拿这一份的克隆（内核里 RuntimeDeps.prompt 是唯一的家；档换文案只换这里）
+    pub prompt: Arc<dyn PromptText>,
+    /// 环境探针：环境块与文件夹说明书的事实从哪来（本机找 .git、跑 git、带缓存）
+    pub probe: Arc<dyn wem_agent_core::agent::context::EnvironmentProbe>,
 }
 
 impl SessionDeps {
+    /// 会话级执行资源：任务登记、后台执行与文件追踪一次建齐，返回登记表与
+    /// 执行器供 Session 自己用（内核的 ExecutionResources 只拿钩子与能力包）
+    pub(crate) fn session_execution(
+        &self,
+        session_id: String,
+        change_tx: tokio::sync::broadcast::Sender<String>,
+    ) -> (
+        Arc<ExecutionResources>,
+        Arc<wem_agent_core::agent::background::BackgroundRegistry>,
+        Arc<crate::agent::process::ProcessExecutor>,
+        Arc<crate::agent::sessions::notice_bus::NoticeBus>,
+    ) {
+        // 名册变化推给客户端：变化回调只报「变了」，不带内容
+        let change_scope = session_id.clone();
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = change_tx.send(change_scope.clone());
+        });
+        let inbox = Arc::new(crate::agent::sessions::notice_bus::NoticeBus::new(
+            session_id.clone(),
+        ));
+        let tasks = Arc::new(wem_agent_core::agent::background::BackgroundRegistry::new(
+            on_change,
+            inbox.clone(),
+            self.prompt.clone(),
+        ));
+        // 持久登记：有库才落（测试态内存自足）
+        let ledger: Option<Arc<dyn wem_agent_core::agent::background::BackgroundLedger>> =
+            self.db.clone().map(|db| {
+                Arc::new(crate::agent::tasks::TaskLedger::new(db, session_id.clone()))
+                    as Arc<dyn wem_agent_core::agent::background::BackgroundLedger>
+            });
+        let background = Arc::new(crate::agent::process::ProcessExecutor::new(
+            session_id,
+            tasks.clone(),
+            ledger,
+        ));
+        // 持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对「读过/写过
+        // 哪些文件」的记忆不清零——重启后继续打补丁不需要从头重读每个文件
+        //（file_tracker.rs 的 persist 注释）
+        let execution = Arc::new(ExecutionResources::new(
+            Arc::new(
+                crate::agent::tools::file_tracker::FileReadTracker::persistent(Arc::new(
+                    crate::agent::sessions::fingerprint_store::FileFingerprintStore::at_data_root(),
+                )),
+            ),
+            tasks.clone(),
+            Arc::new(crate::agent::tools::ToolCapabilities {
+                background: background.clone(),
+                tasks: tasks.clone(),
+                inbox: inbox.clone(),
+            }),
+        ));
+        (execution, tasks, background, inbox)
+    }
+
     /// 取一份子 Agent 的消息历史。
     /// 追加、重放、删除都归 AgentMessageLog；无 DB 时写入丢弃、读取返回空
     pub(crate) fn agent_message_log(
@@ -142,22 +203,38 @@ impl SessionDeps {
     }
 
     /// 从执行上下文构造 runtime 依赖。主/子共用模型、工具、执行服务、hooks
-    /// 和统计；事件通道与持久化目标由调用方决定。
+    /// 和统计；事件出口、会话令牌与持久化目标由调用方决定，投影与压缩用引擎
+    /// 的默认实现。
     pub(crate) fn runtime_deps(
         &self,
-        event_tx: AgentEventStream,
+        sink: Arc<dyn EventSink>,
         persist_fn: PersistFn,
         input_persist_fn: InputPersistFn,
         execution: Arc<ExecutionResources>,
+        artifacts: Arc<dyn crate::agent::tools::ArtifactStore>,
+        edit_snapshots: Arc<dyn crate::agent::tools::EditSnapshotStore>,
+        session_cancel: CancellationToken,
     ) -> RuntimeDeps {
         RuntimeDeps {
             models: self.models.clone(),
             tools: self.tools.clone(),
             context_limits: self.context_limits.clone(),
             execution,
+            artifact_store: artifacts,
+            edit_snapshots,
             hooks: self.hooks.clone(),
             stats: self.stats.clone(),
-            event_tx,
+            sink,
+            projector: Arc::new(ContextProjector),
+            transform: Arc::new(ContextCompactor::new(
+                self.models.clone(),
+                persist_fn.clone(),
+                session_cancel,
+            )),
+            surface: Arc::new(crate::agent::sessions::agent_tools::SessionToolSurface),
+            prompt: self.prompt.clone(),
+            probe: self.probe.clone(),
+            sensitive_files: vec![wem_layout::CONFIG_FILE_NAME.to_string()],
             persist_fn,
             input_persist_fn,
             history: self.history_query_source(),
@@ -186,8 +263,8 @@ mod tests {
 
         let main = source
             .search(HistoryQuery {
-                session_id: "session-1".into(),
-                agent_id: crate::agent::identity::MAIN_AGENT_ID.into(),
+                scope_id: "session-1".into(),
+                agent_id: crate::agent::sessions::MAIN_AGENT_ID.into(),
                 query: "main-only-needle".into(),
                 limit: 10,
                 context: 0,
@@ -195,7 +272,7 @@ mod tests {
             .unwrap();
         let sub = source
             .search(HistoryQuery {
-                session_id: "session-1".into(),
+                scope_id: "session-1".into(),
                 agent_id: "agent-sub".into(),
                 query: "sub-only-needle".into(),
                 limit: 10,
@@ -208,8 +285,8 @@ mod tests {
         assert!(
             source
                 .search(HistoryQuery {
-                    session_id: "session-1".into(),
-                    agent_id: crate::agent::identity::MAIN_AGENT_ID.into(),
+                    scope_id: "session-1".into(),
+                    agent_id: crate::agent::sessions::MAIN_AGENT_ID.into(),
                     query: "sub-only-needle".into(),
                     limit: 10,
                     context: 0,

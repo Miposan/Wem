@@ -68,8 +68,8 @@ impl Session {
     }
 
     /// 列出本会话的编辑快照点（/rewind 的列表数据源；按时间倒序）
-    pub fn list_snapshots(&self) -> Vec<(String, crate::agent::snapshots::SnapshotManifest)> {
-        crate::agent::snapshots::SnapshotStore::new(&self.id).list_points()
+    pub fn list_snapshots(&self) -> Vec<(String, crate::agent::sessions::SnapshotManifest)> {
+        self.snapshots.list_points()
     }
 
     /// 列工作目录（或其中某子目录）的一层内容（session.list_files RPC；
@@ -196,7 +196,7 @@ impl Session {
     /// 恢复编辑快照：先把当前状态另存为可再撤销点，再写回旧文件。
     /// 只做文件侧动作，不写对话事实；调用方决定这是纯文件回退还是统一回退。
     fn restore_snapshot(&self, point: &str) -> Result<usize, String> {
-        let store = crate::agent::snapshots::SnapshotStore::new(&self.id);
+        let store = self.snapshots.clone();
         let manifest = store
             .list_points()
             .into_iter()
@@ -262,7 +262,6 @@ impl Session {
             return Err("还有待处理的审批或提问，先处理再回退".to_string());
         }
         if self
-            .execution
             .tasks
             .list()
             .iter()
@@ -301,7 +300,7 @@ impl Session {
             );
         }
 
-        let store = crate::agent::snapshots::SnapshotStore::new(&self.id);
+        let store = self.snapshots.clone();
         let restore = match snapshot_point.as_ref() {
             Some(point) => {
                 let (intent, restored) = store.begin_restore(point, target_seq, max)?;
@@ -459,7 +458,7 @@ mod tests {
             SessionRegistryConfig::default(),
             wem_provider::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
-            crate::agent::hooks::HookEngine::new(Vec::new()),
+            crate::agent::hook::HookEngine::new(Vec::new()),
         );
         let id = mgr
             .create_session(AgentConfig::default())
@@ -474,7 +473,7 @@ mod tests {
         let file = dir.path().join("a.txt");
         std::fs::write(&file, "original").unwrap();
 
-        let store = crate::agent::snapshots::SnapshotStore::new(&id);
+        let store = crate::agent::sessions::SnapshotStore::new(&id);
         let point = store.open_point().unwrap();
         store.save_file(&point, &file);
         std::fs::write(&file, "changed").unwrap();

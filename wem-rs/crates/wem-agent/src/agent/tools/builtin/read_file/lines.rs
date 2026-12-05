@@ -6,7 +6,6 @@ use std::path::Path;
 use wem_provider::ContentBlock;
 
 use crate::agent::tools::ToolContext;
-use crate::agent::tools::result::is_session_artifact;
 
 use super::artifact::read_artifact;
 use super::image::read_image;
@@ -39,7 +38,7 @@ pub(super) async fn read_one(
     }
     // 落盘产物按字符范围读（见 artifact.rs）：它是工具结果里超长的那些，行号视图
     // 从第 1 行起一趟趟翻要很多次往返。图片先分派——二进制产物也存在同一个目录里
-    if is_session_artifact(&ctx.ident.session_id, path) {
+    if ctx.artifacts.is_artifact(path) {
         return read_artifact(ctx, path, offset, limit).await;
     }
     let content = tokio::fs::read_to_string(path)

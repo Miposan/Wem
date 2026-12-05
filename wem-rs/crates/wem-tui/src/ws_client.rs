@@ -983,6 +983,9 @@ impl DaemonApi for AgentClient {
             snapshot.main_agent.stream_epoch.clone(),
             snapshot.main_agent.last_seq,
         ));
+        // 快照名册里已经在的成员现在就订上：观察它们的视图靠这条订阅收实时事件，
+        // 不能等到下一次名册推送（成员状态不变就没有推送）
+        sync_agent_subscriptions(&self.state, session_id, &snapshot.roster).await;
         Ok(snapshot)
     }
 
@@ -1291,6 +1294,79 @@ mod tests {
                 Ok(AgentEvent::Error { message }) if message == "这里出错"
             ),
             "焦点会话的错误进当前视图"
+        );
+    }
+
+    /// 名册里带一个子 agent a1
+    fn roster_with_sub(agent_id: &str) -> SessionRoster {
+        let entry = |id: &str, status: &str| wem_protocol::wire::agent::session::RosterEntry {
+            id: id.into(),
+            agent_id: Some(id.into()),
+            name: String::new(),
+            summary: String::new(),
+            status: status.into(),
+            model: "test".into(),
+            running_tasks: 0,
+        };
+        SessionRoster {
+            main_agent: entry("main", "idle"),
+            sub_agents: vec![entry(agent_id, "running")],
+            tasks: Vec::new(),
+        }
+    }
+
+    /// 观察子 agent 靠对它的订阅收实时事件：名册里出现就订上，它的 TextDelta 进
+    /// 观察流；切到别的会话后订阅退掉、事件不再进来。边界是会话 id 相同，
+    /// 不是「焦点在主 agent」
+    #[tokio::test]
+    async fn sub_agent_events_reach_the_observe_stream_only_while_focused() {
+        let state = state_focused_on("s1");
+        let mut sub_events = state.sub_events_tx.subscribe();
+        sync_agent_subscriptions(&state, "s1", &roster_with_sub("a1")).await;
+        assert!(
+            state
+                .subscribed_agents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains("a1"),
+            "名册里的子 agent 要订上，观察视图才有实时事件"
+        );
+
+        dispatch_notification(
+            &state,
+            notifications::AGENT_EVENT,
+            main_text_event("s1", "a1", "子 agent 的话"),
+        )
+        .await;
+        assert!(
+            matches!(
+                sub_events.try_recv(),
+                Ok((agent_id, AgentEvent::TextDelta { text })) if agent_id == "a1" && text == "子 agent 的话"
+            ),
+            "焦点会话里子 agent 的事件要进观察流"
+        );
+
+        let client = AgentClient {
+            state: state.clone(),
+        };
+        client.set_focus("s2");
+        assert!(
+            state
+                .subscribed_agents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "切走就退订上一个会话的成员"
+        );
+        dispatch_notification(
+            &state,
+            notifications::AGENT_EVENT,
+            main_text_event("s1", "a1", "切走之后"),
+        )
+        .await;
+        assert!(
+            sub_events.try_recv().is_err(),
+            "切走后不再收上一个会话的事件"
         );
     }
 

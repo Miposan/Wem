@@ -14,7 +14,7 @@ pub(crate) enum ShellBackendKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ShellBackend {
+pub struct ShellBackend {
     exe: String,
     kind: ShellBackendKind,
     label: String,
@@ -25,7 +25,7 @@ static SHELL_PROMPT: OnceLock<String> = OnceLock::new();
 
 /// 交给解释器的脚本 + 给模型的改写说明（纯函数产物，便于单测）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ScriptPlan {
+pub struct ScriptPlan {
     /// 真正执行的那段脚本（错误偏好、运算符改写、退出码归一都已并入）
     pub script: String,
     /// 非空 = 这次组装改写过命令，说明必须随工具结果回灌模型——
@@ -39,14 +39,14 @@ pub fn set_shell_override(shell: Option<String>) {
     let _ = SHELL_PROMPT.set(backend.prompt());
 }
 
-pub(crate) fn current() -> ShellBackend {
+pub fn current() -> ShellBackend {
     backend_for(
         SHELL_OVERRIDE.get().and_then(|value| value.as_deref()),
         cfg!(target_os = "windows"),
     )
 }
 
-pub(crate) fn current_prompt() -> &'static str {
+pub fn current_prompt() -> &'static str {
     SHELL_PROMPT.get_or_init(|| current().prompt()).as_str()
 }
 
@@ -104,7 +104,7 @@ impl ShellBackend {
 
     /// 把模型给的命令组装成解释器脚本。PowerShell 的两处差异在这里一次解决：
     /// 错误偏好（原生命令写 stderr 不再被判成终止错误）与逻辑运算符（5.x 不支持）
-    pub(crate) fn prepare(&self, command: &str) -> ScriptPlan {
+    pub fn prepare(&self, command: &str) -> ScriptPlan {
         match self.kind {
             ShellBackendKind::PowerShell => {
                 plan_powershell_script(command, self.is_legacy_powershell())
@@ -145,7 +145,7 @@ impl ShellBackend {
         }
     }
 
-    pub(crate) fn runtime_detail(&self) -> String {
+    pub fn runtime_detail(&self) -> String {
         format!("Backend: {} · {}", self.label(), self.syntax_hint())
     }
 
@@ -217,12 +217,12 @@ impl ShellBackend {
 
     /// PTY 路径需要真实交互能力：PowerShell 的 `-NonInteractive` 会让
     /// Read-Host 等提示直接失败，与 pty_inputs 的用途冲突。
-    pub(crate) fn program_and_args_for_pty(&self, command: &str) -> (String, Vec<String>) {
+    pub fn program_and_args_for_pty(&self, command: &str) -> (String, Vec<String>) {
         (self.exe.clone(), self.command_args_with(command, true))
     }
 }
 
-pub(crate) fn build_shell_command(
+pub fn build_shell_command(
     command: &str,
     working_dir: &std::path::Path,
 ) -> tokio::process::Command {

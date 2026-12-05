@@ -10,5 +10,6 @@ mod backend;
 mod terminal;
 
 pub use backend::set_shell_override;
-pub(crate) use backend::{build_shell_command, current, current_prompt};
-pub(crate) use terminal::TerminalCleaner;
+pub use backend::{ScriptPlan, ShellBackend};
+pub use backend::{build_shell_command, current, current_prompt};
+pub use terminal::TerminalCleaner;

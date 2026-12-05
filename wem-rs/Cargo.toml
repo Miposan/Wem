@@ -5,6 +5,7 @@ members = [
     "crates/wem-provider",
     "crates/wem-db",
     "crates/wem-agent",
+    "crates/wem-agent-core",
     "crates/wem-doc",
     "crates/wem-knowledge",
     "crates/wem-daemon",
