@@ -4,15 +4,15 @@
 //! 由 daemon 投影：条目里的账本消息换成接口消息，占用按线上字段名重排。
 //! 条目形状与登记口径都在这里定一次，界面看到的构成与本内核看到的是同一份。
 
-use super::entry::ContextEntry;
+use super::manager::ModelContext;
 use super::metering::usage::UsageSamples;
 use crate::agent::ledger::MessageKind;
 
 pub struct ContextView {
     /// 本次预览按哪个模型算的（预算与窗口都随它）
     pub model: String,
-    /// 组装顺序的条目；消息是账本消息
-    pub entries: Vec<ContextEntry>,
+    /// 组装产物本身：system 与工具声明是字段，条目是环境项与消息
+    pub context: ModelContext,
     pub stats: ContextStats,
     /// 这一次的占用与分账（与 Usage 事件同一个出口）
     pub usage: UsageSamples,

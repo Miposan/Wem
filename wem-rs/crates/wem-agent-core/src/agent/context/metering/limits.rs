@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::runtime::AgentKind;
+use crate::agent::AgentKind;
 
 /// 默认上下文预算（模型条目未声明 ctx 时的兜底）。预算属于本次模型路由：
 /// 每轮组装前按「模型声明 > 此默认」解析，会话不保存固定预算
@@ -45,8 +45,8 @@ pub fn effective_context_budget(
 #[cfg(test)]
 mod tests {
     use super::effective_context_budget;
+    use crate::agent::AgentKind;
     use crate::agent::context::ContextLimits;
-    use crate::agent::runtime::AgentKind;
 
     #[test]
     fn role_limits_are_independent_and_clamped_to_the_model_window() {

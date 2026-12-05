@@ -27,7 +27,7 @@ pub(crate) struct CompositionInput {
 pub(crate) fn compose(
     input: CompositionInput,
     prompt: &dyn crate::agent::prompt_text::PromptText,
-) -> Result<ModelContext, String> {
+) -> ModelContext {
     let mut messages = input.messages;
     // 重复只读结果的折叠先于截断：比对的是两份结果的完整内容（截断后的前缀
     // 相同不代表内容相同），且折掉长结果后剩下的那条能拿满本消息的预算
@@ -35,10 +35,7 @@ pub(crate) fn compose(
 
     sanitize_model_messages(&mut messages, input.context_budget, prompt);
 
-    let mut entries = vec![
-        ContextEntry::System(input.system),
-        ContextEntry::ToolSet(input.tool_set),
-    ];
+    let mut entries: Vec<ContextEntry> = Vec::new();
     if !input.runtime.is_empty() {
         entries.push(ContextEntry::Runtime {
             initial: true,
@@ -53,9 +50,11 @@ pub(crate) fn compose(
         MessageKind::Hook => ContextEntry::Hook(message),
         _ => ContextEntry::Message(message),
     }));
-    let context = ModelContext { entries };
-    context.validate()?;
-    Ok(context)
+    ModelContext {
+        system: input.system,
+        tool_set: input.tool_set,
+        entries,
+    }
 }
 
 /// 一次模型调用的两个入参：system 字段与按序的消息
@@ -77,10 +76,9 @@ pub struct ContextProjector;
 
 impl ContextProject for ContextProjector {
     fn project(&self, context: &ModelContext) -> ProviderInput {
-        let mut system = String::new();
+        let mut system = context.system.clone();
         for entry in &context.entries {
             match entry {
-                ContextEntry::System(content) => system.push_str(content),
                 ContextEntry::Runtime {
                     initial: true,
                     content,
@@ -104,9 +102,7 @@ impl ContextProject for ContextProjector {
                     initial: false,
                     content,
                 } => Some(ProviderMessage::user(content)),
-                ContextEntry::System(_)
-                | ContextEntry::ToolSet(_)
-                | ContextEntry::Runtime { initial: true, .. } => None,
+                ContextEntry::Runtime { initial: true, .. } => None,
             })
             .collect();
         ProviderInput { system, messages }
@@ -159,15 +155,12 @@ mod tests {
                 context_budget: 100_000,
             },
             &crate::tests::TestPrompt::default(),
-        )
-        .unwrap();
+        );
 
         let order: Vec<&str> = context
             .entries
             .iter()
             .map(|entry| match entry {
-                ContextEntry::System(_) => "system",
-                ContextEntry::ToolSet(_) => "toolset",
                 ContextEntry::Runtime { initial: true, .. } => "baseline",
                 ContextEntry::Runtime { initial: false, .. } => "runtime-update",
                 ContextEntry::Hook(_) => "hook",
@@ -176,16 +169,12 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            vec![
-                "system",
-                "toolset",
-                "baseline",
-                "message",
-                "message",
-                "runtime-update"
-            ],
-            "静态头 → 基线 → 历史 → 动态更新，这个顺序不能变"
+            vec!["baseline", "message", "message", "runtime-update"],
+            "基线 → 历史 → 动态更新，这个顺序不能变"
         );
+        // 静态头（system 与工具声明）是字段：恒在、不参与条目次序
+        assert_eq!(context.system, "STATIC");
+        assert!(!context.tool_set.defs().is_empty());
 
         // 基线拼在 system 字段尾部：它变化只废掉 system 的尾巴，不动正文
         let projected = ContextProjector.project(&context);
@@ -264,7 +253,6 @@ mod tests {
                 },
                 &crate::tests::TestPrompt::default(),
             )
-            .unwrap()
         };
 
         let first = turn(vec![
@@ -284,8 +272,7 @@ mod tests {
             "system 字段每轮都必须逐字节相同"
         );
         let defs = |context: &ModelContext| {
-            serde_json::to_string(context.tool_set().expect("必须包含 ToolSet").defs())
-                .unwrap_or_default()
+            serde_json::to_string(context.tool_set.defs()).unwrap_or_default()
         };
         assert_eq!(defs(&first), defs(&second), "工具声明每轮都必须逐字节相同");
 
@@ -326,8 +313,7 @@ mod tests {
                 context_budget: 100_000,
             },
             &crate::tests::TestPrompt::default(),
-        )
-        .unwrap();
+        );
 
         let messages = ContextProjector.project(&context).messages;
         assert_eq!(messages[0].role, Role::User);
@@ -377,8 +363,7 @@ mod tests {
                 context_budget: 100_000,
             },
             &crate::tests::TestPrompt::default(),
-        )
-        .unwrap();
+        );
 
         let projected = ContextProjector.project(&context).messages;
         let block = projected

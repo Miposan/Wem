@@ -8,8 +8,6 @@ edition = "2024"
 # 依赖清单里出现 wem-protocol，说明接口对象住进了内核（tests/dependencies.rs 钉着）
 # 内核也不许依赖会话与应用层（wem-agent）：依赖只有一个方向，wem-agent → 本 crate
 
-# 机器环境的约定（数据根、会话目录、日志、家目录）：谁都不拥有的底层
-wem-layout = { path = "../wem-layout" }
 # HTTP 客户端与 SSE 拆帧（provider 与外面说话的唯一出口）
 reqwest = { version = "0.12", features = ["stream", "json"] }
 eventsource-stream = "0.2.3"

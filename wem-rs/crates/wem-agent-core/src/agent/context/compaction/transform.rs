@@ -13,9 +13,9 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::background::{BackgroundCompactJob, schedule_compact};
+use crate::agent::config::AgentConfig;
 use crate::agent::context::ContextManager;
 use crate::agent::ledger::PersistFn;
-use crate::agent::runtime::config::AgentConfig;
 
 /// 压缩的出口：触发、通知、超窗恢复，判据与手段全在实现里
 #[async_trait::async_trait]

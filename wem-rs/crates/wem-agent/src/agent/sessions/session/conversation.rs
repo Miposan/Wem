@@ -444,7 +444,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::runtime::config::AgentConfig;
+    use crate::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 

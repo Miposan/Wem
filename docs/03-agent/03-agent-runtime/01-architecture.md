@@ -423,7 +423,7 @@ flowchart TB
 | 上下文 | `ContextManager`、`ModelContext`、`ContextEntry` | `wem-rs/crates/wem-agent/src/agent/context/` |
 | 成员与会话 | `Session`、`AgentEntry`、`SessionDeps` | `wem-rs/crates/wem-agent/src/agent/sessions/` |
 | 消息事实 | `AgentMessageLog`、`Message` | `wem-rs/crates/wem-agent/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/wire/agent/message.rs` |
-| 模型接入 | `ModelRegistry`、`Provider` | `wem-rs/crates/wem-provider/src/` |
+| 模型接入 | `ModelRegistry`、`Provider` | `wem-rs/crates/wem-agent-core/src/{vocabulary,model,provider}/` |
 | 执行资源 | `ExecutionResources`、`BackgroundExecutor`、`TaskRegistry` | `wem-rs/crates/wem-agent/src/agent/runtime/resources.rs`、`wem-rs/crates/wem-agent/src/agent/tasks/` |
 | 状态与事件 | `AgentRunState`、`Phase`、`AgentEvent` | `wem-rs/crates/wem-protocol/src/wire/agent/event.rs` |
 

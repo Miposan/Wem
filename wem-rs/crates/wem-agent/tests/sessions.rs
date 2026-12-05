@@ -410,7 +410,7 @@ async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
     let hub = build_hub(provider.clone());
     // 老会话的白名单：改名前的写法
     let id = hub
-        .create_session(wem_agent::agent::runtime::AgentConfig {
+        .create_session(wem_agent::agent::config::AgentConfig {
             model: "mock-1".to_string(),
             working_dir: dir.clone(),
             allowed_tools: vec!["file_read".to_string()],
@@ -512,7 +512,7 @@ fn work_dir() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 fn new_session(hub: &Arc<SessionRegistry>, dir: &std::path::Path) -> String {
-    hub.create_session(wem_agent::agent::runtime::AgentConfig {
+    hub.create_session(wem_agent::agent::config::AgentConfig {
         model: "mock-1".to_string(),
         working_dir: dir.to_path_buf(),
         ..Default::default()
@@ -704,7 +704,8 @@ async fn a_compacted_session_rebuilds_the_same_context_from_the_fold_start() {
 
     // 模型视角的对话条目。环境注入随会话是否已有环境基线而变，不参与比较
     let conversation = |view: &ContextView| -> Vec<String> {
-        view.entries
+        view.context
+            .entries
             .iter()
             .filter_map(|entry| match entry {
                 ContextEntry::Message(message) if message.kind() != MessageKind::Environment => {
@@ -1016,7 +1017,7 @@ async fn budget_stops_the_run() {
     ]));
     let hub = build_hub(provider.clone());
     let id = hub
-        .create_session(wem_agent::agent::runtime::AgentConfig {
+        .create_session(wem_agent::agent::config::AgentConfig {
             model: "mock-1".to_string(),
             working_dir: dir.clone(),
             budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即超

@@ -18,6 +18,8 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::AgentKind;
+use crate::agent::config::AgentConfig;
 use crate::agent::context::{ContextLimits, ContextPolicy, ContextProject, ContextTransform};
 use crate::agent::context::{ContextManager, effective_context_budget};
 use crate::agent::events::AgentUpdate;
@@ -27,8 +29,6 @@ use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{InputCommand, InputPersistFn, PersistFn};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::question::{Question, QuestionReply};
-use crate::agent::runtime::AgentKind;
-use crate::agent::runtime::config::AgentConfig;
 use crate::agent::runtime::loop_runner::AgentLoop;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::tool_gate::{ToolGate, ToolRunner};

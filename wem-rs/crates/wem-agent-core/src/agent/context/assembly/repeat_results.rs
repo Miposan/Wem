@@ -304,8 +304,7 @@ mod tests {
                 context_budget: 100_000,
             },
             &crate::tests::TestPrompt::default(),
-        )
-        .unwrap();
+        );
 
         let projected = ContextProjector.project(&context).messages;
         let uses: Vec<&str> = projected

@@ -16,9 +16,7 @@
 
 pub mod agent;
 pub mod checkpoint;
-pub mod config;
 pub mod error;
-mod kind;
 pub mod loop_runner;
 pub mod resources;
 pub mod tool_batch;
@@ -29,7 +27,5 @@ pub use agent::{
     AgentRunState, AgentRuntime, ApprovalRequest, Delivered, Delivery, DoneCallback,
     PendingInteraction, PendingMessage, QuestionRequest, RunCompletion, RunHandle, WorkLease,
 };
-pub use config::AgentConfig;
 pub use error::AgentError;
-pub use kind::AgentKind;
 pub use resources::ExecutionResources;

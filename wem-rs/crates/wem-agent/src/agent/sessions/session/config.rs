@@ -3,7 +3,7 @@
 //! 变化的理由：可调的旋钮会变（模型、思考档位、可选来源）；落库纪律不变——
 //! 运行时锁只包住「读旧值 + 写新值」，持久层 IO 在锁外，失败再取锁回滚。
 
-use crate::agent::runtime::config::AgentConfig;
+use crate::agent::config::AgentConfig;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::agent::tools::ToolSurface;
 use crate::repo::agent_repo::main_agent_key;
@@ -285,7 +285,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::runtime::config::AgentConfig;
+    use crate::agent::config::AgentConfig;
     use crate::repo::agent_repo::main_agent_key;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
@@ -303,19 +303,11 @@ mod tests {
             .unwrap();
         let view = session.context_view("main").await.unwrap();
         let tool_names = view
-            .entries
+            .context
+            .tool_set
+            .defs()
             .iter()
-            .filter_map(|entry| match entry {
-                crate::agent::context::ContextEntry::ToolSet(tool_set) => Some(
-                    tool_set
-                        .defs()
-                        .iter()
-                        .map(|tool| tool.name.as_str())
-                        .collect::<Vec<_>>(),
-                ),
-                _ => None,
-            })
-            .flatten()
+            .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>();
         assert!(tool_names.contains(&"mcp__demo__probe"), "{tool_names:?}");
 

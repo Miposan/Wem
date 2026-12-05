@@ -330,7 +330,7 @@ pub(crate) fn context_view(
 ) -> ContextSnapshot {
     let ContextView {
         model,
-        entries,
+        context,
         stats,
         usage,
     } = view;
@@ -348,11 +348,16 @@ pub(crate) fn context_view(
         last_usage,
         recent_usage,
     } = usage;
+    // 线上形状把 system 与工具声明也排成条目；内核里它们是字段，固定最前两位
+    let mut entries: Vec<ContextEntry> = Vec::with_capacity(context.entries.len() + 2);
+    entries.push(ContextEntry::System(context.system.clone()));
+    entries.push(tool_set_view(&context.tool_set));
+    entries.extend(context.entries.iter().map(context_entry_view));
     ContextSnapshot {
         session_id: session_id.to_string(),
         agent_id: agent_id.to_string(),
         model: model.clone(),
-        entries: entries.iter().map(context_entry_view).collect(),
+        entries,
         stats: ContextEntryStats {
             environment_count: stats.environment_count,
             message_count: stats.message_count,
@@ -468,10 +473,10 @@ pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
 
 // ─── 身份、配置、运行事实与权限 ─────────────────────────────────
 
-pub(crate) fn agent_kind_view(kind: wem_agent::agent::runtime::AgentKind) -> AgentKind {
+pub(crate) fn agent_kind_view(kind: wem_agent::agent::AgentKind) -> AgentKind {
     match kind {
-        wem_agent::agent::runtime::AgentKind::Main => AgentKind::Main,
-        wem_agent::agent::runtime::AgentKind::Sub => AgentKind::Sub,
+        wem_agent::agent::AgentKind::Main => AgentKind::Main,
+        wem_agent::agent::AgentKind::Sub => AgentKind::Sub,
     }
 }
 
@@ -485,8 +490,8 @@ fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) -> AgentRunSt
     }
 }
 
-fn agent_config_view(config: &wem_agent::agent::runtime::AgentConfig) -> AgentConfig {
-    let wem_agent::agent::runtime::AgentConfig {
+fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentConfig {
+    let wem_agent::agent::config::AgentConfig {
         model,
         temperature,
         allowed_tools,
@@ -690,7 +695,7 @@ pub(crate) fn rewind_point_view(point: &wem_agent::repo::session_repo::RewindPoi
 
 pub(crate) fn agent_config_from_request(
     request: CreateSessionRequest,
-) -> wem_agent::agent::runtime::AgentConfig {
+) -> wem_agent::agent::config::AgentConfig {
     let CreateSessionRequest {
         model,
         temperature,
@@ -701,7 +706,7 @@ pub(crate) fn agent_config_from_request(
         thinking,
         enabled_sources,
     } = request;
-    let mut config = wem_agent::agent::runtime::AgentConfig::default();
+    let mut config = wem_agent::agent::config::AgentConfig::default();
     if let Some(model) = model {
         config.model = model;
     }
@@ -773,24 +778,6 @@ pub(crate) fn user_context(
 
 fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntry {
     match entry {
-        wem_agent::agent::context::ContextEntry::System(content) => {
-            ContextEntry::System(content.clone())
-        }
-        wem_agent::agent::context::ContextEntry::ToolSet(tool_set) => {
-            ContextEntry::ToolSet(ContextToolSet {
-                generation: tool_set.generation(),
-                deferred_sources: tool_set.deferred_source_ids().to_vec(),
-                tools: tool_set
-                    .defs()
-                    .iter()
-                    .map(|tool| ContextToolDefinition {
-                        name: tool.name.clone(),
-                        description: tool.description.clone(),
-                        input_schema: tool.input_schema.clone(),
-                    })
-                    .collect(),
-            })
-        }
         wem_agent::agent::context::ContextEntry::Runtime { initial, content } => {
             ContextEntry::Runtime(ContextRuntime {
                 initial: *initial,
@@ -804,4 +791,21 @@ fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> Contex
             ContextEntry::Message(message_view(message))
         }
     }
+}
+
+/// 工具声明 → 线上条目（与 daemon 的投影同一份形状）
+fn tool_set_view(tool_set: &wem_agent::agent::tools::AgentToolSet) -> ContextEntry {
+    ContextEntry::ToolSet(ContextToolSet {
+        generation: tool_set.generation(),
+        deferred_sources: tool_set.deferred_source_ids().to_vec(),
+        tools: tool_set
+            .defs()
+            .iter()
+            .map(|tool| ContextToolDefinition {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
+            })
+            .collect(),
+    })
 }

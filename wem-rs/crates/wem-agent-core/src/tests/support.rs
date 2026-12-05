@@ -12,8 +12,8 @@ use crate::vocabulary::{ProviderMessage, Usage};
 use futures::stream;
 use tokio::sync::Mutex;
 
+use crate::agent::config::AgentConfig;
 use crate::agent::context::{ContextManager, ContextTransform};
-use crate::agent::runtime::config::AgentConfig;
 use crate::agent::tools::context::ToolContext;
 
 // ─── 数据根隔离 ──────────────────────────────────────────────
@@ -246,7 +246,7 @@ pub(crate) struct AllToolsSurface;
 impl crate::agent::tools::ToolSurface for AllToolsSurface {
     fn names(
         &self,
-        _kind: crate::agent::runtime::AgentKind,
+        _kind: crate::agent::AgentKind,
         _allowed: &[String],
         registry: &crate::agent::tools::ToolRegistry,
     ) -> Vec<String> {

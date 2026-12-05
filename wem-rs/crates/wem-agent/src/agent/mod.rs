@@ -12,14 +12,14 @@ pub mod message_index;
 pub mod process;
 pub mod sessions;
 pub mod settings;
-pub mod shell;
+
 pub mod tasks;
 pub mod tools;
 
 // 内核按原路径转出：wem_agent::agent::{context, runtime, tools, ...}
 pub use wem_agent_core::agent::{
-    AgentRuntime, PendingInteraction, background, context, event_stream, events, hook, inbox,
-    ledger, permission, prompt_text, question, runtime, tool_source, tool_stats,
+    AgentKind, AgentRuntime, PendingInteraction, background, config, context, event_stream, events,
+    hook, inbox, ledger, permission, prompt_text, question, runtime, tool_source, tool_stats,
 };
 // daemon / TUI 从这里拿的入口（其余类型的正确入口：crate 内走 sessions:: 全路径，
 // 客户端走 wem-protocol）

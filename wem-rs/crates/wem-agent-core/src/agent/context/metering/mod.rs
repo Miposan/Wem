@@ -4,6 +4,5 @@
 //! usage 估算占用并用 provider 真实用量校准。
 //! 工具结果的截断与配对修复不在这里：那是工具层的事（tools/layer/pairing）
 
-pub(super) mod estimate;
 pub(super) mod limits;
 pub(super) mod usage;

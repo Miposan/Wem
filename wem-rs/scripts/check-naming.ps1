@@ -6,6 +6,11 @@ $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\crates')).Path
 $forbidden = @('Data', 'Manager', 'Helper', 'Util', 'Utils', 'Impl', 'Processor', 'Dto', 'Wire', 'Inner', 'Entity')
+# Deliberate exceptions. ContextManager owns the state of one run (entries, usage,
+# compaction status, effective view); every method maintains that state, and no
+# noun names it better without inventing one. Owner's call, recorded here so the
+# exception is visible instead of silently passing.
+$exempt = @('ContextManager')
 $pattern = '^\s*pub (struct|enum|trait|type) ([A-Za-z0-9_]+)'
 
 $hits = @()
@@ -15,6 +20,7 @@ Get-ChildItem -Path $root -Recurse -File -Filter *.rs |
         $relative = $_.FullName.Substring($root.Length + 1)
         Select-String -Path $_.FullName -Pattern $pattern | ForEach-Object {
             $name = $_.Matches[0].Groups[2].Value
+            if ($exempt -contains $name) { return }
             foreach ($suffix in $forbidden) {
                 if ($name.EndsWith($suffix)) {
                     $hits += ('{0}:{1}  {2} (forbidden suffix: {3})' -f $relative, $_.LineNumber, $name, $suffix)

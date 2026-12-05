@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
+use crate::agent::config::AgentConfig;
 use crate::agent::context::ContextPolicy;
 use crate::agent::ledger::LedgerMessage;
-use crate::agent::runtime::config::AgentConfig;
 use crate::vocabulary::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
@@ -55,70 +55,16 @@ pub struct ContextPreview {
     pub usage: UsageSamples,
 }
 
-/// 一次模型调用的完整上下文。有序环境项与消息在构造后不再变化；占用（含本地
-/// 估算）不挂在这里——它只有一个出口（ContextUsage::used），产物本身不携带
-/// 第二个数字供人比较。
+/// 一次模型调用的完整上下文。system 与工具声明是字段：恒在、结构上必然唯一，
+/// 位置不是条目的序列问题（以前靠 validate 逐条查「第一个是不是 System、第二个
+/// 是不是 ToolSet」，那是把类型能保证的事写成了运行期校验）。有序环境项与消息
+/// 在构造后不再变化；占用（含本地估算）不挂在这里——它只有一个出口
+/// （ContextUsage::used），产物本身不携带第二个数字供人比较。
 #[derive(Clone)]
 pub struct ModelContext {
+    pub system: String,
+    pub tool_set: AgentToolSet,
     pub entries: Vec<ContextEntry>,
-}
-
-impl ModelContext {
-    /// 校验 Provider 投影所依赖的结构：固定环境前缀必须位于所有可见消息之前。
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        let mut system_count = 0;
-        let mut tool_set_count = 0;
-        let mut initial_runtime_count = 0;
-        let mut visible_seen = false;
-
-        for (index, entry) in self.entries.iter().enumerate() {
-            match entry {
-                ContextEntry::System(_) => {
-                    if index != 0 {
-                        return Err("System 条目只能位于 ModelContext 首位".into());
-                    }
-                    system_count += 1;
-                }
-                ContextEntry::ToolSet(_) => {
-                    if visible_seen || index != 1 || system_count != 1 {
-                        return Err("ToolSet 条目只能紧跟 System，位于消息前缀".into());
-                    }
-                    tool_set_count += 1;
-                }
-                ContextEntry::Runtime { initial: true, .. } => {
-                    if visible_seen || tool_set_count != 1 {
-                        return Err("首次 Runtime 条目只能位于固定环境前缀".into());
-                    }
-                    initial_runtime_count += 1;
-                }
-                ContextEntry::Runtime { initial: false, .. }
-                | ContextEntry::Hook(_)
-                | ContextEntry::Message(_) => visible_seen = true,
-            }
-        }
-
-        if system_count != 1 {
-            return Err(format!(
-                "ModelContext 必须包含且只包含一个 System 条目，实际 {system_count} 个"
-            ));
-        }
-        if tool_set_count != 1 {
-            return Err(format!(
-                "ModelContext 必须包含且只包含一个 ToolSet 条目，实际 {tool_set_count} 个"
-            ));
-        }
-        if initial_runtime_count > 1 {
-            return Err("ModelContext 不能包含多个首次 Runtime 条目".into());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn tool_set(&self) -> Option<&AgentToolSet> {
-        self.entries.iter().find_map(|entry| match entry {
-            ContextEntry::ToolSet(tool_set) => Some(tool_set),
-            _ => None,
-        })
-    }
 }
 
 /// 后台压缩的状态（后台预备 + Step 边界替换；全部内存态，不持久化——
@@ -386,8 +332,8 @@ impl ContextManager {
 
     /// 把一份组装产物记进计量，返回「占了多少」——压缩决策、状态栏、/status
     /// 读的都是这一个数。先记再读，读回来的才不会落后于刚组装好的视图
-    pub(crate) fn reestimate(&mut self, entries: &[ContextEntry]) -> u32 {
-        self.usage.reestimate_entries(entries);
+    pub(crate) fn reestimate(&mut self, context: &ModelContext) -> u32 {
+        self.usage.reestimate_entries(context);
         self.usage.used()
     }
 
@@ -637,14 +583,14 @@ impl ContextManager {
 
     pub(crate) fn preview_usage(
         &self,
-        entries: &[ContextEntry],
+        context: &ModelContext,
         context_budget: u32,
         tool_schema_budget: u32,
     ) -> UsageSamples {
         // 同一出口的克隆：预览问的是「下一步会占多少」，不能改真实状态
         let mut state = self.usage.clone();
         state.reset_anchor();
-        state.reestimate_entries(entries);
+        state.reestimate_entries(context);
         state.snapshot(
             context_budget,
             self.compact_status(),
@@ -865,40 +811,6 @@ mod tests {
     }
 
     #[test]
-    fn model_context_keeps_fixed_headers_in_the_prefix_but_allows_runtime_updates() {
-        let tool_set = AgentToolSet::resolve(&ToolRegistry::new(), &[], &[], &[], 0);
-        let context = ModelContext {
-            entries: vec![
-                ContextEntry::System("system".into()),
-                ContextEntry::ToolSet(tool_set),
-                ContextEntry::Message(LedgerMessage::user("hello")),
-                ContextEntry::Runtime {
-                    initial: false,
-                    content: "folder changed".into(),
-                },
-                ContextEntry::Message(LedgerMessage::user("next")),
-            ],
-        };
-
-        assert!(context.validate().is_ok());
-
-        let invalid = ModelContext {
-            entries: vec![
-                ContextEntry::System("system".into()),
-                ContextEntry::Message(LedgerMessage::user("hello")),
-                ContextEntry::ToolSet(AgentToolSet::resolve(
-                    &ToolRegistry::new(),
-                    &[],
-                    &[],
-                    &[],
-                    0,
-                )),
-            ],
-        };
-        assert!(invalid.validate().is_err());
-    }
-
-    #[test]
     fn no_progress_counter_and_stall() {
         let mut cm = cm_with(ContextPolicy::default());
         cm.calibrate(Usage {
@@ -920,7 +832,11 @@ mod tests {
             output_tokens: 10,
             ..Default::default()
         });
-        cm.reestimate(&[]);
+        cm.reestimate(&ModelContext {
+            system: String::new(),
+            tool_set: AgentToolSet::resolve(&ToolRegistry::new(), &[], &[], &[], 0),
+            entries: Vec::new(),
+        });
         cm.record_compact_effect();
         assert_eq!(
             cm.summary_gate(),

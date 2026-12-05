@@ -75,15 +75,14 @@
 
 49. **名字说是什么，不说怎么用，不自造缩写**：不删字（message 不写 msg），常见缩写可用（id、url、ref）。类型是名词（LedgerMessage、MessageKind），trait 是能力（Provider），newtype 与内层同义（MessageSender 不叫 SenderWrap）。
 50. **数字带单位，布尔带判断词**：created_at_ms、original_bytes、max_tokens；布尔用 is_ / has_ / should_，不用 flag、check、enabled_only。
-51. **禁止无信息后缀**：Data、Manager、Helper、Util、Utils、Impl、Processor 一律不许出现在类型名末尾——出现就说明这个概念还没想清是什么。Info 只在「某物的静态描述」时可用（ProviderInfo 是一个端点的描述），且不得与主类型在同一域里同形重复。这条与下一条同由 `wem-rs/scripts/check-naming.ps1` 机器检查（脚本是纯 ASCII，Windows PowerShell 5.1 读无 BOM 的 UTF-8 会当 ANSI 并解析失败）。
-52. **同一概念出现两套时，两边名字都要自解释**：禁止 Dto、Wire、Inner、Entity 这类后缀区分内外。对外那份用领域裸名（Message），内部那份用说明处境的名字（LedgerMessage、provider::Usage）。靠别名 use ... as 消歧是症状，不是解法。
-53. **原子对象用领域裸名，不带域前缀**：ContentBlock、Role、ToolArtifactRef 不属于任何一层，所以不叫 CoreContentBlock、SharedContentBlock。
-54. **文件名 = 主类型名（snake_case），一个概念一个文件**：MessageSender 的文件叫 sender.rs 或 message_sender.rs，不许塞进 id.rs 凑数。入口 mod.rs、lib.rs 只声明与转出。
-55. **方法与构造器按标准库约定**：as_ 借用转引用、to_ 生成新值（有代价）、into_ 消费自身、take_ 取走并置空、set_、with_（闭包访问）、replace_；构造器 new 唯一，多个用 new_with_，返回 Result 的用 try_new_；值转换优先 from_ 配 From 实现。clippy 的 wrong_self_convention、new_without_default 已在盯。
-56. **测试名断言行为，用完整句子**：settle_follows_process_exit_even_when_grandchild_holds_the_pipe 是合格样本，test_parse、works 不合格。
-57. **常量用 UPPER_SNAKE 且名字带量纲**：PIPE_DRAIN_TIMEOUT_MS 而不是 PIPE_DRAIN_TIMEOUT；阈值配一句防什么、不满足会怎样（第 27 条）。
-58. **命名债记在清单里，一次改清，不顺手改**：当前为空（RequestUsage→UsageReport、Usage.request→report、UsageSnapshot→UsageSamples 三条已清）。再出现同类问题记在这里，等下一次协议变更一起改，因为要动前端生成产物与 import。
-59. **集合类类型用单数名词加角色后缀，不用裸复数**：SessionRegistry、McpRegistry、BackgroundExecutor、SessionSet；裸复数只用于字段与局部变量（sessions、messages）。
+51. **同一概念出现两套时，两边名字都要自解释**：禁止 Dto、Wire、Inner、Entity 这类后缀区分内外。对外那份用领域裸名（Message），内部那份用说明处境的名字（LedgerMessage、provider::Usage）。靠别名 use ... as 消歧是症状，不是解法。
+52. **原子对象用领域裸名，不带域前缀**：ContentBlock、Role、ToolArtifactRef 不属于任何一层，所以不叫 CoreContentBlock、SharedContentBlock。
+53. **文件名 = 主类型名（snake_case），一个概念一个文件**：MessageSender 的文件叫 sender.rs 或 message_sender.rs，不许塞进 id.rs 凑数。入口 mod.rs、lib.rs 只声明与转出。
+54. **方法与构造器按标准库约定**：as_ 借用转引用、to_ 生成新值（有代价）、into_ 消费自身、take_ 取走并置空、set_、with_（闭包访问）、replace_；构造器 new 唯一，多个用 new_with_，返回 Result 的用 try_new_；值转换优先 from_ 配 From 实现。clippy 的 wrong_self_convention、new_without_default 已在盯。
+55. **测试名断言行为，用完整句子**：settle_follows_process_exit_even_when_grandchild_holds_the_pipe 是合格样本，test_parse、works 不合格。
+56. **常量用 UPPER_SNAKE 且名字带量纲**：PIPE_DRAIN_TIMEOUT_MS 而不是 PIPE_DRAIN_TIMEOUT；阈值配一句防什么、不满足会怎样（第 27 条）。
+57. **命名债记在清单里，一次改清，不顺手改**：当前为空（RequestUsage→UsageReport、Usage.request→report、UsageSnapshot→UsageSamples 三条已清）。再出现同类问题记在这里，等下一次协议变更一起改，因为要动前端生成产物与 import。
+58. **集合类类型用单数名词加角色后缀，不用裸复数**：SessionRegistry、McpRegistry、BackgroundExecutor、SessionSet；裸复数只用于字段与局部变量（sessions、messages）。
 
 ## 代码规范：测试的临时文件
 

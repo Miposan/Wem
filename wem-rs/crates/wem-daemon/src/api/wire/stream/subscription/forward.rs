@@ -261,7 +261,7 @@ mod tests {
     async fn forward_keeps_delivering_across_session_unload_and_reload() {
         let sessions = hub_with_db();
         let id = sessions
-            .create_session(wem_agent::agent::runtime::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentConfig::default())
             .expect("建会话");
         let events = sessions
             .subscribe_agent_events(&id, "main")
@@ -309,7 +309,7 @@ mod tests {
     async fn metadata_forward_pushes_the_fresh_roster_after_a_reload() {
         let sessions = hub_with_db();
         let id = sessions
-            .create_session(wem_agent::agent::runtime::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentConfig::default())
             .expect("建会话");
         let metadata = sessions
             .subscribe_session_metadata(&id)

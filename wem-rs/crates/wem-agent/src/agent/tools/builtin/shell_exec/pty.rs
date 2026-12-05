@@ -4,7 +4,7 @@
 //! 交互——用户终端的 stdin 不接进来。用途是 ssh 首连的 yes、gh auth login 的
 //! 选项这类一次性回应。
 //!
-//! 读到的是终端流（ANSI 转义、CRLF、控制符都在里面），边读边用 agent::shell 的
+//! 读到的是终端流（ANSI 转义、CRLF、控制符都在里面），边读边用 agent::process 的
 //! TerminalCleaner 洗成纯文本；落盘与截断仍走执行门那一套，本模块只产出事实。
 //!
 //! 生命周期与普通命令同形：出生即登记（task_output 前台等待期间就能读）、
@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::agent::shell::{self, TerminalCleaner};
+use crate::agent::process::{commands as shell, terminal::TerminalCleaner};
 use crate::agent::tools::{ToolContext, ToolContextCapabilities};
 use wem_agent_core::agent::background::{
     BackgroundFailureReason, BackgroundKind, BackgroundOutputSource, BackgroundSpawn,

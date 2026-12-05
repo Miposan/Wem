@@ -374,10 +374,10 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use wem_agent_core::agent::config::AgentConfig;
     use wem_agent_core::agent::context::{
         ContextManager, ContextPolicy, ContextProject, PreviewRequest,
     };
-    use wem_agent_core::agent::runtime::config::AgentConfig;
     use wem_agent_core::agent::tools::ToolRegistry;
 
     /// 装配后的注册表（与 SessionRegistry::assemble 同一条路）

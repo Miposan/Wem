@@ -21,9 +21,9 @@ use std::time::Duration;
 use dashmap::DashMap;
 use tokio::sync::Mutex;
 
+use crate::agent::config::AgentConfig;
 use crate::agent::context::{ContextLimits, ContextPolicy};
 use crate::agent::event_stream::AgentEventStream;
-use crate::agent::runtime::config::AgentConfig;
 use crate::agent::settings::AgentSettings;
 use crate::repo::agent_repo::main_agent_key;
 
@@ -927,7 +927,7 @@ mod tests {
         use crate::agent::tools::ToolSurface;
         let mgr = SessionRegistry::new();
         let main_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
-            crate::agent::runtime::AgentKind::Main,
+            crate::agent::AgentKind::Main,
             &[],
             &mgr.deps.tools,
         );
@@ -961,7 +961,7 @@ mod tests {
         );
 
         let sub_names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
-            crate::agent::runtime::AgentKind::Sub,
+            crate::agent::AgentKind::Sub,
             &[],
             &mgr.deps.tools,
         );
@@ -984,7 +984,7 @@ mod tests {
         let mgr = SessionRegistry::new();
         let stale = vec!["file_read".to_string(), "file_write".to_string()];
         let names = crate::agent::sessions::agent_tools::SessionToolSurface.names(
-            crate::agent::runtime::AgentKind::Sub,
+            crate::agent::AgentKind::Sub,
             &stale,
             &mgr.deps.tools,
         );

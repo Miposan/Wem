@@ -43,12 +43,12 @@ use std::sync::Arc;
 use futures::StreamExt;
 use tokio::sync::Mutex;
 
+use crate::agent::AgentKind;
 use crate::agent::context::{
     AssembleRequest, ContextManager, ProviderInput, effective_context_budget,
 };
 use crate::agent::events::{AgentUpdate, LoopPhase, tool_call_end_summary};
 use crate::agent::ledger::{MessageSender, RunEnded, RunOutcome};
-use crate::agent::runtime::AgentKind;
 
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
@@ -99,7 +99,7 @@ struct TurnModel {
     model: String,
     provider: Option<Arc<dyn crate::provider::Provider>>,
     context_budget: u32,
-    agent_config: crate::agent::runtime::config::AgentConfig,
+    agent_config: crate::agent::config::AgentConfig,
 }
 
 /// LLM 单次响应的解析结果
@@ -382,7 +382,7 @@ impl AgentLoop {
                 .generate_with_recovery(&input, turn, &mut state)
                 .await?;
 
-            canonicalize_tool_names(&mut output.tool_calls, input.context.tool_set());
+            canonicalize_tool_names(&mut output.tool_calls, &input.context.tool_set);
             let malformed = malformed_tool_calls(&output.tool_calls);
             if !malformed.is_empty() {
                 // 一个批次里只要有一个结构坏调用，就整批不执行：合法调用可能已经改了
@@ -687,10 +687,7 @@ impl AgentLoop {
         input: &StepInput,
         state: &mut LoopState,
     ) -> Result<(), AgentError> {
-        let tool_set = input
-            .context
-            .tool_set()
-            .expect("ModelContext 必须包含 ToolSet");
+        let tool_set = &input.context.tool_set;
         let results = self
             .tool_runner
             .run(&output.tool_calls, &self.scope_id, tool_set)
@@ -761,9 +758,9 @@ impl AgentLoop {
         // 都只在下一次解析生效），内核只认这份名单
         let tool_names = self.deps.surface.names(
             if self.agent_id.is_some() {
-                crate::agent::runtime::AgentKind::Sub
+                crate::agent::AgentKind::Sub
             } else {
-                crate::agent::runtime::AgentKind::Main
+                crate::agent::AgentKind::Main
             },
             &assemble_config.allowed_tools,
             &self.deps.tools,
@@ -854,11 +851,7 @@ impl AgentLoop {
         })?;
         // 有序 ContextEntry 只在请求边界投影一次，重试继续借用这份 wire 输入。
         let ProviderInput { system, messages } = self.deps.projector.project(&input.context);
-        let tool_defs = input
-            .context
-            .tool_set()
-            .map(|set| set.defs())
-            .unwrap_or(&[]);
+        let tool_defs = input.context.tool_set.defs();
         // 建立 + 读流：
         // - 建立失败：可重试错误按策略重试；超长错误上抛给 run 层兜底恢复
         // - 流中断且尚无产出：整请求重试（对用户无感）
@@ -1151,6 +1144,8 @@ impl AgentLoop {
                 ..
             } = input;
             // 入队时消息已构造完整（含多模态附件块）——投递直接写入消息历史
+            // 正文随销账事件一起广播：客户端显示不依赖排队区配对
+            let text = message.text_content().unwrap_or_default().to_string();
             self.persist_message(message).await?;
             // 写日志之后再销账：中途崩溃时未销的重投、已销的不重投
             (self.deps.input_persist_fn)(InputCommand::Claim {
@@ -1159,7 +1154,7 @@ impl AgentLoop {
             .map_err(AgentError::EventLog)?;
             self.deps
                 .sink
-                .emit(AgentUpdate::InputClaimed { id, source })
+                .emit(AgentUpdate::InputClaimed { id, text, source })
                 .await;
         }
         Ok(())
@@ -1220,13 +1215,14 @@ impl AgentLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::config::AgentConfig;
     use crate::agent::context::{ContextLimits, ContextPolicy, ContextProjector};
     use crate::agent::hook::HookEngine;
     use crate::agent::inbox::{DeliveryTiming, InboundSource};
     use crate::agent::ledger::LedgerMessage;
     use crate::agent::permission::PermissionEngine;
     use crate::agent::runtime::tool_gate::ToolGate;
-    use crate::agent::runtime::{AgentConfig, AgentRuntime, ExecutionResources};
+    use crate::agent::runtime::{AgentRuntime, ExecutionResources};
     use crate::agent::tool_stats::AgentStats;
     use crate::agent::tools::{
         EventSink, HistoryQuery, HistoryQuerySource, HistorySearchHit, ToolRegistry, ToolResult,

@@ -1226,12 +1226,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::agent::config::AgentConfig;
     use crate::agent::context::{ContextLimits, ContextPolicy, ContextProjector};
     use crate::agent::event_stream::AgentEventStream;
     use crate::agent::hook::HookEngine;
     use crate::agent::permission::engine::RuleSet;
     use crate::agent::permission::{Behavior, PermissionEngine, RuleValue};
-    use crate::agent::runtime::{AgentConfig, AgentRuntime, ExecutionResources, RuntimeDeps};
+    use crate::agent::runtime::{AgentRuntime, ExecutionResources, RuntimeDeps};
     use crate::agent::tool_stats::AgentStats;
     use crate::agent::tools::registry::ToolHandler;
     use crate::agent::tools::{

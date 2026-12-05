@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agent::shell::TerminalCleaner;
+use crate::agent::process::terminal::TerminalCleaner;
 use crate::agent::tools::{
     Tool, ToolContext, ToolContextCapabilities, ToolResult, parse_tool_args, schema_for,
 };

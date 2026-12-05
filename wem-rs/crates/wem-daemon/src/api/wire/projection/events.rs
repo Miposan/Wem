@@ -91,8 +91,9 @@ pub(crate) fn agent_event(update: &AgentUpdate) -> AgentEvent {
             source: inbound_source_view(source),
             delivery: delivery_mode_view(*delivery),
         },
-        AgentUpdate::InputClaimed { id, source } => AgentEvent::InputClaimed {
+        AgentUpdate::InputClaimed { id, text, source } => AgentEvent::InputClaimed {
             id: id.clone(),
+            text: text.clone(),
             source: inbound_source_view(source),
         },
         AgentUpdate::ToolCallBegin { id, name, args } => AgentEvent::ToolCallBegin {
@@ -365,7 +366,7 @@ mod tests {
     async fn metadata_push_is_full_projection() {
         let sessions = SessionRegistry::new();
         let session_id = sessions
-            .create_session(wem_agent::agent::runtime::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentConfig::default())
             .expect("建会话");
         let (sink, mut outbox) = mpsc::channel(4);
         assert!(

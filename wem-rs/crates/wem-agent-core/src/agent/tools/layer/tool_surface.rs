@@ -5,9 +5,10 @@
 
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use crate::agent::AgentKind;
 use crate::agent::context::estimate_tool;
-use crate::agent::runtime::AgentKind;
 use crate::agent::tool_source::ToolSource;
 use crate::provider::ToolDef;
 
@@ -43,8 +44,11 @@ pub fn is_core_source(source: &str) -> bool {
 /// 组装开始时从工具箱解析一次，之后模型声明和工具执行都使用这份快照。
 #[derive(Clone)]
 pub struct AgentToolSet {
+    /// 唯一真相：名字 → 条目（快照里实际可用的工具）
     entries: BTreeMap<String, ToolEntry>,
-    defs: Vec<ToolDef>,
+    /// 声明面的派生快照：resolve 时从 entries 生成一次，clone 时共享。
+    /// 不另存一份「可独立更新」的列表——名字集合一律从 entries 取
+    defs: Arc<[ToolDef]>,
     generation: u64,
     discoverable_sources: BTreeSet<String>,
     deferred_sources: Vec<String>,
@@ -125,7 +129,7 @@ impl AgentToolSet {
                 deferred_sources.push(source);
             }
         }
-        let defs = selected
+        let defs: Arc<[ToolDef]> = selected
             .values()
             .map(|entry| entry.spec.model_def())
             .collect();
@@ -143,7 +147,7 @@ impl AgentToolSet {
     /// 模型写的工具名 → 本快照里的规范名。先认拼写差异，再查别名；目标不在本
     /// 快照里就不映射，走「未知工具」。命中别名时带一句说明，执行后回灌给模型
     pub(crate) fn resolve_name(&self, name: &str) -> Option<(String, Option<String>)> {
-        let available: Vec<String> = self.defs.iter().map(|def| def.name.clone()).collect();
+        let available: Vec<String> = self.entries.keys().cloned().collect();
         super::args::resolve_tool_name(name, &available, &self.aliases)
     }
 

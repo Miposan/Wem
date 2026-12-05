@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 
-use crate::agent::shell::current_prompt;
+use crate::agent::process::commands::current_prompt;
 use crate::agent::tools::{ShellTool, Tool, ToolContext, ToolResult, schema_for};
 
 use super::args::{ShellExecArgs, parse_invocation};

@@ -29,15 +29,9 @@ pub(crate) struct PendingToolCall {
 /// 模型写的工具名有出入时（read、bash、FileRead 这类别名或拼写差异）换成规范名。
 /// 映射后的名字进历史、进权限判定、进执行，下游只见规范名；说明随调用携带，
 /// 执行后回灌给模型
-pub(super) fn canonicalize_tool_names(
-    tool_calls: &mut [PendingToolCall],
-    tool_set: Option<&AgentToolSet>,
-) {
-    let Some(set) = tool_set else {
-        return;
-    };
+pub(super) fn canonicalize_tool_names(tool_calls: &mut [PendingToolCall], tool_set: &AgentToolSet) {
     for call in tool_calls {
-        if let Some((canonical, note)) = set.resolve_name(&call.name) {
+        if let Some((canonical, note)) = tool_set.resolve_name(&call.name) {
             call.name = canonical;
             call.name_note = note;
         }

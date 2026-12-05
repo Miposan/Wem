@@ -18,13 +18,17 @@
 //! 会话层与应用层（sessions / settings / endpoints / message_index）在 wem-agent。
 
 pub mod background;
+pub mod config;
 pub mod context;
+pub(crate) mod estimate;
 pub mod event_stream;
 pub mod events;
 pub mod hook;
 pub mod inbox;
+mod kind;
 pub mod ledger;
 pub mod permission;
+pub use kind::AgentKind;
 pub mod prompt_text;
 pub mod question;
 pub mod runtime;

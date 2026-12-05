@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex, broadcast};
 
+use crate::agent::AgentKind;
+use crate::agent::config::AgentConfig;
 use crate::agent::inbox::QueuedInput;
 use crate::agent::ledger::RunEnded;
-use crate::agent::runtime::AgentKind;
 use crate::agent::runtime::AgentRunState;
-use crate::agent::runtime::config::AgentConfig;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use crate::repo::agent_repo::main_agent_key;
 
@@ -274,7 +274,7 @@ impl Session {
     /// 组装下一次 Step 的只读上下文预览。
     pub async fn context_view(&self, agent_id: &str) -> Result<ContextView, String> {
         let (runtime, kind) = if agent_id == MAIN_AGENT_ID {
-            (self.runtime(), crate::agent::runtime::AgentKind::Main)
+            (self.runtime(), crate::agent::AgentKind::Main)
         } else {
             let entry = self
                 .sub_agents
@@ -287,7 +287,7 @@ impl Session {
                 .runtime
                 .clone()
                 .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?;
-            (runtime, crate::agent::runtime::AgentKind::Sub)
+            (runtime, crate::agent::AgentKind::Sub)
         };
         let (agent_config, context_manager) = {
             let runtime = runtime.lock().await;
@@ -345,11 +345,13 @@ impl Session {
             .entries
             .iter()
             .filter(|entry| entry.context_type() == crate::agent::context::ContextType::Environment)
-            .count();
+            .count()
+            // system 与工具声明是字段（恒在），仍是环境项的两个
+            + 2;
         let index = crate::agent::message_index::MessageIndex::from_messages(&messages);
         Ok(ContextView {
             model,
-            entries: context.entries,
+            context,
             stats: ContextStats {
                 environment_count,
                 message_count: index.message_count,
@@ -618,7 +620,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::runtime::config::AgentConfig;
+    use crate::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
 

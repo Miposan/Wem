@@ -40,9 +40,12 @@ pub enum AgentUpdate {
         /// 投递档位：说清「下一步生效」还是「本轮结束后」
         delivery: DeliveryTiming,
     },
-    /// 输入出队（被消费或用户取回）：id 与 InputQueued 配对
+    /// 输入出队（被消费或用户取回）：id 与 InputQueued 配对。
+    /// text 带上被消费的正文：事件自足，客户端的显示不依赖排队区里还剩这一条
+    ///（条目可能因撤回/顺序不同而不在），排队区只留「撤回编辑」一个用途
     InputClaimed {
         id: String,
+        text: String,
         source: InboundSource,
     },
     /// 模型发起一个工具调用，即将执行

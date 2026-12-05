@@ -677,17 +677,17 @@ pub(crate) struct SessionToolSurface;
 impl crate::agent::tools::ToolSurface for SessionToolSurface {
     fn names(
         &self,
-        kind: crate::agent::runtime::AgentKind,
+        kind: crate::agent::AgentKind,
         allowed: &[String],
         registry: &crate::agent::tools::ToolRegistry,
     ) -> Vec<String> {
         let all = registry.all_names();
         match kind {
-            crate::agent::runtime::AgentKind::Main => all
+            crate::agent::AgentKind::Main => all
                 .into_iter()
                 .filter(|name| !MAIN_AGENT_EXCLUDED_TOOLS.contains(&name.as_str()))
                 .collect(),
-            crate::agent::runtime::AgentKind::Sub => {
+            crate::agent::AgentKind::Sub => {
                 let base: Vec<String> = SUB_AGENT_TOOLS
                     .iter()
                     .filter(|name| all.iter().any(|registered| registered == *name))

@@ -313,7 +313,7 @@ mod tests {
     async fn unsubscribed_forward_stops_delivering() {
         let sessions = hub_with_db();
         let id = sessions
-            .create_session(wem_agent::agent::runtime::AgentConfig::default())
+            .create_session(wem_agent::agent::config::AgentConfig::default())
             .expect("建会话");
         let events = sessions
             .subscribe_agent_events(&id, "main")

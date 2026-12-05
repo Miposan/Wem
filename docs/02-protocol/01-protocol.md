@@ -75,7 +75,7 @@
 | agent | 主 Agent 的键名规则 |
 | secrets | 打码值的前缀（`MASKED_KEY_PREFIX`） |
 
-两份都不出的东西：发给模型的消息投影在 `wem-provider`，注入片段的渲染在 `wem-tui`。
+两份都不出的东西：发给模型的消息投影在 `wem-agent-core` 的 provider 层，注入片段的渲染在 `wem-tui`。
 
 ### 返回体也在这里
 

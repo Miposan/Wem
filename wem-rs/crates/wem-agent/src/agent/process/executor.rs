@@ -9,18 +9,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::agent::shell::{TerminalCleaner, build_shell_command};
+use crate::agent::process::commands::build_shell_command;
+use crate::agent::process::terminal::TerminalCleaner;
 use crate::agent::tasks::output_sources::{FileOutput, TokenStop};
 use crate::repo::background_repo::BackgroundTaskRow;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use wem_agent_core::agent::background::{
-    BackgroundError, BackgroundExecutor, BackgroundFailureReason, BackgroundFinalize,
-    BackgroundFinalizer, BackgroundHandle, BackgroundHandoff, BackgroundKind, BackgroundLedger,
-    BackgroundNotifier, BackgroundSpawn, BackgroundStatus, BackgroundTask, OutputChannel,
-    OutputStream, PersistedIdentity, PersistedOutcome, drain_pipe, drain_to_end, handoff_output,
-    insert_running,
+    BackgroundFailureReason, BackgroundFinalize, BackgroundFinalizer, BackgroundHandle,
+    BackgroundHandoff, BackgroundKind, BackgroundLedger, BackgroundNotifier, BackgroundSpawn,
+    BackgroundStatus, BackgroundTask, OutputChannel, OutputStream, PersistedIdentity,
+    PersistedOutcome, drain_pipe, drain_to_end, handoff_output, insert_running,
 };
 
 /// 完成通知里携带的输出尾部长度
@@ -647,41 +647,6 @@ impl ProcessExecutor {
             completion: completion_rx,
             handoff: handle_handoff,
         }
-    }
-}
-
-/// 框架契约：起（foreground 的 spec 走交接）与停（停止入口已在出生时声明）
-#[async_trait::async_trait]
-impl BackgroundExecutor for ProcessExecutor {
-    async fn start(
-        &self,
-        spec: wem_agent_core::agent::background::BackgroundSpec,
-        cancel: CancellationToken,
-    ) -> Result<BackgroundHandle, BackgroundError> {
-        let payload = spec
-            .payload
-            .downcast_ref::<ProcessPayload>()
-            .ok_or_else(|| BackgroundError::new("payload 不是 ProcessPayload"))?;
-        let handoff = spec.foreground.then(|| {
-            let (tx, rx) = oneshot::channel();
-            (Arc::new(BackgroundHandoff::new(tx)), rx)
-        });
-        let handle = self.launch(ProcessLaunch {
-            payload: ProcessPayload {
-                command: payload.command.clone(),
-                working_dir: payload.working_dir.clone(),
-                report_every: payload.report_every,
-            },
-            summary: Some(spec.summary.clone()),
-            agent_id: spec.owner.clone(),
-            scope_cancel: cancel,
-            handoff,
-        });
-        Ok(handle)
-    }
-
-    fn supports_handoff(&self) -> bool {
-        true
     }
 }
 

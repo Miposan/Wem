@@ -65,5 +65,6 @@ pub(crate) fn disclosure_status(ctx: &ToolContext, source_id: &str) -> Disclosur
 }
 
 pub(crate) fn runtime_detail(source_id: &str) -> Option<String> {
-    (source_id == "builtin:shell").then(|| crate::agent::shell::current().runtime_detail())
+    (source_id == "builtin:shell")
+        .then(|| crate::agent::process::commands::current().runtime_detail())
 }

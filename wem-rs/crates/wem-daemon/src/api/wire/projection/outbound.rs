@@ -385,7 +385,7 @@ pub(crate) fn context_view(
 ) -> ContextSnapshot {
     let ContextView {
         model,
-        entries,
+        context,
         stats,
         usage,
     } = view;
@@ -404,11 +404,17 @@ pub(crate) fn context_view(
         last_usage,
         recent_usage,
     } = usage;
+    // 线上形状把 system 与工具声明也排成条目（界面按条目渲染）；它们在内核里是
+    // 字段，恒在且固定在最前两位
+    let mut entries: Vec<ContextEntry> = Vec::with_capacity(context.entries.len() + 2);
+    entries.push(ContextEntry::System(context.system.clone()));
+    entries.push(tool_set_view(&context.tool_set));
+    entries.extend(context.entries.iter().map(context_entry_view));
     ContextSnapshot {
         session_id: session_id.to_string(),
         agent_id: agent_id.to_string(),
         model: model.clone(),
-        entries: entries.iter().map(context_entry_view).collect(),
+        entries,
         stats: ContextEntryStats {
             environment_count: stats.environment_count,
             message_count: stats.message_count,
@@ -477,24 +483,6 @@ fn usage_sample_view(sample: &wem_agent::agent::context::UsageSample) -> Context
 
 fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> ContextEntry {
     match entry {
-        wem_agent::agent::context::ContextEntry::System(content) => {
-            ContextEntry::System(content.clone())
-        }
-        wem_agent::agent::context::ContextEntry::ToolSet(tool_set) => {
-            ContextEntry::ToolSet(ContextToolSet {
-                generation: tool_set.generation(),
-                deferred_sources: tool_set.deferred_source_ids().to_vec(),
-                tools: tool_set
-                    .defs()
-                    .iter()
-                    .map(|tool| ContextToolDefinition {
-                        name: tool.name.clone(),
-                        description: tool.description.clone(),
-                        input_schema: tool.input_schema.clone(),
-                    })
-                    .collect(),
-            })
-        }
         wem_agent::agent::context::ContextEntry::Runtime { initial, content } => {
             ContextEntry::Runtime(ContextRuntime {
                 initial: *initial,
@@ -508,6 +496,23 @@ fn context_entry_view(entry: &wem_agent::agent::context::ContextEntry) -> Contex
             ContextEntry::Message(message_view(message))
         }
     }
+}
+
+/// 工具声明 → 线上条目（界面按它渲染「工具」那一行）
+fn tool_set_view(tool_set: &wem_agent::agent::tools::AgentToolSet) -> ContextEntry {
+    ContextEntry::ToolSet(ContextToolSet {
+        generation: tool_set.generation(),
+        deferred_sources: tool_set.deferred_source_ids().to_vec(),
+        tools: tool_set
+            .defs()
+            .iter()
+            .map(|tool| ContextToolDefinition {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
+            })
+            .collect(),
+    })
 }
 
 // ─── 统计、会话列表与任务输出 ───────────────────────────────────
@@ -569,10 +574,10 @@ pub(crate) fn task_output_view(output: Option<&str>) -> TaskOutputResult {
 // ─── 身份、配置与运行事实 ───────────────────────────────────────
 
 /// 角色两档一一对应
-pub(crate) fn agent_kind_view(kind: wem_agent::agent::runtime::AgentKind) -> AgentKind {
+pub(crate) fn agent_kind_view(kind: wem_agent::agent::AgentKind) -> AgentKind {
     match kind {
-        wem_agent::agent::runtime::AgentKind::Main => AgentKind::Main,
-        wem_agent::agent::runtime::AgentKind::Sub => AgentKind::Sub,
+        wem_agent::agent::AgentKind::Main => AgentKind::Main,
+        wem_agent::agent::AgentKind::Sub => AgentKind::Sub,
     }
 }
 
@@ -588,8 +593,8 @@ pub(crate) fn run_state_view(state: wem_agent::agent::runtime::AgentRunState) ->
 }
 
 /// 一个 agent 的能力配置 → 线上配置：十一个字段一一对应
-pub(crate) fn agent_config_view(config: &wem_agent::agent::runtime::AgentConfig) -> AgentConfig {
-    let wem_agent::agent::runtime::AgentConfig {
+pub(crate) fn agent_config_view(config: &wem_agent::agent::config::AgentConfig) -> AgentConfig {
+    let wem_agent::agent::config::AgentConfig {
         model,
         temperature,
         allowed_tools,

@@ -11,8 +11,8 @@ use crate::vocabulary::ContentBlock;
 
 use crate::agent::ledger::LedgerMessage;
 
-use super::estimate::{estimate_text_tokens, estimate_tools};
 use crate::agent::context::ContextEntry;
+use crate::agent::estimate::{estimate_text_tokens, estimate_tools};
 
 /// 单张图片的 token 粗估值（预算预判用；Anthropic (宽×高)/750、OpenAI 512px
 /// tile 制，典型截图 1000+ token）
@@ -213,15 +213,14 @@ impl ContextUsage {
         }
     }
 
-    /// 按 ModelContext 的有序条目重新计算估算（组装管线每圈调用一次）
-    pub(crate) fn reestimate_entries(&mut self, entries: &[ContextEntry]) {
+    /// 按 ModelContext 重新计算估算（组装管线每圈调用一次）。
+    /// system 与工具声明从字段取——它们恒在且唯一，不是条目
+    pub(crate) fn reestimate_entries(&mut self, context: &super::super::manager::ModelContext) {
         let mut estimate = Estimate::default();
-        for entry in entries {
+        estimate.system = estimate_text_tokens(&context.system);
+        estimate.tools = estimate_tools(context.tool_set.defs());
+        for entry in &context.entries {
             match entry {
-                ContextEntry::System(system) => estimate.system += estimate_text_tokens(system),
-                ContextEntry::ToolSet(tool_set) => {
-                    estimate.tools += estimate_tools(tool_set.defs())
-                }
                 ContextEntry::Runtime { content, .. } => {
                     estimate.runtime += estimate_text_tokens(content);
                 }
@@ -233,10 +232,11 @@ impl ContextUsage {
                 ContextEntry::Message(_) => {}
             }
         }
-        let (messages, by_kind) = tally_messages(entries.iter().filter_map(|entry| match entry {
-            ContextEntry::Message(message) => Some(message),
-            _ => None,
-        }));
+        let (messages, by_kind) =
+            tally_messages(context.entries.iter().filter_map(|entry| match entry {
+                ContextEntry::Message(message) => Some(message),
+                _ => None,
+            }));
         estimate.messages = messages;
         self.estimate = estimate;
         self.by_kind = by_kind;
@@ -311,8 +311,19 @@ mod tests {
     use super::{
         CompactStatus, ContextEntry, ContextUsage, LedgerMessage, RECENT_USAGE_SAMPLE_LIMIT,
     };
-    use crate::agent::context::metering::estimate::estimate_tools;
+    use crate::agent::context::manager::ModelContext;
+    use crate::agent::estimate::estimate_tools;
+    use crate::agent::tools::{AgentToolSet, ToolRegistry};
     use crate::provider::ToolDef;
+
+    /// 只关心条目的测试上下文：空 system、空工具面（两项估算都为 0）
+    fn context_of(entries: Vec<ContextEntry>) -> ModelContext {
+        ModelContext {
+            system: String::new(),
+            tool_set: AgentToolSet::resolve(&ToolRegistry::new(), &[], &[], &[], 0),
+            entries,
+        }
+    }
 
     /// 估算到 1 字 1 token 的一段正文（CJK 按字计）
     fn prose(units: usize) -> LedgerMessage {
@@ -356,10 +367,10 @@ mod tests {
     #[test]
     fn reestimate_view_keeps_the_fixed_buckets() {
         let mut usage = ContextUsage::default();
-        usage.reestimate_entries(&[
-            ContextEntry::System("字".repeat(100)),
-            ContextEntry::Message(prose(100)),
-        ]);
+        usage.reestimate_entries(&ModelContext {
+            system: "字".repeat(100),
+            ..context_of(vec![ContextEntry::Message(prose(100))])
+        });
         assert_eq!(usage.used(), 200);
 
         usage.reestimate_view(&[prose(10)]);
@@ -406,10 +417,10 @@ mod tests {
     fn usage_samples_are_bounded_and_snapshot_returns_recent_tail() {
         let mut usage = ContextUsage::default();
         for i in 1..=25u32 {
-            usage.reestimate_entries(&[ContextEntry::System(format!(
-                "system {i} {}",
-                "x".repeat(i as usize)
-            ))]);
+            usage.reestimate_entries(&ModelContext {
+                system: format!("system {i} {}", "x".repeat(i as usize)),
+                ..context_of(Vec::new())
+            });
             usage.calibrate(i, i + 1, i.saturating_sub(1), i.saturating_sub(2), 1_000);
         }
 

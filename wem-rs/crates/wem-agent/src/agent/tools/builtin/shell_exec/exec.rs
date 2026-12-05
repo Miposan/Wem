@@ -1,6 +1,6 @@
 //! Shell executor — 前台与后台命令的执行编排。
 
-use crate::agent::shell::current;
+use crate::agent::process::commands::current;
 use crate::agent::tools::{ToolContext, ToolContextCapabilities, ToolResult};
 use wem_agent_core::agent::background::{BackgroundCompletion, BackgroundStatus};
 

@@ -90,7 +90,7 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
 
 fn build_tools(cfg: &Config) -> ToolRegistry {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
-    wem_agent::agent::shell::set_shell_override(cfg.agent.shell.clone());
+    wem_agent::agent::process::set_shell_override(cfg.agent.shell.clone());
     ToolRegistry::new()
 }
 

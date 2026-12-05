@@ -245,6 +245,8 @@ pub enum AgentEvent {
     /// 输入出队（被消费或用户取回）：客户端从排队列表移除
     InputClaimed {
         id: String,
+        /// 被消费的正文：事件自足，客户端不依赖排队区里还剩这一条
+        text: String,
         /// 来源：被消费的条目是什么。客户端据此选渲染样式——
         /// 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流
         source: InboundSource,

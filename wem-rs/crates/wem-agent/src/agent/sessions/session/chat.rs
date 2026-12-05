@@ -113,6 +113,7 @@ impl Session {
         };
         let _ = self.main_agent.event_tx.send(AgentUpdate::InputClaimed {
             id: id.to_string(),
+            text: text.clone(),
             source,
         });
         self.signal_metadata();
@@ -273,7 +274,7 @@ fn normalize_request_id(request_id: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::runtime::config::AgentConfig;
+    use crate::agent::config::AgentConfig;
 
     use crate::agent::sessions::registry::SessionRegistry;
 

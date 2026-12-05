@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use crate::agent::config::AgentConfig;
 use crate::agent::ledger::MessageKind;
 use crate::agent::runtime::AgentRunState;
-use crate::agent::runtime::config::AgentConfig;
 use crate::agent::sessions::MAIN_AGENT_ID;
 use tokio::sync::Mutex;
 

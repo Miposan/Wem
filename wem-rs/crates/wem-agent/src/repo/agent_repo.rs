@@ -5,8 +5,8 @@
 
 use wem_db::{AgentStore, Db, NewAgent, RepoError};
 
+use crate::agent::config::AgentConfig;
 use crate::agent::ledger::LedgerMessage;
-use crate::agent::runtime::AgentConfig;
 
 /// 主 agent 的持久键前缀。会话内逻辑 id 仍是 main。
 pub(crate) const MAIN_AGENT_KEY_PREFIX: &str = "main-";

@@ -95,12 +95,8 @@ pub(crate) async fn preview(
             // 预览是只读快照：不走压缩循环（机械折叠/摘要只在 assemble 触发）
         },
         cm.prompt().as_ref(),
-    )?;
-    let usage = cm.preview_usage(
-        &context.entries,
-        context_budget,
-        preview_policy.tool_schema_budget,
     );
+    let usage = cm.preview_usage(&context, context_budget, preview_policy.tool_schema_budget);
     Ok(ContextPreview { context, usage })
 }
 
@@ -194,9 +190,9 @@ pub(crate) async fn assemble(
     let mut progress = decide::Progress::default();
     let composition = loop {
         let composition =
-            compose_current(cm, &inject, &system, &environment_section, &latest_tools)?;
+            compose_current(cm, &inject, &system, &environment_section, &latest_tools);
         // 先记再读：读回来的占用描述的就是刚组装好的这份视图
-        let used = cm.reestimate(&composition.entries);
+        let used = cm.reestimate(&composition);
         let step = decide::decide(decide::View {
             used,
             budget: cm.context_budget(),
@@ -291,7 +287,7 @@ fn compose_current(
     system: &str,
     runtime: &str,
     tool_set: &crate::agent::tools::AgentToolSet,
-) -> Result<ModelContext, String> {
+) -> ModelContext {
     let mut messages = cm.messages().to_vec();
     messages.extend(inject.iter().cloned());
     composer::compose(
@@ -314,10 +310,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use crate::agent::config::AgentConfig;
     use crate::agent::context::ContextPolicy;
     use crate::agent::context::UserContext;
     use crate::agent::ledger::MessageSender;
-    use crate::agent::runtime::config::AgentConfig;
     use crate::vocabulary::ContentBlock;
     use crate::vocabulary::ProviderMessage;
     use async_trait::async_trait;

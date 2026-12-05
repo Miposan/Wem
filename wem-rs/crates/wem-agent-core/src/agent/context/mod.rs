@@ -24,6 +24,7 @@ mod policy;
 pub(crate) mod projection;
 mod view;
 
+pub(crate) use crate::agent::estimate::{estimate_text_tokens, estimate_tool, tokens_to_chars};
 pub(crate) use assembly::ProviderInput;
 pub use assembly::{ContextProject, ContextProjector, EnvironmentProbe, EnvironmentSnapshot};
 pub use compaction::CompactStatus;
@@ -34,7 +35,6 @@ pub use entry::ContextType;
 pub use manager::EnvironmentDelta;
 pub use manager::UserContext;
 pub use manager::{AssembleRequest, ContextManager, ContextPreview, ModelContext, PreviewRequest};
-pub(crate) use metering::estimate::{estimate_text_tokens, estimate_tool, tokens_to_chars};
 pub use metering::limits::effective_context_budget;
 pub use metering::limits::{ContextLimits, DEFAULT_MAX_CONTEXT_TOKENS};
 pub use metering::usage::{UsageSample, UsageSamples};

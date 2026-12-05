@@ -366,26 +366,27 @@ impl App {
                     delivery,
                 });
             }
-            AgentEvent::InputClaimed { id, source } => {
-                // 被服务端消费（真正开跑）：排队区移除 + 此刻才把它转成正式
-                // 消息进对话流——排队中不推进对话流（提交路径也没推），所以这里是
-                // 「排队输入何时出现在对话里」的唯一入口。取回（Alt+↑）走的是
-                // RPC（不经事件），此分支只匹配服务端 push 的 InputClaimed
+            AgentEvent::InputClaimed { id, text, source } => {
+                // 被服务端消费（真正开跑）。正文取自事件本身：排队区里没有这一条
+                // （没收到 InputQueued / steer 并入了当前轮 / 事件顺序不同）时
+                // 消息照样要进对话流——事件自足是这里的规矩。
+                // 排队区只剩「撤回编辑」（Alt+↑）的数据源：有条目就顺手移除，
+                // 没有也不影响显示
                 if let Some(pos) = self.agent.queued_inputs.iter().position(|q| q.id == id) {
-                    let queued = self.agent.queued_inputs.remove(pos);
-                    // 与历史重建同一份投影：按服务端落库的同一形态（来源定下的
-                    // kind + sender，入队时带标签的文本）构造消息，显示决策只在
-                    // project_message 里。机器事件（任务完成 / 定时唤醒 / 进度
-                    // 报告）在那里投影为 None——进上下文不进对话流
-                    let message = source.message(queued.text);
-                    if let Some(entry) = crate::app::project_message(&message) {
-                        // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、
-                        // 不发 RunSettled，上一轮回复还留在流式缓冲里；而流式
-                        // 缓冲渲染在所有 entries 之后。不先落定，这条消息（entry）
-                        // 就会压在上一轮回复上方（用户实拍的问题）。落定后顺序自然正确
-                        self.main.chat.finalize_streaming();
-                        self.main.chat.push_entry(entry);
-                    }
+                    self.agent.queued_inputs.remove(pos);
+                }
+                // 与历史重建同一份投影：按服务端落库的同一形态（来源定下的
+                // kind + sender，标签已在落库文本里）构造消息，显示决策只在
+                // project_message 里。机器事件（任务完成 / 定时唤醒 / 进度
+                // 报告）在那里投影为 None——进上下文不进对话流
+                let message = source.message(text);
+                if let Some(entry) = crate::app::project_message(&message) {
+                    // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、
+                    // 不发 RunSettled，上一轮回复还留在流式缓冲里；而流式
+                    // 缓冲渲染在所有 entries 之后。不先落定，这条消息（entry）
+                    // 就会压在上一轮回复上方（用户实拍的问题）。落定后顺序自然正确
+                    self.main.chat.finalize_streaming();
+                    self.main.chat.push_entry(entry);
                 }
             }
             AgentEvent::StepProgress { step, max_steps } => {
@@ -536,6 +537,7 @@ mod tests {
         app.agent.queued_inputs.push(queued("q1", "排队消息"));
         app.handle_agent_event(AgentEvent::InputClaimed {
             id: "q1".into(),
+            text: "排队消息".into(),
             source: InboundSource::User,
         });
         assert!(app.agent.queued_inputs.is_empty(), "排队区应移除该条");
@@ -568,6 +570,7 @@ mod tests {
         });
         app.handle_agent_event(AgentEvent::InputClaimed {
             id: "q1".into(),
+            text: "[sub agent 检索员] 找到了三个候选".into(),
             source: source.clone(),
         });
 
@@ -608,6 +611,7 @@ mod tests {
 
         app.handle_agent_event(AgentEvent::InputClaimed {
             id: "q1".into(),
+            text: "你好".into(),
             source: InboundSource::User,
         });
         let count = app
@@ -620,21 +624,28 @@ mod tests {
         assert_eq!(count, 1, "同一条输入只能显示一次");
     }
 
-    /// 队列里没有该 id（已被取回）：迟到的 InputClaimed 不误推用户消息
+    /// 排队区里没有该 id（没收到入队事件 / 已被取回 / steer 并入当前轮）：
+    /// InputClaimed 自带正文，照样要进对话流——否则消息进了上下文，界面上永远
+    /// 不出现（子 agent 汇报曾因此整条丢失）
     #[tokio::test]
-    async fn claimed_without_queued_entry_is_noop() {
+    async fn claimed_without_queued_entry_still_renders_from_the_event_text() {
         let mut app = test_app().await;
+        let source = InboundSource::SubAgent {
+            id: "sub-1".into(),
+            name: "检索员".into(),
+        };
         app.handle_agent_event(AgentEvent::InputClaimed {
             id: "gone".into(),
-            source: InboundSource::User,
+            text: "[sub agent 检索员] 找到了三个候选".into(),
+            source,
         });
         assert!(
-            !app.main
+            app.main
                 .chat
                 .entries
                 .iter()
-                .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
-            "无对应排队条目的 InputClaimed 不该产生用户消息"
+                .any(|e| matches!(e, ChatEntry::SystemInfo { text } if text == "🤖 检索员：找到了三个候选")),
+            "排队区没配上也必须显示：正文来自事件本身"
         );
     }
 
@@ -663,6 +674,7 @@ mod tests {
         app.agent.queued_inputs.push(queued("q1", "排队消息"));
         app.handle_agent_event(AgentEvent::InputClaimed {
             id: "q1".into(),
+            text: "排队消息".into(),
             source: InboundSource::User,
         });
         assert!(

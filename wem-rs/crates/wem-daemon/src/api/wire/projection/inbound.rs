@@ -4,9 +4,9 @@
 //! 唯一的翻译处：线上多一个变体、一个字段时，这里先编译不过，逼着决定内核要不要
 //! 跟着变。出线方向在 outbound.rs。
 
+use wem_agent::agent::config::AgentConfig;
 use wem_agent::agent::inbox::DeliveryTiming;
 use wem_agent::agent::permission::{ApprovalDecision, RuleValue};
-use wem_agent::agent::runtime::AgentConfig;
 use wem_protocol::wire::agent::permission;
 use wem_protocol::wire::agent::run::DeliveryMode;
 use wem_protocol::wire::agent::session::CreateSessionRequest;

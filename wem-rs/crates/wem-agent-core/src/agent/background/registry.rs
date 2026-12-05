@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::agent::background::BackgroundWork;
 use crate::agent::prompt_text::PromptText;
-use crate::agent::runtime::resources::BackgroundWork;
 use crate::agent::time::now_iso;
 
 use super::task::{
