@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use crate::agent::ledger::LedgerMessage;
-use wem_provider::ContentBlock;
+use crate::vocabulary::ContentBlock;
 
 /// 允许折叠的只读检视类工具。
 ///

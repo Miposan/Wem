@@ -152,7 +152,7 @@ impl SessionRegistry {
         Self::assemble(
             None,
             SessionRegistryConfig::default(),
-            wem_provider::ModelRegistry::empty(),
+            wem_agent_core::model::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         )
@@ -164,7 +164,7 @@ impl SessionRegistry {
     pub fn with_db(
         db: crate::repo::Db,
         config: SessionRegistryConfig,
-        registry: wem_provider::ModelRegistry,
+        registry: wem_agent_core::model::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hook::HookEngine,
     ) -> Self {
@@ -174,7 +174,7 @@ impl SessionRegistry {
     fn assemble(
         db: Option<crate::repo::Db>,
         config: SessionRegistryConfig,
-        registry: wem_provider::ModelRegistry,
+        registry: wem_agent_core::model::ModelRegistry,
         tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hook::HookEngine,
     ) -> Self {
@@ -783,7 +783,7 @@ impl SessionRegistry {
     ///（正在跑的不中断）。配置文件的读取是 daemon 的职责，core 不自己读。
     /// 经 SessionDeps 的共享句柄替换——全部 Session 立即可见
     pub fn reload_config(&self, cfg: &AgentSettings) -> Result<ReloadSummary, String> {
-        let registry = crate::agent::endpoints::build_registry(cfg)?;
+        let registry = crate::agent::endpoints::build_registry(cfg, self.deps.prompt.as_ref())?;
         let summary = ReloadSummary {
             default_model: registry.default_model().to_string(),
             default_provider: registry
@@ -1110,7 +1110,7 @@ mod tests {
         SessionRegistry::with_db(
             crate::repo::init_memory_db(),
             SessionRegistryConfig::default(),
-            wem_provider::ModelRegistry::empty(),
+            wem_agent_core::model::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         )

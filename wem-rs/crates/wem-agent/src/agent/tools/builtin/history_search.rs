@@ -9,7 +9,7 @@ use crate::agent::tools::{
     HistoryQuery, HistoryRecord, HistorySearchHit, Tool, ToolContext, ToolResult, parse_tool_args,
     schema_for,
 };
-use wem_provider::ContentBlock;
+use wem_agent_core::vocabulary::ContentBlock;
 
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 30;

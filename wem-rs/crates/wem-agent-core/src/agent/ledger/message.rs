@@ -11,8 +11,8 @@
 //! 这条约束由唯一构造入口（下面 impl 的各构造函数）守着，字段不开放；改写
 //! 历史（截断正文、丢过程块、修工具配对）走 content_mut，它不改种类。
 
+use crate::vocabulary::ContentBlock;
 use serde::{Deserialize, Serialize};
-use wem_provider::ContentBlock;
 
 use super::{MessageKind, MessageSender};
 
@@ -195,7 +195,7 @@ impl LedgerMessage {
 mod tests {
     use super::LedgerMessage;
     use crate::agent::ledger::{MessageKind, MessageSender};
-    use wem_provider::ContentBlock;
+    use crate::vocabulary::ContentBlock;
 
     /// 序列化形状是账本里那一列的约定：三个字段平铺。没有时间戳——时刻在
     /// agent_messages 的列上，不在消息自己身上

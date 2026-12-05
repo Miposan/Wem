@@ -60,19 +60,25 @@ pub(crate) fn message_view(message: &LedgerMessage) -> Message {
     }
 }
 
-fn block_view(block: &wem_provider::ContentBlock) -> ContentBlock {
+fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock {
     match block {
-        wem_provider::ContentBlock::Text { text } => ContentBlock::Text { text: text.clone() },
-        wem_provider::ContentBlock::Thinking { text, signature } => ContentBlock::Thinking {
-            text: text.clone(),
-            signature: signature.clone(),
-        },
-        wem_provider::ContentBlock::ToolUse { id, name, input } => ContentBlock::ToolUse {
-            id: id.clone(),
-            name: name.clone(),
-            input: input.clone(),
-        },
-        wem_provider::ContentBlock::ToolResult {
+        wem_agent_core::vocabulary::ContentBlock::Text { text } => {
+            ContentBlock::Text { text: text.clone() }
+        }
+        wem_agent_core::vocabulary::ContentBlock::Thinking { text, signature } => {
+            ContentBlock::Thinking {
+                text: text.clone(),
+                signature: signature.clone(),
+            }
+        }
+        wem_agent_core::vocabulary::ContentBlock::ToolUse { id, name, input } => {
+            ContentBlock::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                input: input.clone(),
+            }
+        }
+        wem_agent_core::vocabulary::ContentBlock::ToolResult {
             tool_use_id,
             content,
             is_error,
@@ -82,7 +88,7 @@ fn block_view(block: &wem_provider::ContentBlock) -> ContentBlock {
             content: content.iter().map(block_view).collect(),
             is_error: *is_error,
             artifact: artifact.as_ref().map(|artifact| {
-                let wem_provider::ToolArtifactRef {
+                let wem_agent_core::vocabulary::ToolArtifactRef {
                     path,
                     original_bytes,
                 } = artifact;
@@ -92,7 +98,9 @@ fn block_view(block: &wem_provider::ContentBlock) -> ContentBlock {
                 }
             }),
         },
-        wem_provider::ContentBlock::Image { path } => ContentBlock::Image { path: path.clone() },
+        wem_agent_core::vocabulary::ContentBlock::Image { path } => {
+            ContentBlock::Image { path: path.clone() }
+        }
     }
 }
 

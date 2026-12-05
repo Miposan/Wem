@@ -1,6 +1,6 @@
 //! AgentUpdate — 内核报告「正在发生什么」的更新。
 //!
-//! 字段一律用内核自己的类型：账本的消息种类、wem-provider 上报的用量、内核的
+//! 字段一律用内核自己的类型：账本的消息种类、provider 上报的用量、内核的
 //! 提问词汇、循环阶段。出线的形状是 wem-protocol 的 AgentEvent，由 daemon 逐档
 //! 投影——两边各一份，内核加一种更新时投影先编译不过。
 //!
@@ -12,12 +12,12 @@
 use crate::agent::inbox::{DeliveryTiming, InboundSource};
 use crate::agent::permission::{DecisionReason, RuleUpdate};
 
-use wem_provider::Usage;
+use crate::vocabulary::Usage;
 
 use crate::agent::context::CompactStatus;
 use crate::agent::ledger::{MessageKind, RunOutcome};
 use crate::agent::question::Question;
-use wem_provider::ToolArtifactRef;
+use crate::vocabulary::ToolArtifactRef;
 
 use super::LoopPhase;
 

@@ -25,7 +25,7 @@ use crate::agent::tools::{
     HistorySearchHit as ToolHistorySearchHit, ToolRegistry,
 };
 use crate::repo::Db;
-use wem_provider::ModelRegistry;
+use wem_agent_core::model::ModelRegistry;
 
 use super::agent_message_log::{AgentMessageLog, MessageRecord, MessageSearchHit};
 use crate::agent::ledger::InputCommand;

@@ -35,13 +35,15 @@ use reqwest::Client; // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::content::ContentBlock;
-use crate::endpoint::normalize_model;
-use crate::role::Role;
+use crate::model::endpoint::normalize_model;
+use crate::vocabulary::content::ContentBlock;
+use crate::vocabulary::role::Role;
 
-use crate::from_anthropic_parts;
-use crate::message::ProviderMessage;
-use crate::{GenerationEvent, GenerationStream, Provider, ProviderConfig, ProviderError, ToolDef};
+use crate::provider::{
+    GenerationEvent, GenerationStream, Provider, ProviderConfig, ProviderError, ToolDef,
+};
+use crate::vocabulary::from_anthropic_parts;
+use crate::vocabulary::message::ProviderMessage;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
 // 对应 POST /v1/messages 的请求体
@@ -75,7 +77,7 @@ pub struct AnthropicClient {
 
 impl AnthropicClient {
     pub fn new(cfg: ProviderConfig) -> Self {
-        let client = crate::http::shared_client().clone();
+        let client = crate::provider::http::shared_client().clone();
         Self {
             client,
             config: cfg,
@@ -102,7 +104,8 @@ impl AnthropicClient {
         url: &str,
         body: &MessagesRequest,
     ) -> Result<reqwest::Response, ProviderError> {
-        let request = crate::http::apply_headers(self.client.post(url), &self.config.http_headers);
+        let request =
+            crate::provider::http::apply_headers(self.client.post(url), &self.config.http_headers);
         request
             .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", "2023-06-01")
@@ -110,7 +113,7 @@ impl AnthropicClient {
             .json(body)
             .send()
             .await
-            .map_err(crate::network_error)
+            .map_err(crate::provider::network_error)
     }
 
     /// 发送消息请求并读取完整响应体（非流式用）。非 2xx 报错；
@@ -123,15 +126,15 @@ impl AnthropicClient {
         let resp = self.post_messages(url, body).await?;
         let status = resp.status();
         if !status.is_success() {
-            let retry_after = crate::response_retry_after(&resp);
+            let retry_after = crate::provider::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(crate::http::status_error(
+            return Err(crate::provider::http::status_error(
                 status.as_u16(),
                 retry_after.as_deref(),
                 body_text,
             ));
         }
-        resp.text().await.map_err(crate::network_error)
+        resp.text().await.map_err(crate::provider::network_error)
     }
 
     /// 将内部 Message 列表转换为 Anthropic API 要求的 JSON 格式
@@ -151,6 +154,7 @@ impl AnthropicClient {
         vision: bool,
         replay_thinking: bool,
         allow_empty_signature: bool,
+        no_vision: &str,
     ) -> Vec<serde_json::Value> {
         messages
             .iter()
@@ -213,7 +217,7 @@ impl AnthropicClient {
                                         "text": text,
                                     })),
                                     ContentBlock::Image { path } => {
-                                        Some(anthropic_image_block(path, vision))
+                                        Some(anthropic_image_block(path, vision, no_vision))
                                     }
                                     _ => None,
                                 })
@@ -225,7 +229,9 @@ impl AnthropicClient {
                                 "is_error": is_error,
                             }))
                         }
-                        ContentBlock::Image { path } => Some(anthropic_image_block(path, vision)),
+                        ContentBlock::Image { path } => {
+                            Some(anthropic_image_block(path, vision, no_vision))
+                        }
                     })
                     .collect();
                 if blocks.is_empty() {
@@ -283,6 +289,7 @@ impl AnthropicClient {
             vision,
             replay_thinking,
             self.config.allow_empty_signature,
+            self.config.no_vision(),
         );
         if cache {
             mark_last_block_cache_breakpoint(&mut messages_value);
@@ -345,22 +352,22 @@ fn mark_last_block_cache_breakpoint(messages: &mut [serde_json::Value]) {
 
 /// Image 块 → Anthropic image 块（base64 source）；物化失败降级 text 块。
 /// user 消息和 tool_result.content 里通用（两处 wire 形状相同）。
-fn anthropic_image_block(path: &str, vision: bool) -> serde_json::Value {
+fn anthropic_image_block(path: &str, vision: bool, no_vision: &str) -> serde_json::Value {
     // 非 vision 模型发图会被 400，降级为 text 块占位
     if !vision {
         return serde_json::json!({
             "type": "text",
-            "text": crate::no_vision_text(),
+            "text": no_vision,
         });
     }
-    match crate::read_image_data(path) {
+    match super::image::read_image_data(path) {
         Ok(img) => serde_json::json!({
             "type": "image",
             "source": { "type": "base64", "media_type": img.mime, "data": img.base64 },
         }),
         Err(e) => serde_json::json!({
             "type": "text",
-            "text": crate::image_unavailable_text(path, &e),
+            "text": super::image::image_unavailable_text(path, &e),
         }),
     }
 }
@@ -408,13 +415,13 @@ impl Provider for AnthropicClient {
         // 去断点重发一次——缓存是优化不是依赖，不接受优化时退回无缓存请求
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let retry_after = crate::response_retry_after(&resp);
+            let retry_after = crate::provider::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
             if status_code == 400 && body_text.contains("cache_control") {
                 let plain = self.build_body(system, messages, vision, &sdk_tools, false, true);
                 resp = self.post_messages(&endpoints[endpoint_idx], &plain).await?;
             } else {
-                return Err(crate::http::status_error(
+                return Err(crate::provider::http::status_error(
                     status_code,
                     retry_after.as_deref(),
                     body_text,
@@ -423,9 +430,9 @@ impl Provider for AnthropicClient {
         }
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let retry_after = crate::response_retry_after(&resp);
+            let retry_after = crate::provider::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(crate::http::status_error(
+            return Err(crate::provider::http::status_error(
                 status_code,
                 retry_after.as_deref(),
                 body_text,
@@ -436,7 +443,7 @@ impl Provider for AnthropicClient {
         // 共享 http::sse_stream：byte stream → SSE → 解析器（跨事件有状态：
         // content block index → tool_use id 映射，用 Mutex 持有）
         let parser = std::sync::Mutex::new(AnthropicStreamParser::new());
-        Ok(GenerationStream::new(crate::http::sse_stream(
+        Ok(GenerationStream::new(crate::provider::http::sse_stream(
             resp,
             move |data| {
                 parser
@@ -692,7 +699,7 @@ impl AnthropicStreamParser {
                 let msg = json["error"]["message"]
                     .as_str()
                     .unwrap_or("Anthropic stream error");
-                events.push(Err(crate::api_error(500, msg.to_string())));
+                events.push(Err(crate::provider::api_error(500, msg.to_string())));
             }
             _ => {} // message_start / ping 等忽略
         }
@@ -703,8 +710,8 @@ impl AnthropicStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::ContentBlock;
-    use crate::role::Role;
+    use crate::vocabulary::content::ContentBlock;
+    use crate::vocabulary::role::Role;
 
     #[test]
     fn image_block_vision_on_off() {
@@ -714,7 +721,7 @@ mod tests {
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
         // vision=true：image 块（base64 source，media_type 按扩展名推断）
-        let on = AnthropicClient::convert_messages(&msgs, true, true, false);
+        let on = AnthropicClient::convert_messages(&msgs, true, true, false, "<no-vision>");
         assert_eq!(on[0]["content"][0]["type"], "image");
         assert_eq!(on[0]["content"][0]["source"]["media_type"], "image/png");
         assert!(
@@ -724,8 +731,8 @@ mod tests {
                 .is_empty()
         );
         // vision=false：降级 text 块 → 单 text 块简化为字符串
-        let off = AnthropicClient::convert_messages(&msgs, false, true, false);
-        assert!(off[0]["content"].as_str().unwrap().contains("no vision"));
+        let off = AnthropicClient::convert_messages(&msgs, false, true, false, "<no-vision>");
+        assert!(off[0]["content"].as_str().unwrap().contains("no-vision"));
     }
 
     #[test]
@@ -747,7 +754,7 @@ mod tests {
                 artifact: None,
             }],
         }];
-        let out = AnthropicClient::convert_messages(&msgs, true, true, false);
+        let out = AnthropicClient::convert_messages(&msgs, true, true, false, "<no-vision>");
         let tr = &out[0]["content"][0];
         assert_eq!(tr["type"], "tool_result");
         assert_eq!(tr["tool_use_id"], "t1");
@@ -840,7 +847,7 @@ mod tests {
         }];
 
         // 默认（未标记）：签名块原样、无签名块转文本、空思考块跳过
-        let out = AnthropicClient::convert_messages(&msgs, false, true, false);
+        let out = AnthropicClient::convert_messages(&msgs, false, true, false, "<no-vision>");
         let blocks = out[0]["content"].as_array().expect("多块内容为数组形态");
         assert_eq!(blocks.len(), 3, "空思考无签名的块应跳过: {blocks:?}");
         assert_eq!(blocks[0]["type"], "thinking");
@@ -849,13 +856,13 @@ mod tests {
         assert_eq!(blocks[1]["text"], "没签名的思考");
 
         // 标记了 allow_empty_signature 的端点：无签名块按空签名形态保留
-        let marked = AnthropicClient::convert_messages(&msgs, false, true, true);
+        let marked = AnthropicClient::convert_messages(&msgs, false, true, true, "<no-vision>");
         let blocks = marked[0]["content"].as_array().expect("多块内容为数组形态");
         assert_eq!(blocks[1]["type"], "thinking");
         assert_eq!(blocks[1]["signature"], "");
 
         // 短途请求（摘要）不回传思考：剥离后只剩单个文本块，按既有规则简化为字符串
-        let stripped = AnthropicClient::convert_messages(&msgs, false, false, false);
+        let stripped = AnthropicClient::convert_messages(&msgs, false, false, false, "<no-vision>");
         assert_eq!(stripped[0]["content"], "ok");
     }
 
@@ -866,6 +873,7 @@ mod tests {
         let client = AnthropicClient::new(ProviderConfig {
             model: "m".into(),
             temperature: Some(0.7),
+            no_vision_text: Some("<no-vision>".into()),
             ..ProviderConfig::default()
         });
         let msgs = vec![

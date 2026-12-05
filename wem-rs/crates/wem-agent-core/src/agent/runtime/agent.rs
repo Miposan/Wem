@@ -36,7 +36,7 @@ use crate::agent::tool_stats::AgentStats;
 use crate::agent::tools::EventSink;
 use crate::agent::tools::HistoryQuerySource;
 use crate::agent::tools::ToolRegistry;
-use wem_provider::ModelRegistry;
+use crate::model::ModelRegistry;
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
 

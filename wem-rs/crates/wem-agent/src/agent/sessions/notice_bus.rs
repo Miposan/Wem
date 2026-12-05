@@ -18,7 +18,7 @@ use wem_agent_core::agent::background::{
 use wem_agent_core::agent::inbox::InboundSource;
 use wem_agent_core::agent::ledger::{LedgerMessage, MessageSender};
 use wem_agent_core::agent::prompt_text::PromptText;
-use wem_provider::ContentBlock;
+use wem_agent_core::vocabulary::ContentBlock;
 
 use super::MAIN_AGENT_ID;
 

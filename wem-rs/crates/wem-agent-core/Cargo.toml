@@ -10,16 +10,18 @@ edition = "2024"
 
 # 机器环境的约定（数据根、会话目录、日志、家目录）：谁都不拥有的底层
 wem-layout = { path = "../wem-layout" }
-# 模型提供方接入（内部内容块与角色、wire 协议投影、路由、重试）：内核的
-# 历史形状用它的内容块，出线形状在接口层，两者由 daemon 投影
-wem-provider = { path = "../wem-provider" }
-
+# HTTP 客户端与 SSE 拆帧（provider 与外面说话的唯一出口）
+reqwest = { version = "0.12", features = ["stream", "json"] }
+eventsource-stream = "0.2.3"
+# 图片物化：base64 编码 + 超限缩放重编码（只带编解码器，不带 GUI 等默认特性）
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 # 异步运行时
 tokio = { version = "1", features = ["full"] }
 
 # JSON 序列化/反序列化
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 # serde 错误带字段路径（工具参数校验错误翻译成人话）
 serde_path_to_error = "0.1"

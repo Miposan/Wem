@@ -9,11 +9,11 @@ use std::sync::Arc;
 use crate::agent::context::ContextPolicy;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::runtime::config::AgentConfig;
-use wem_provider::Usage;
+use crate::vocabulary::Usage;
 
 use crate::agent::ledger::{HistoryWrite, PersistFn};
 use crate::agent::tools::{AgentToolSet, ToolRegistry};
-use wem_provider::Provider;
+use crate::provider::Provider;
 
 use super::assembly::environment::EnvironmentSnapshot;
 use super::assembly::{folder_doc, pipeline};

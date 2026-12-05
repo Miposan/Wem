@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::endpoint::{ProviderInfo, normalize_model};
-use crate::factory::{ProviderFactory, WireFactory};
-use crate::{Provider, ProviderConfig};
+use crate::model::endpoint::{ProviderInfo, normalize_model};
+use crate::model::factory::{ProviderFactory, WireFactory};
+use crate::provider::{Provider, ProviderConfig};
 
 /// 一个已注册模型对应的端点配置模板
 #[derive(Clone)]
@@ -190,7 +190,7 @@ impl ModelRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::endpoint::ModelInfo;
+    use crate::model::endpoint::ModelInfo;
 
     fn config() -> ProviderConfig {
         ProviderConfig::default()

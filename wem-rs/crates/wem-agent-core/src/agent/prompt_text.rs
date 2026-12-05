@@ -65,6 +65,10 @@ pub trait PromptText: Send + Sync {
     /// 作业超过时限被框架停下时的完成通知（带任务摘要）
     fn background_timed_out(&self, summary: &str) -> String;
 
+    /// 非 vision 模型的图片降级文案：模型收到的文字占位（发图会被 400，
+    /// 宁可降级让它知道「这里原本有一张图」）
+    fn no_vision_support(&self) -> String;
+
     // ─── 摘要（压缩时被调用的模型） ───────────────────────────────
 
     /// 摘要指令（接在真实请求前缀后面；files = 本次对话动过的文件清单）

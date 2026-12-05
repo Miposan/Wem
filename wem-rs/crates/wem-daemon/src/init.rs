@@ -8,8 +8,8 @@ use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::tools::{McpRegistry, ToolRegistry};
 use wem_agent::agent::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::repo::Db;
+use wem_agent_core::model::ModelRegistry;
 use wem_protocol::settings::Config;
-use wem_provider::ModelRegistry;
 
 use crate::DaemonState;
 use crate::knowledge::Knowledge;
@@ -73,7 +73,10 @@ fn open_knowledge(data_root: &str) -> Arc<Knowledge> {
 
 fn build_model_registry(cfg: &Config) -> ModelRegistry {
     let settings = crate::config::kernel::agent_settings(&cfg.agent);
-    match wem_agent::agent::endpoints::build_registry(&settings) {
+    match wem_agent::agent::endpoints::build_registry(
+        &settings,
+        &wem_agent::agent::sessions::prompt_text::DefaultPrompt,
+    ) {
         Ok(registry) => registry,
         Err(e) => {
             // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，

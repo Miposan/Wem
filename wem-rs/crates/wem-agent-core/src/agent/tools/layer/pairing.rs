@@ -9,7 +9,7 @@
 //! fork 上下文转交分别复用这两个清洗阶段。
 
 use crate::agent::ledger::MessageKind;
-use wem_provider::{ContentBlock, ToolArtifactRef};
+use crate::vocabulary::{ContentBlock, ToolArtifactRef};
 
 use crate::agent::ledger::LedgerMessage;
 

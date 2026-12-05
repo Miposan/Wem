@@ -13,10 +13,12 @@ use async_trait::async_trait;
 use futures::{StreamExt, stream};
 
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
-use wem_provider::{
-    GenerationEvent, GenerationEventStream, GenerationStream, ModelRegistry, Provider,
-    ProviderConfig, ProviderError, Usage,
+use wem_agent_core::model::ModelRegistry;
+use wem_agent_core::provider::{
+    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
+    ProviderError,
 };
+use wem_agent_core::vocabulary::Usage;
 
 // ─── 测试隔离 ─────────────────────────────────────────────────
 
@@ -89,8 +91,8 @@ impl Provider for MockProvider {
     async fn stream_generation(
         &self,
         _system: &str,
-        messages: &[wem_provider::ProviderMessage],
-        _tools: &[wem_provider::ToolDef],
+        messages: &[wem_agent_core::vocabulary::ProviderMessage],
+        _tools: &[wem_agent_core::provider::ToolDef],
     ) -> Result<GenerationStream, ProviderError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
@@ -155,8 +157,8 @@ impl Provider for MockProvider {
     async fn complete_generation(
         &self,
         _system: &str,
-        _messages: &[wem_provider::ProviderMessage],
-        _tools: &[wem_provider::ToolDef],
+        _messages: &[wem_agent_core::vocabulary::ProviderMessage],
+        _tools: &[wem_agent_core::provider::ToolDef],
     ) -> Result<String, ProviderError> {
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())
@@ -189,10 +191,10 @@ fn build_hub_with_models(
     limits: wem_agent::agent::context::ContextLimits,
 ) -> Arc<SessionRegistry> {
     isolate_data_root();
-    let mut info = wem_provider::ProviderInfo::blank("mock");
+    let mut info = wem_agent_core::model::ProviderInfo::blank("mock");
     info.models = models
         .iter()
-        .map(|id| wem_provider::ModelInfo::Detailed {
+        .map(|id| wem_agent_core::model::ModelInfo::Detailed {
             id: (*id).to_string(),
             vision: false,
             ctx,

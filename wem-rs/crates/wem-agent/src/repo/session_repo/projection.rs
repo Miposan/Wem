@@ -14,7 +14,7 @@
 
 use wem_db::{HistoryActionRow, MessageRow, RepoError, SessionStore};
 
-use wem_provider::ContentBlock;
+use wem_agent_core::vocabulary::ContentBlock;
 
 use crate::agent::ledger::{HistoryAction, LedgerMessage, MessageKind, RunEnded};
 

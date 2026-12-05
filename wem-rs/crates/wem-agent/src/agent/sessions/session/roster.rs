@@ -696,7 +696,7 @@ mod tests {
         let mgr = SessionRegistry::with_db(
             crate::repo::init_memory_db(),
             SessionRegistryConfig::default(),
-            wem_provider::ModelRegistry::empty(),
+            wem_agent_core::model::ModelRegistry::empty(),
             crate::agent::tools::ToolRegistry::new(),
             crate::agent::hook::HookEngine::new(Vec::new()),
         );

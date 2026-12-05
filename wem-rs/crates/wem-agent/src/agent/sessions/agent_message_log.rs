@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use wem_provider::ContentBlock;
+use wem_agent_core::vocabulary::ContentBlock;
 
 use crate::agent::event_stream::{ToolCallBodies, ToolCallLedger, ToolDeclaration, ToolResultBody};
 use crate::agent::ledger::{HistoryWrite, InputCommand, LedgerMessage};
@@ -344,7 +344,7 @@ mod tests {
     use super::*;
     use crate::agent::ledger::MessageKind;
     use crate::agent::ledger::MessageSender;
-    use wem_provider::ContentBlock;
+    use wem_agent_core::vocabulary::ContentBlock;
 
     #[test]
     fn archive_recovers_messages_removed_from_model_context() {
@@ -469,7 +469,7 @@ mod tests {
                     tool_use_id: id.into(),
                     content: blocks,
                     is_error: true,
-                    artifact: Some(wem_provider::ToolArtifactRef {
+                    artifact: Some(wem_agent_core::vocabulary::ToolArtifactRef {
                         path: "out.log".into(),
                         original_bytes: 9,
                     }),

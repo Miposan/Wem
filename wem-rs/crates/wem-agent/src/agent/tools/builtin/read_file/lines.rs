@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use wem_provider::ContentBlock;
+use wem_agent_core::vocabulary::ContentBlock;
 
 use crate::agent::tools::ToolContext;
 

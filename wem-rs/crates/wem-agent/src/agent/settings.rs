@@ -2,13 +2,13 @@
 //!
 //! 配置文件的形状（[agent] 段、顶层 database 与 audio）在 wem-protocol 的
 //! settings，前端照它渲染表单；daemon 读文件，装配时把这一段转成这里的一份，
-//! 之后内核只认自己这套词（端点在内核眼里就是 wem-provider 的 ProviderInfo）。
+//! 之后内核只认自己这套词（端点在内核眼里就是 model 的 ProviderInfo）。
 
 use std::collections::HashMap;
 
 use crate::agent::context::{ContextLimits, ContextPolicy};
 use crate::agent::hook::HookConfig;
-use wem_provider::ProviderInfo;
+use wem_agent_core::model::ProviderInfo;
 
 /// Agent 子系统配置（模型路由 + 工具 + hooks）——全局层。
 /// 两级配置模型：全局（本 struct）给默认值，局域（providers[] 的 ProviderInfo）

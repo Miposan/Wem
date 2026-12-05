@@ -92,19 +92,25 @@ pub(crate) fn kind_view(kind: wem_agent::agent::ledger::MessageKind) -> MessageK
 }
 
 /// 块级投影：五种块一一对应。工具结果里的子块与 artifact 引用递归翻。
-fn block_view(block: &wem_provider::ContentBlock) -> ContentBlock {
+fn block_view(block: &wem_agent_core::vocabulary::ContentBlock) -> ContentBlock {
     match block {
-        wem_provider::ContentBlock::Text { text } => ContentBlock::Text { text: text.clone() },
-        wem_provider::ContentBlock::Thinking { text, signature } => ContentBlock::Thinking {
-            text: text.clone(),
-            signature: signature.clone(),
-        },
-        wem_provider::ContentBlock::ToolUse { id, name, input } => ContentBlock::ToolUse {
-            id: id.clone(),
-            name: name.clone(),
-            input: input.clone(),
-        },
-        wem_provider::ContentBlock::ToolResult {
+        wem_agent_core::vocabulary::ContentBlock::Text { text } => {
+            ContentBlock::Text { text: text.clone() }
+        }
+        wem_agent_core::vocabulary::ContentBlock::Thinking { text, signature } => {
+            ContentBlock::Thinking {
+                text: text.clone(),
+                signature: signature.clone(),
+            }
+        }
+        wem_agent_core::vocabulary::ContentBlock::ToolUse { id, name, input } => {
+            ContentBlock::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                input: input.clone(),
+            }
+        }
+        wem_agent_core::vocabulary::ContentBlock::ToolResult {
             tool_use_id,
             content,
             is_error,
@@ -115,12 +121,14 @@ fn block_view(block: &wem_provider::ContentBlock) -> ContentBlock {
             is_error: *is_error,
             artifact: artifact.as_ref().map(artifact_view),
         },
-        wem_provider::ContentBlock::Image { path } => ContentBlock::Image { path: path.clone() },
+        wem_agent_core::vocabulary::ContentBlock::Image { path } => {
+            ContentBlock::Image { path: path.clone() }
+        }
     }
 }
 
-fn artifact_view(artifact: &wem_provider::ToolArtifactRef) -> ToolArtifactRef {
-    let wem_provider::ToolArtifactRef {
+fn artifact_view(artifact: &wem_agent_core::vocabulary::ToolArtifactRef) -> ToolArtifactRef {
+    let wem_agent_core::vocabulary::ToolArtifactRef {
         path,
         original_bytes,
     } = artifact;
@@ -1028,7 +1036,7 @@ pub(crate) fn assets_put_result_view(
 mod tests {
     use serde_json::json;
     use wem_agent::agent::ledger::{LedgerMessage, MessageSender};
-    use wem_provider::{ContentBlock, ToolArtifactRef};
+    use wem_agent_core::vocabulary::{ContentBlock, ToolArtifactRef};
 
     /// 五种块、八种种类各自翻成线上形状：断言的是整条 JSON（字段名与结构），
     /// 哪天真把线上字段改了，这条先红

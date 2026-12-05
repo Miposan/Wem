@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
+use crate::provider::{
+    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderError, ToolDef,
+};
+use crate::vocabulary::{ProviderMessage, Usage};
 use futures::stream;
 use tokio::sync::Mutex;
-use wem_provider::{
-    GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderError,
-    ProviderMessage, ToolDef, Usage,
-};
 
 use crate::agent::context::{ContextManager, ContextTransform};
 use crate::agent::runtime::config::AgentConfig;
@@ -378,6 +378,9 @@ impl crate::agent::prompt_text::PromptText for TestPrompt {
     fn background_timed_out(&self, summary: &str) -> String {
         format!("<background-timed-out:{summary}>")
     }
+    fn no_vision_support(&self) -> String {
+        "<no-vision>".into()
+    }
     fn summary_request(&self, files: &str) -> String {
         format!("<summary-request:{files}>")
     }
@@ -637,10 +640,10 @@ impl crate::agent::tools::ArtifactStore for TestArtifactStore {
     async fn put_text(
         &self,
         content: &str,
-    ) -> Result<wem_provider::ToolArtifactRef, crate::agent::tools::ArtifactError> {
+    ) -> Result<crate::vocabulary::ToolArtifactRef, crate::agent::tools::ArtifactError> {
         let path = artifact_dir().join(format!("{}.txt", uuid::Uuid::new_v4()));
         tokio::fs::write(&path, content).await?;
-        Ok(wem_provider::ToolArtifactRef {
+        Ok(crate::vocabulary::ToolArtifactRef {
             path: path.to_string_lossy().into_owned(),
             original_bytes: content.len() as u64,
         })
@@ -669,7 +672,7 @@ impl crate::agent::tools::ArtifactStore for FailingArtifactStore {
     async fn put_text(
         &self,
         _: &str,
-    ) -> Result<wem_provider::ToolArtifactRef, crate::agent::tools::ArtifactError> {
+    ) -> Result<crate::vocabulary::ToolArtifactRef, crate::agent::tools::ArtifactError> {
         Err(std::io::Error::other("disk full").into())
     }
 
@@ -738,4 +741,26 @@ impl crate::agent::context::EnvironmentProbe for TestProbe {
     fn git_status(&self, _: &std::path::Path) -> (Option<String>, u32) {
         (None, 0)
     }
+}
+
+// ─── provider 投影用的图片 ──────────────────────────────────
+
+/// 一张 1×1 的 png。投影函数吃真实文件路径，所以测试必须把它落盘。
+const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/// 在独占的临时目录里写一张 1×1 png，返回目录与图片路径。
+///
+/// 调用方必须把目录绑到变量上并活到测试结尾，否则图片会在投影读取之前被删掉。
+/// 用独占目录而不是固定文件名：并行跑测试时固定名字会互相覆盖，还留下永不清理的垃圾。
+pub(crate) fn write_test_png(name: &str) -> (tempfile::TempDir, String) {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(ONE_PIXEL_PNG)
+        // 常量是编译期固定的合法 base64，解码只可能成功
+        .expect("ONE_PIXEL_PNG 不是合法 base64");
+    let dir = tempfile::tempdir().expect("系统临时目录不可用，投影测试无法落盘");
+    let path = dir.path().join(name);
+    std::fs::write(&path, bytes).expect("临时目录不可写，投影测试无法落盘");
+    let shown = path.to_string_lossy().into_owned();
+    (dir, shown)
 }

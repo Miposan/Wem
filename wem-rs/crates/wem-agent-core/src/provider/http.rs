@@ -11,7 +11,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use reqwest::{Client, RequestBuilder};
 
-use crate::{GenerationEvent, GenerationEventStream, ProviderError};
+use crate::provider::{GenerationEvent, GenerationEventStream, ProviderError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -61,13 +61,16 @@ pub fn apply_headers(request: RequestBuilder, headers: &HashMap<String, String>)
 /// 发送 Provider 请求并统一 HTTP 状态映射。协议差异留在 body/parser；
 /// 429、retry-after、认证失败和普通 API 错误只有这一处。
 pub async fn send(request: RequestBuilder) -> Result<reqwest::Response, ProviderError> {
-    let response = request.send().await.map_err(crate::network_error)?;
+    let response = request
+        .send()
+        .await
+        .map_err(crate::provider::network_error)?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     let code = status.as_u16();
-    let retry_after = crate::response_retry_after(&response);
+    let retry_after = crate::provider::response_retry_after(&response);
     let body = response.text().await.unwrap_or_default();
     Err(status_error(code, retry_after.as_deref(), body))
 }
@@ -76,10 +79,10 @@ pub async fn send(request: RequestBuilder) -> Result<reqwest::Response, Provider
 /// 手动检查状态码的调用方（如 Anthropic 的 cache_control 重试分支）复用它。
 pub fn status_error(code: u16, retry_after: Option<&str>, body: String) -> ProviderError {
     if code == 429 {
-        crate::rate_limit_error(retry_after)
+        crate::provider::rate_limit_error(retry_after)
     } else {
         // 529 过载与部分 5xx 也带 Retry-After：留给重试层，别在这里丢掉
-        crate::api_error_with_retry_after(code, retry_after, body)
+        crate::provider::api_error_with_retry_after(code, retry_after, body)
     }
 }
 
@@ -102,7 +105,7 @@ where
             };
             let item = match tokio::time::timeout(limit, stream.next()).await {
                 Ok(Some(Ok(bytes))) => Ok(bytes),
-                Ok(Some(Err(error))) => Err(crate::network_error(error)),
+                Ok(Some(Err(error))) => Err(crate::provider::network_error(error)),
                 Ok(None) => return None,
                 Err(_) => Err(ProviderError::StreamIdle {
                     waited_secs: limit.as_secs(),

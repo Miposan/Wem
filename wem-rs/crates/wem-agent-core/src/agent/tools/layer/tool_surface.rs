@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::agent::context::estimate_tool;
 use crate::agent::runtime::AgentKind;
 use crate::agent::tool_source::ToolSource;
-use wem_provider::ToolDef;
+use crate::provider::ToolDef;
 
 use super::registry::{ToolEntry, ToolRegistry};
 

@@ -33,16 +33,16 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::content::ContentBlock;
-use crate::endpoint::normalize_model;
-use crate::role::Role;
+use crate::model::endpoint::normalize_model;
+use crate::vocabulary::content::ContentBlock;
+use crate::vocabulary::role::Role;
 
-use crate::message::ProviderMessage;
-use crate::usage::Usage;
-use crate::{
+use crate::provider::{
     GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
     ProviderError, ToolDef,
 };
+use crate::vocabulary::message::ProviderMessage;
+use crate::vocabulary::usage::Usage;
 
 pub struct ResponsesClient {
     http: Client,
@@ -57,7 +57,7 @@ impl ResponsesClient {
             .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = crate::http::shared_client().clone();
+        let http = crate::provider::http::shared_client().clone();
         Self {
             http,
             config: cfg,
@@ -67,7 +67,7 @@ impl ResponsesClient {
 
     /// 加 Authorization Bearer（api_key 为空 / http_headers 已接管鉴权时不加）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = crate::http::apply_headers(req, &self.config.http_headers);
+        let req = crate::provider::http::apply_headers(req, &self.config.http_headers);
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
@@ -87,7 +87,12 @@ impl ResponsesClient {
     ///   （Responses 协议无 is_error 字段，官方推荐在 output 里带错误标记）
     /// - 图片：input_image 只能挂在 user message 上，工具结果图片拆相邻 user 消息发
     ///   （function_call_output 的 output 是纯字符串，塞不进图）
-    fn convert_messages(system: &str, messages: &[ProviderMessage], vision: bool) -> Vec<Value> {
+    fn convert_messages(
+        system: &str,
+        messages: &[ProviderMessage],
+        vision: bool,
+        no_vision: &str,
+    ) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
             match msg.role {
@@ -111,7 +116,8 @@ impl ResponsesClient {
                                 }));
                             }
                             ContentBlock::Image { path } => {
-                                deferred_images.push(responses_image_message(path, vision));
+                                deferred_images
+                                    .push(responses_image_message(path, vision, no_vision));
                             }
                             ContentBlock::ToolResult {
                                 tool_use_id,
@@ -139,7 +145,8 @@ impl ResponsesClient {
                                 }));
                                 for sub in content {
                                     if let ContentBlock::Image { path } = sub {
-                                        deferred_images.push(responses_image_message(path, vision));
+                                        deferred_images
+                                            .push(responses_image_message(path, vision, no_vision));
                                     }
                                 }
                             }
@@ -186,14 +193,7 @@ impl ResponsesClient {
     fn convert_tools(tools: &[ToolDef]) -> Vec<Value> {
         tools
             .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.input_schema,
-                })
-            })
+            .map(crate::provider::tool_def::responses_tool_schema)
             .collect()
     }
 
@@ -213,7 +213,7 @@ impl ResponsesClient {
 
         let mut body = json!({
             "model": selected_model,
-            "input": Self::convert_messages(system, messages, vision),
+            "input": Self::convert_messages(system, messages, vision, self.config.no_vision()),
             "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
             // Responses API 的 token 上限字段（非 Chat 的 max_tokens）
             "max_output_tokens": self.config.max_tokens,
@@ -231,7 +231,7 @@ impl ResponsesClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = crate::http::send(
+        let resp = crate::provider::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -242,7 +242,7 @@ impl ResponsesClient {
         .await?;
 
         let mut parser = ResponseStreamState::default();
-        Ok(crate::http::sse_stream(resp, move |data| {
+        Ok(crate::provider::http::sse_stream(resp, move |data| {
             parser.parse(data)
         }))
     }
@@ -251,15 +251,15 @@ impl ResponsesClient {
 /// Image 块 → Responses 的 user message（input_image，data URL 内嵌 base64）。
 /// user 消息与工具结果里的图片共用（后者拆相邻 user 消息，见 convert_messages 注释）。
 /// 物化失败降级为 input_text 文字提示。
-fn responses_image_message(path: &str, vision: bool) -> Value {
+fn responses_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
     // 非 vision 模型发图会被 400，降级为文字占位
     if !vision {
         return json!({
             "role": "user",
-            "content": [{ "type": "input_text", "text": crate::no_vision_text() }],
+            "content": [{ "type": "input_text", "text": no_vision }],
         });
     }
-    match crate::read_image_data(path) {
+    match super::image::read_image_data(path) {
         Ok(img) => json!({
             "role": "user",
             "content": [{
@@ -271,7 +271,7 @@ fn responses_image_message(path: &str, vision: bool) -> Value {
             "role": "user",
             "content": [{
                 "type": "input_text",
-                "text": crate::image_unavailable_text(path, &e),
+                "text": super::image::image_unavailable_text(path, &e),
             }],
         }),
     }
@@ -300,7 +300,7 @@ impl Provider for ResponsesClient {
         let vision = self.config.vision_models.contains(&selected_model);
         let mut body = json!({
             "model": selected_model,
-            "input": Self::convert_messages(system, messages, vision),
+            "input": Self::convert_messages(system, messages, vision, self.config.no_vision()),
             "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
             "max_output_tokens": self.config.max_tokens,
             "stream": false,
@@ -309,7 +309,7 @@ impl Provider for ResponsesClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = crate::http::send(
+        let resp = crate::provider::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -438,7 +438,7 @@ impl ResponseStreamState {
                 let message = json["response"]["error"]["message"]
                     .as_str()
                     .unwrap_or("response.failed");
-                events.push(Err(crate::api_error(0, message.to_string())));
+                events.push(Err(crate::provider::api_error(0, message.to_string())));
                 self.clear_calls();
             }
             _ => {} // 忽略创建/进行中/内容块等事件
@@ -549,7 +549,7 @@ mod tests {
     fn convert_user_and_system() {
         let system = "sys";
         let msgs = vec![ProviderMessage::user("你好")];
-        let input = ResponsesClient::convert_messages(system, &msgs, false);
+        let input = ResponsesClient::convert_messages(system, &msgs, false, "<no-vision>");
         assert_eq!(input[0], json!({ "role": "system", "content": "sys" }));
         assert_eq!(
             input[1],
@@ -571,7 +571,7 @@ mod tests {
             },
             ProviderMessage::tool_result("call_01", "sunny", false),
         ];
-        let input = ResponsesClient::convert_messages("sys", &msgs, false);
+        let input = ResponsesClient::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(
             input[1],
             json!({
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn convert_error_result_prefixes_error() {
         let msgs = vec![ProviderMessage::tool_result("call_02", "boom", true)];
-        let input = ResponsesClient::convert_messages("sys", &msgs, false);
+        let input = ResponsesClient::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(
             input[1]["output"],
             Value::String("Error: boom".into()),
@@ -753,7 +753,7 @@ mod tests {
                 },
             ],
         }];
-        let out = ResponsesClient::convert_messages("sys", &msgs, false);
+        let out = ResponsesClient::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(out[1]["type"], "reasoning");
         assert_eq!(out[1]["content"][0]["type"], "reasoning_text");
         assert_eq!(out[1]["content"][0]["text"], "需要先读文件");
@@ -793,7 +793,7 @@ mod tests {
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
         // vision=true：input_image（data URL）
-        let on = ResponsesClient::convert_messages("sys", &msgs, true);
+        let on = ResponsesClient::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(on[1]["content"][0]["type"], "input_image");
         assert!(
             on[1]["content"][0]["image_url"]
@@ -802,13 +802,13 @@ mod tests {
                 .starts_with("data:image/png;base64,")
         );
         // vision=false：降级 input_text
-        let off = ResponsesClient::convert_messages("sys", &msgs, false);
+        let off = ResponsesClient::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(off[1]["content"][0]["type"], "input_text");
         assert!(
             off[1]["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .contains("no vision")
+                .contains("no-vision")
         );
     }
 
@@ -826,7 +826,7 @@ mod tests {
             ],
             false,
         )];
-        let out = ResponsesClient::convert_messages("sys", &msgs, true);
+        let out = ResponsesClient::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(out[1]["type"], "function_call_output");
         assert_eq!(out[1]["output"].as_str().unwrap(), "shot ok");
         assert_eq!(out[2]["content"][0]["type"], "input_image");
@@ -861,7 +861,7 @@ mod tests {
                 },
             ],
         }];
-        let out = ResponsesClient::convert_messages("sys", &msgs, true);
+        let out = ResponsesClient::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(out[1]["type"], "function_call_output");
         assert_eq!(out[1]["call_id"], "call_a");
         assert_eq!(out[2]["type"], "function_call_output");

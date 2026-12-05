@@ -130,12 +130,12 @@ impl Session {
             return (!user_msg.trim().is_empty()).then_some(LedgerMessage::user(user_msg));
         }
         let paths = self.materialize_uploads(attachments).await;
-        let mut content: Vec<wem_provider::ContentBlock> = Vec::new();
+        let mut content: Vec<wem_agent_core::vocabulary::ContentBlock> = Vec::new();
         if !user_msg.trim().is_empty() {
-            content.push(wem_provider::ContentBlock::Text { text: user_msg });
+            content.push(wem_agent_core::vocabulary::ContentBlock::Text { text: user_msg });
         }
         for p in paths {
-            content.push(wem_provider::ContentBlock::Image { path: p });
+            content.push(wem_agent_core::vocabulary::ContentBlock::Image { path: p });
         }
         (!content.is_empty()).then_some(LedgerMessage::user_blocks(
             MessageSender::new(MessageSender::USER),
@@ -162,7 +162,9 @@ impl Session {
             else {
                 continue;
             };
-            if wem_provider::ContentBlock::image_media_type(&src.to_string_lossy()).is_none() {
+            if wem_agent_core::vocabulary::ContentBlock::image_media_type(&src.to_string_lossy())
+                .is_none()
+            {
                 continue;
             }
             let dst = dir.join(format!("{}.{}", uuid::Uuid::new_v4().simple(), ext));

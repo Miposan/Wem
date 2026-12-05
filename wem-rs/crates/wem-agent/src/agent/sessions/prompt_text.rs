@@ -292,6 +292,10 @@ impl PromptText for DefaultPrompt {
         format!("Background task timed out: {summary}\n\n（超过时限，已按执行器的停法停下）")
     }
 
+    fn no_vision_support(&self) -> String {
+        "[image omitted: this model has no vision support]".into()
+    }
+
     // ─── 摘要 ───────────────────────────────────────────────────
 
     /// 接在真实请求前缀后面的唯一新输入

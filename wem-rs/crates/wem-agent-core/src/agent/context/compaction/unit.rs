@@ -5,7 +5,7 @@
 //! tool_use/tool_result。这里把有效消息派生成原子工作单元，压缩只落在单元间。
 
 use crate::agent::ledger::MessageKind;
-use wem_provider::ContentBlock;
+use crate::vocabulary::ContentBlock;
 
 use crate::agent::ledger::LedgerMessage;
 

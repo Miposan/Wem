@@ -2,7 +2,7 @@
 //!
 //! 文件的形状（[agent] 段、audio 段、providers 与 mcp_servers 条目）是前端表单与
 //! daemon 之间的约定，住在 wem-protocol 的 settings；内核只认自己那一套词
-//! （wem-agent 的 AgentSettings / AudioConfig / McpServerConfig、wem-provider 的
+//! （wem-agent 的 AgentSettings / AudioConfig / McpServerConfig、model 的
 //! ProviderInfo）。这里是唯一的翻译处：解构穷尽（不带 ..），文件里多一个内核
 //! 可能要用到的字段时，这里先编译不过，逼着决定要不要跟着读。
 
@@ -11,8 +11,8 @@ use wem_agent::agent::hook::{HookConfig, HookEvent};
 use wem_agent::agent::settings::AgentSettings;
 use wem_agent::agent::tools::McpServerConfig;
 use wem_agent::audio::{AudioBackend, AudioConfig, AudioProvider};
+use wem_agent_core::model::{ModelInfo, ProviderInfo, WireApi};
 use wem_protocol::settings;
-use wem_provider::{ModelInfo, ProviderInfo, WireApi};
 
 // ─── agent 段 ─────────────────────────────────────────────────
 

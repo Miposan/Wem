@@ -22,7 +22,7 @@
 //!
 //! 不出线的邻居：配置文件的形状（Hook、provider 端点、上下文策略、语音后端）
 //! 在同 crate 的 settings；注入片段的渲染在 wem-tui（只有它实现），发给模型的
-//! 消息投影在 wem-provider。
+//! 消息投影在 wem-agent-core 的 provider 层，出线投影在 daemon。
 
 pub mod audio;
 pub mod config;

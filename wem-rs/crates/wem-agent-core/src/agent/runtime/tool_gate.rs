@@ -1237,8 +1237,8 @@ mod tests {
     use crate::agent::tools::{
         FsTool, HistoryQuery, HistorySearchHit, Outcome, ShellTool, Tool, ToolRegistry,
     };
+    use crate::model::ModelRegistry;
     use crate::tests::NoCompaction;
-    use wem_provider::ModelRegistry;
 
     // ─── 不变量：执行必须先过权限门 ───────────────────────────
 

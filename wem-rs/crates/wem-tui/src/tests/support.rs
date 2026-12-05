@@ -12,9 +12,9 @@ use wem_agent::agent::hook::HookEngine;
 use wem_agent::agent::sessions::{SessionRegistry, SessionRegistryConfig};
 use wem_agent::agent::tools::ToolRegistry;
 use wem_agent::repo::init_memory_db;
+use wem_agent_core::model::{ModelInfo, ModelRegistry, ProviderInfo, WireApi};
 use wem_protocol::wire::agent::event::{QuestionOption, UserQuestion};
 use wem_protocol::wire::agent::session::{RosterEntry, SessionRoster};
-use wem_provider::{ModelInfo, ModelRegistry, ProviderInfo, WireApi};
 
 use crate::app::App;
 use crate::app::root::agent_comm::PendingQuestionCtx;
@@ -92,7 +92,7 @@ pub(crate) async fn test_app_with_session_picker() -> App {
 async fn test_app_mode(start_in_session_picker: bool) -> App {
     init_test_data_root();
     let db = init_memory_db();
-    let provider = wem_provider::ProviderConfig {
+    let provider = wem_agent_core::provider::ProviderConfig {
         wire: WireApi::Chat,
         api_key: "k".into(),
         base_url: "http://localhost".into(),
@@ -105,6 +105,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         thinking_budget: None,
         vision_models: Default::default(),
         allow_empty_signature: false,
+        no_vision_text: Some("<no-vision>".into()),
     };
     let info = ProviderInfo {
         id: "test".into(),

@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::compact::summarize;
 use crate::agent::context::ContextManager;
-use wem_provider::Provider;
+use crate::provider::Provider;
 
 /// 后台压缩任务的全部依赖（触发点打包，spawn 带走）。
 /// cm 不在这里——schedule_compact 的参数是唯一来源（单通道传依赖）

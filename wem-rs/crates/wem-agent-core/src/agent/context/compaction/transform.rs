@@ -7,9 +7,10 @@
 
 use std::sync::{Arc, RwLock};
 
+use crate::model::ModelRegistry;
+use crate::provider::Provider;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use wem_provider::{ModelRegistry, Provider};
 
 use super::background::{BackgroundCompactJob, schedule_compact};
 use crate::agent::context::ContextManager;
@@ -144,7 +145,8 @@ mod tests {
     use super::*;
     use crate::agent::context::{ContextManager, ContextPolicy, ContextTransform};
     use crate::agent::ledger::{HistoryWrite, LedgerMessage, MessageKind};
-    use wem_provider::{GenerationStream, ProviderError, ProviderMessage, ToolDef};
+    use crate::provider::{GenerationStream, ProviderError, ToolDef};
+    use crate::vocabulary::ProviderMessage;
 
     /// 摘要替身：要么给一段短摘要，要么失败
     struct SummaryProvider {
@@ -251,7 +253,7 @@ mod tests {
             Arc::new(crate::tests::TestPrompt::default()),
             Arc::new(crate::tests::TestProbe),
         );
-        cm.calibrate(wem_provider::Usage {
+        cm.calibrate(crate::vocabulary::Usage {
             input_tokens: 900,
             output_tokens: 10,
             ..Default::default()

@@ -1,7 +1,7 @@
 //! token 粗估。上下文计量和工具面裁剪都按这一份算法算：两份实现一旦漂移，
 //! 裁剪算得下、组装却超预算
 
-use wem_provider::ToolDef;
+use crate::provider::ToolDef;
 
 /// 单个工具的声明估算：工具名、说明和 JSON schema 都会进入请求，按完整声明
 /// 编码后估

@@ -14,8 +14,8 @@
 //! 索引行缺了要建时走 recovery.rs 的 materialize_in（幂等 INSERT）：folder 的
 //! 推导只住在那里一处，这里不再按同一套规则推第二份。
 
+use wem_agent_core::vocabulary::ContentBlock;
 use wem_db::{Db, NewMessage, RepoError, Store};
-use wem_provider::ContentBlock;
 
 use crate::agent::ledger::{HistoryAction, HistoryWrite, LedgerMessage, MessageKind};
 

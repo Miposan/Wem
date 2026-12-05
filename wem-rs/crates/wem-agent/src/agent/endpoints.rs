@@ -7,12 +7,17 @@
 
 use crate::agent::settings::AgentSettings;
 
-use wem_provider::{ModelRegistry, ProviderConfig, ProviderInfo};
+use wem_agent_core::agent::prompt_text::PromptText;
+use wem_agent_core::model::{ModelRegistry, ProviderInfo};
+use wem_agent_core::provider::ProviderConfig;
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
-pub fn build_registry(cfg: &AgentSettings) -> Result<ModelRegistry, String> {
-    let providers = build_endpoints(cfg)?;
+pub fn build_registry(
+    cfg: &AgentSettings,
+    prompt: &dyn PromptText,
+) -> Result<ModelRegistry, String> {
+    let providers = build_endpoints(cfg, prompt)?;
     ModelRegistry::from_providers(providers, cfg.default_model.clone())
 }
 
@@ -20,7 +25,10 @@ pub fn build_registry(cfg: &AgentSettings) -> Result<ModelRegistry, String> {
 type EndpointRoute = (ProviderConfig, ProviderInfo);
 
 /// 逐个服务商合流出 Turn 配置模板
-fn build_endpoints(cfg: &AgentSettings) -> Result<Vec<EndpointRoute>, String> {
+fn build_endpoints(
+    cfg: &AgentSettings,
+    prompt: &dyn PromptText,
+) -> Result<Vec<EndpointRoute>, String> {
     let infos = resolve_infos(cfg)?;
 
     let mut providers = Vec::new();
@@ -28,7 +36,7 @@ fn build_endpoints(cfg: &AgentSettings) -> Result<Vec<EndpointRoute>, String> {
         let headers = merge_headers(cfg, &info);
         if let Some((name, _)) = headers
             .iter()
-            .find(|(name, value)| !wem_provider::http::is_valid_header(name, value))
+            .find(|(name, value)| !wem_agent_core::provider::http::is_valid_header(name, value))
         {
             return Err(format!(
                 "provider '{}' 的 HTTP header '{name}' 名字或值非法",
@@ -55,6 +63,8 @@ fn build_endpoints(cfg: &AgentSettings) -> Result<Vec<EndpointRoute>, String> {
             // vision 声明随模型条目（未声明 = 纯文本模型，图片投影降级为文字）
             vision_models: info.vision_models(),
             allow_empty_signature: info.allow_empty_signature,
+            // 图片降级文案是模型可见的话，由业务从 PromptText 取（内核不定）
+            no_vision_text: Some(prompt.no_vision_support()),
         };
         apply_generation_defaults(&mut provider_cfg, cfg, &info);
 
@@ -103,7 +113,7 @@ fn apply_generation_defaults(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_provider::ModelInfo;
+    use wem_agent_core::model::ModelInfo;
 
     fn settings() -> AgentSettings {
         AgentSettings::default()
@@ -114,7 +124,7 @@ mod tests {
             id: "deepseek".into(),
             name: "DeepSeek".into(),
             base_url: "https://api.deepseek.com".into(),
-            wire: wem_provider::WireApi::Responses,
+            wire: wem_agent_core::model::WireApi::Responses,
             api_key: None,
             env_key: Some("DEEPSEEK_API_KEY".into()),
             reasoning_effort: None,
@@ -132,10 +142,16 @@ mod tests {
     #[test]
     fn empty_providers_is_config_error() {
         // 无内置表：providers 空 → 报错（端点定义必须在 wem.json）
-        assert!(build_registry(&settings()).is_err());
+        assert!(
+            build_registry(
+                &settings(),
+                &crate::agent::sessions::prompt_text::DefaultPrompt
+            )
+            .is_err()
+        );
         let mut cfg = settings();
         cfg.providers = vec![deepseek_like()];
-        assert!(build_registry(&cfg).is_ok());
+        assert!(build_registry(&cfg, &crate::agent::sessions::prompt_text::DefaultPrompt).is_ok());
     }
 
     #[test]

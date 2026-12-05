@@ -318,14 +318,14 @@ mod tests {
     use crate::agent::context::UserContext;
     use crate::agent::ledger::MessageSender;
     use crate::agent::runtime::config::AgentConfig;
+    use crate::vocabulary::ContentBlock;
+    use crate::vocabulary::ProviderMessage;
     use async_trait::async_trait;
-    use wem_provider::ContentBlock;
-    use wem_provider::ProviderMessage;
 
     use super::*;
     use crate::agent::ledger::{HistoryWrite, MessageKind, PersistFn};
     use crate::agent::tools::ToolRegistry;
-    use wem_provider::{GenerationStream, Provider, ProviderError, ToolDef};
+    use crate::provider::{GenerationStream, Provider, ProviderError, ToolDef};
 
     /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k、
     /// 摘要目标 50k。写死在这里是有意的：阈值只在 compaction 内可见，管线这边

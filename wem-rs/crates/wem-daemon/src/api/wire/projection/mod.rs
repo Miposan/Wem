@@ -1,6 +1,6 @@
 //! 投影：内核词汇与线上词汇互译，三个方向各一个文件。
 //!
-//! 两边各有一份定义：内核那套记事实（wem-agent 的 LedgerMessage + wem-provider
+//! 两边各有一份定义：内核那套记事实（wem-agent 的 LedgerMessage + vocabulary
 //! 的内容块，wem-knowledge 的块树与工作空间结果），线上这套给界面（wem-protocol 的
 //! Message、块树与工作空间结果）。名字一致是刻意的——界面看到的样子不因内核怎么存
 //! 而变；定义的独立也是刻意的——一边改形状，另一边在这里编译不过。

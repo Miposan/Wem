@@ -17,14 +17,14 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::content::ContentBlock;
-use crate::endpoint::normalize_model;
-use crate::role::Role;
+use crate::model::endpoint::normalize_model;
+use crate::vocabulary::content::ContentBlock;
+use crate::vocabulary::role::Role;
 
-use crate::message::ProviderMessage;
-use crate::usage::Usage;
+use crate::vocabulary::message::ProviderMessage;
+use crate::vocabulary::usage::Usage;
 
-use crate::{
+use crate::provider::{
     GenerationEvent, GenerationEventStream, GenerationStream, Provider, ProviderConfig,
     ProviderError, ToolDef,
 };
@@ -47,7 +47,7 @@ impl ChatClient {
             .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = crate::http::shared_client().clone();
+        let http = crate::provider::http::shared_client().clone();
         Self {
             http,
             config: cfg,
@@ -59,7 +59,7 @@ impl ChatClient {
     /// - api_key 为空（ollama/vLLM 等本地 provider 不需要 key，发空 Bearer 会被严格网关 401）
     /// - http_headers 已含 Authorization（用户接管鉴权，避免同名 header 冲突）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = crate::http::apply_headers(req, &self.config.http_headers);
+        let req = crate::provider::http::apply_headers(req, &self.config.http_headers);
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
@@ -72,7 +72,12 @@ impl ChatClient {
     /// OpenAI 约定：system 作为 messages 第一条；tool 结果用 role="tool"；
     /// assistant 工具调用用 tool_calls 数组；思考链按 CHAT_THINKING_FIELD 回传到
     /// assistant 消息顶层字段（工具轮不回传会被 400，见 content 模块头注释）。
-    fn convert_messages(system: &str, messages: &[ProviderMessage], vision: bool) -> Vec<Value> {
+    fn convert_messages(
+        system: &str,
+        messages: &[ProviderMessage],
+        vision: bool,
+        no_vision: &str,
+    ) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
             match msg.role {
@@ -93,7 +98,7 @@ impl ChatClient {
                                 out.push(json!({ "role": "user", "content": text }));
                             }
                             ContentBlock::Image { path } => {
-                                deferred_images.push(chat_image_message(path, vision));
+                                deferred_images.push(chat_image_message(path, vision, no_vision));
                             }
                             ContentBlock::ToolResult {
                                 tool_use_id,
@@ -119,7 +124,8 @@ impl ChatClient {
                                 }));
                                 for sub in content {
                                     if let ContentBlock::Image { path } = sub {
-                                        deferred_images.push(chat_image_message(path, vision));
+                                        deferred_images
+                                            .push(chat_image_message(path, vision, no_vision));
                                     }
                                 }
                             }
@@ -192,16 +198,7 @@ impl ChatClient {
     fn convert_tools(tools: &[ToolDef]) -> Vec<Value> {
         tools
             .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.input_schema,
-                    }
-                })
-            })
+            .map(crate::provider::tool_def::chat_tool_schema)
             .collect()
     }
 
@@ -223,7 +220,7 @@ impl ChatClient {
         // 严格忽略未知字段的 provider 会各取所需，互不冲突
         let mut body = json!({
             "model": selected_model,
-            "messages": Self::convert_messages(system, messages, vision),
+            "messages": Self::convert_messages(system, messages, vision, self.config.no_vision()),
             "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
             "max_tokens": self.config.max_tokens,
             "max_completion_tokens": self.config.max_tokens,
@@ -251,7 +248,7 @@ impl ChatClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = crate::http::send(
+        let resp = crate::provider::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -263,12 +260,13 @@ impl ChatClient {
 
         // 解析器跨 chunk 有状态（tool_calls 的 index→id 映射），用 Mutex 持有
         let parser = std::sync::Mutex::new(ChatStreamParser::new());
-        Ok(crate::http::sse_stream(resp, move |data| {
-            match parser.lock() {
+        Ok(crate::provider::http::sse_stream(
+            resp,
+            move |data| match parser.lock() {
                 Ok(mut parser) => parser.parse_event(data),
                 Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
-            }
-        }))
+            },
+        ))
     }
 }
 
@@ -295,7 +293,7 @@ impl Provider for ChatClient {
         let vision = self.config.vision_models.contains(&selected_model);
         let mut body = json!({
             "model": selected_model,
-            "messages": Self::convert_messages(system, messages, vision),
+            "messages": Self::convert_messages(system, messages, vision, self.config.no_vision()),
             "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
             "max_tokens": self.config.max_tokens,
             "max_completion_tokens": self.config.max_tokens,
@@ -306,7 +304,7 @@ impl Provider for ChatClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = crate::http::send(
+        let resp = crate::provider::http::send(
             self.auth_req(
                 self.http
                     .post(self.endpoint())
@@ -330,12 +328,12 @@ impl Provider for ChatClient {
 /// Image 块 → Chat 的 user 消息（image_url 块，data URL 内嵌 base64）。
 /// 用户贴图与工具结果图片共用（后者拆相邻 user 消息，见 convert_messages 注释）。
 /// 物化失败降级为纯文字提示。
-fn chat_image_message(path: &str, vision: bool) -> Value {
+fn chat_image_message(path: &str, vision: bool, no_vision: &str) -> Value {
     // 非 vision 模型发图会被 400，降级为文字占位（模型仍能从文件读取结果文字部分了解情况）
     if !vision {
-        return json!({ "role": "user", "content": crate::no_vision_text() });
+        return json!({ "role": "user", "content": no_vision });
     }
-    match crate::read_image_data(path) {
+    match super::image::read_image_data(path) {
         Ok(img) => json!({
             "role": "user",
             "content": [{
@@ -345,7 +343,7 @@ fn chat_image_message(path: &str, vision: bool) -> Value {
         }),
         Err(e) => json!({
             "role": "user",
-            "content": crate::image_unavailable_text(path, &e),
+            "content": super::image::image_unavailable_text(path, &e),
         }),
     }
 }
@@ -588,7 +586,7 @@ mod tests {
                 },
             ],
         }];
-        let out = ChatClient::convert_messages("sys", &msgs, false);
+        let out = ChatClient::convert_messages("sys", &msgs, false, "<no-vision>");
         assert_eq!(out[1]["reasoning_content"], "需要先读文件");
         assert_eq!(out[1]["tool_calls"][0]["id"], "call_1");
     }
@@ -601,7 +599,7 @@ mod tests {
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
         // vision=true：content 数组 + image_url 块（data URL 内嵌 base64）
-        let on = ChatClient::convert_messages("sys", &msgs, true);
+        let on = ChatClient::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(on[1]["content"][0]["type"], "image_url");
         assert!(
             on[1]["content"][0]["image_url"]["url"]
@@ -610,11 +608,8 @@ mod tests {
                 .starts_with("data:image/png;base64,")
         );
         // vision=false：降级文字占位（纯文本模型收图会 400）
-        let off = ChatClient::convert_messages("sys", &msgs, false);
-        assert_eq!(
-            off[1]["content"].as_str().unwrap(),
-            "[image omitted: this model has no vision support]"
-        );
+        let off = ChatClient::convert_messages("sys", &msgs, false, "<no-vision>");
+        assert_eq!(off[1]["content"].as_str().unwrap(), "<no-vision>");
     }
 
     #[test]
@@ -635,7 +630,7 @@ mod tests {
                 artifact: None,
             }],
         }];
-        let out = ChatClient::convert_messages("sys", &msgs, true);
+        let out = ChatClient::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(out[1]["role"], "tool");
         assert_eq!(out[1]["tool_call_id"], "call_1");
         assert_eq!(
@@ -675,7 +670,7 @@ mod tests {
                 },
             ],
         }];
-        let out = ChatClient::convert_messages("sys", &msgs, true);
+        let out = ChatClient::convert_messages("sys", &msgs, true, "<no-vision>");
         assert_eq!(out[1]["role"], "tool");
         assert_eq!(out[1]["tool_call_id"], "call_a");
         assert_eq!(out[2]["role"], "tool");

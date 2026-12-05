@@ -4459,7 +4459,6 @@ dependencies = [
  "wem-agent-core",
  "wem-db",
  "wem-layout",
- "wem-provider",
 ]
 
 [[package]]
@@ -4467,10 +4466,14 @@ name = "wem-agent-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64",
  "chrono",
+ "eventsource-stream",
  "futures",
  "globset",
+ "image",
  "regex",
+ "reqwest",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -4483,7 +4486,6 @@ dependencies = [
  "tracing",
  "uuid",
  "wem-layout",
- "wem-provider",
 ]
 
 [[package]]
@@ -4506,10 +4508,10 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "wem-agent",
+ "wem-agent-core",
  "wem-knowledge",
  "wem-layout",
  "wem-protocol",
- "wem-provider",
  "windows-sys 0.61.2",
 ]
 
@@ -4571,25 +4573,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wem-provider"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64",
- "chrono",
- "eventsource-stream",
- "futures",
- "image",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "wem-tui"
 version = "0.1.0"
 dependencies = [
@@ -4611,9 +4594,9 @@ dependencies = [
  "unicode-width",
  "uuid",
  "wem-agent",
+ "wem-agent-core",
  "wem-layout",
  "wem-protocol",
- "wem-provider",
 ]
 
 [[package]]

@@ -53,9 +53,10 @@ use crate::agent::runtime::AgentKind;
 use crate::agent::ledger::LedgerMessage;
 use crate::agent::ledger::{HistoryWrite, InputCommand};
 use crate::agent::runtime::AgentRunState;
-use wem_provider::ContentBlock;
-use wem_provider::retry::{self, RetryPolicy};
-use wem_provider::{GenerationEvent, ProviderError, Usage, has_any};
+use crate::provider::retry::{self, RetryPolicy};
+use crate::provider::{GenerationEvent, ProviderError};
+use crate::vocabulary::ContentBlock;
+use crate::vocabulary::{Usage, has_any};
 
 use super::agent::RuntimeDeps;
 use super::error::{AgentError, panic_message};
@@ -85,7 +86,7 @@ struct StepInput {
     // 怎么调（本步定格）
     model: String,
     /// 本 Turn 解析出的 Provider；None = 模型未注册
-    provider: Option<Arc<dyn wem_provider::Provider>>,
+    provider: Option<Arc<dyn crate::provider::Provider>>,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + 工具声明面）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
@@ -96,7 +97,7 @@ struct StepInput {
 /// 外部修改会话模型或思考档位只影响下一个 Turn。
 struct TurnModel {
     model: String,
-    provider: Option<Arc<dyn wem_provider::Provider>>,
+    provider: Option<Arc<dyn crate::provider::Provider>>,
     context_budget: u32,
     agent_config: crate::agent::runtime::config::AgentConfig,
 }
@@ -104,7 +105,7 @@ struct TurnModel {
 /// LLM 单次响应的解析结果
 struct ModelOutput {
     text_response: String,              // LLM 的文本回复
-    thinking: String, // 思考链全文（工具步必须回传，见 wem_provider::content 的头注释）
+    thinking: String, // 思考链全文（工具步必须回传，见 vocabulary::content 的头注释）
     thinking_signature: Option<String>, // 思考签名（Anthropic 系；落盘后原样回传）
     tool_calls: Vec<PendingToolCall>, // LLM 请求的工具调用列表
     usage: Option<Usage>, // 本次调用的 token 用量（供状态栏显示）
@@ -1230,16 +1231,14 @@ mod tests {
     use crate::agent::tools::{
         EventSink, HistoryQuery, HistoryQuerySource, HistorySearchHit, ToolRegistry, ToolResult,
     };
+    use crate::model::{ModelInfo, ModelRegistry, ProviderInfo};
+    use crate::provider::{GenerationEventStream, Provider, ProviderConfig, ProviderError};
     use crate::tests::{NoCompaction, ScriptedProvider, call_stream, reply_stream};
-    use wem_provider::{
-        GenerationEventStream, ModelInfo, ModelRegistry, Provider, ProviderConfig, ProviderError,
-        ProviderInfo,
-    };
 
     #[test]
     fn tool_result_event_includes_artifact_reference() {
         let mut result = ToolResult::ok("preview");
-        result.artifact = Some(wem_provider::ToolArtifactRef {
+        result.artifact = Some(crate::vocabulary::ToolArtifactRef {
             path: "/tmp/tool-result.txt".into(),
             original_bytes: 42_000,
         });

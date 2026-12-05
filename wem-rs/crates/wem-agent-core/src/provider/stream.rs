@@ -11,8 +11,9 @@ use std::task::{Context, Poll};
 
 use futures::{Stream, StreamExt};
 
-use crate::types::{GenerationEvent, GenerationEventStream, ProviderError};
-use crate::usage::Usage;
+use crate::provider::error::ProviderError;
+use crate::provider::event::{GenerationEvent, GenerationEventStream};
+use crate::vocabulary::usage::Usage;
 
 /// 一次模型调用的完整回复：流事件聚合后的成品
 #[derive(Debug, Clone, PartialEq)]

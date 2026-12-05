@@ -9,7 +9,8 @@ name = "wem_daemon"
 
 [dependencies]
 wem-agent = { path = "../wem-agent" }
-wem-provider = { path = "../wem-provider" }
+wem-agent-core = { path = "../wem-agent-core" }
+
 wem-knowledge = { path = "../wem-knowledge" }
 wem-protocol = { path = "../wem-protocol" }
 # 机器环境的约定（数据根、日志、配置路径）：与客户端同一份

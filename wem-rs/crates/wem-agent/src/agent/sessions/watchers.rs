@@ -66,7 +66,7 @@ mod tests {
     use crate::agent::runtime::config::AgentConfig;
     use crate::agent::sessions::registry::{SessionRegistry, SessionRegistryConfig};
     use crate::agent::tools::ToolRegistry;
-    use wem_provider::ModelRegistry;
+    use wem_agent_core::model::ModelRegistry;
 
     fn hub(idle_timeout_secs: u64) -> Arc<SessionRegistry> {
         Arc::new(SessionRegistry::with_db(

@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use crate::endpoint::WireApi;
-use crate::{Provider, ProviderConfig};
-use crate::{anthropic_client, chat_client, responses_client};
+use crate::model::endpoint::WireApi;
+use crate::provider::api::{anthropic, chat, responses};
+use crate::provider::{Provider, ProviderConfig};
 
 /// 造法：一份端点配置 → 一个模型实现。装配时交进登记表；生产用 WireFactory
 /// 按协议现造，测试给一个按脚本吐事件的假实现（闭包直接就是造法）
@@ -22,9 +22,9 @@ pub trait ProviderFactory: Send + Sync {
 
 pub fn build_provider(cfg: ProviderConfig) -> Arc<dyn Provider> {
     match cfg.wire {
-        WireApi::Chat => Arc::new(chat_client::ChatClient::new(cfg)),
-        WireApi::Responses => Arc::new(responses_client::ResponsesClient::new(cfg)),
-        WireApi::AnthropicMessages => Arc::new(anthropic_client::AnthropicClient::new(cfg)),
+        WireApi::Chat => Arc::new(chat::ChatClient::new(cfg)),
+        WireApi::Responses => Arc::new(responses::ResponsesClient::new(cfg)),
+        WireApi::AnthropicMessages => Arc::new(anthropic::AnthropicClient::new(cfg)),
     }
 }
 

@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use wem_provider::ToolArtifactRef;
+use crate::vocabulary::ToolArtifactRef;
 
 /// 存不了：原因如实带回，由调用方决定怎么留痕——落盘失败不把一次成功的
 /// 工具调用变成错误，预览照发、只是没有全文路径

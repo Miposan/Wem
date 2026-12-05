@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::vocabulary::ToolArtifactRef;
 use serde_json::Value;
 use tokio::sync::broadcast;
-use wem_provider::ToolArtifactRef;
 
 use crate::agent::events::{AgentUpdate, tool_call_end_summary};
 use crate::agent::tools::EventSink;

@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use wem_agent_core::agent::tools::{ArtifactError, ArtifactStore};
-use wem_provider::ToolArtifactRef;
+use wem_agent_core::vocabulary::ToolArtifactRef;
 
 /// 本会话的工具产物存储（按 session_id 派生目录；无状态，随用随建）
 pub struct SessionArtifactStore {

@@ -13,7 +13,7 @@
 //! 历史：需要时用 history_search 检索。
 
 use crate::agent::ledger::MessageKind;
-use wem_provider::ContentBlock;
+use crate::vocabulary::ContentBlock;
 
 use crate::agent::ledger::LedgerMessage;
 

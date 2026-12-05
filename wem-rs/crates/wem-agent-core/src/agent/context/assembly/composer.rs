@@ -12,7 +12,7 @@ use crate::agent::context::projection;
 use crate::agent::context::{ContextEntry, ModelContext};
 use crate::agent::tools::AgentToolSet;
 use crate::agent::tools::sanitize_model_messages;
-use wem_provider::ProviderMessage;
+use crate::vocabulary::ProviderMessage;
 
 pub(crate) struct CompositionInput {
     pub(crate) messages: Vec<LedgerMessage>,
@@ -116,7 +116,7 @@ impl ContextProject for ContextProjector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_provider::Role;
+    use crate::vocabulary::Role;
 
     /// 带一个可选来源（mcp:demo）的工具面：可选来源走的是另一条解析分支
     /// （先按预算取舍再并入），顺序不稳最容易在那里出现
@@ -202,7 +202,7 @@ mod tests {
         assert!(
             matches!(
                 messages[2].content.as_slice(),
-                [wem_provider::ContentBlock::Text { text }]
+                [crate::vocabulary::ContentBlock::Text { text }]
                     if text == "<environment-update>drift</environment-update>"
             ),
             "动态更新原样投影为尾部一条 user 消息"
@@ -348,7 +348,7 @@ mod tests {
             crate::agent::ledger::MessageSender::new(
                 crate::agent::ledger::MessageSender::ASSISTANT,
             ),
-            vec![wem_provider::ContentBlock::ToolUse {
+            vec![crate::vocabulary::ContentBlock::ToolUse {
                 id: "call-1".into(),
                 name: "shell_exec".into(),
                 input: serde_json::json!({}),
@@ -356,13 +356,13 @@ mod tests {
         );
         let result = LedgerMessage::tool_results(
             crate::agent::ledger::MessageSender::tool("shell_exec"),
-            vec![wem_provider::ContentBlock::ToolResult {
+            vec![crate::vocabulary::ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),
-                content: vec![wem_provider::ContentBlock::Text {
+                content: vec![crate::vocabulary::ContentBlock::Text {
                     text: "x".repeat(20_000),
                 }],
                 is_error: false,
-                artifact: Some(wem_provider::ToolArtifactRef {
+                artifact: Some(crate::vocabulary::ToolArtifactRef {
                     path: "C:/tools/result.txt".into(),
                     original_bytes: 50_000,
                 }),
@@ -384,12 +384,12 @@ mod tests {
         let block = projected
             .iter()
             .flat_map(|message| &message.content)
-            .find(|block| matches!(block, wem_provider::ContentBlock::ToolResult { .. }))
+            .find(|block| matches!(block, crate::vocabulary::ContentBlock::ToolResult { .. }))
             .expect("expected tool result");
-        let wem_provider::ContentBlock::ToolResult { content, .. } = block else {
+        let crate::vocabulary::ContentBlock::ToolResult { content, .. } = block else {
             panic!("expected tool result");
         };
-        let wem_provider::ContentBlock::Text { text } = &content[0] else {
+        let crate::vocabulary::ContentBlock::Text { text } = &content[0] else {
             panic!("expected artifact reference");
         };
         assert!(text.contains("C:/tools/result.txt"));

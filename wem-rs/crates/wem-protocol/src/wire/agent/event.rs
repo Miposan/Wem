@@ -60,7 +60,7 @@ impl AgentRunState {
 }
 
 /// 一次模型调用上报的用量：这次调用的输入输出，以及输入里命中和新建缓存的部分。
-/// 各协议的原始分量在 wem-provider 归一成这个口径（input 含命中与写入缓存），
+/// 各协议的原始分量在 provider 的 usage 归一成这个口径（input 含命中与写入缓存），
 /// 解析器构造它，界面读它出线
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, TS)]
 pub struct UsageReport {

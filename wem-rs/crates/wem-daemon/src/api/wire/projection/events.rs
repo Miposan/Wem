@@ -10,11 +10,11 @@ use tokio::sync::broadcast;
 use wem_agent::agent::SessionRegistry;
 use wem_agent::agent::event_stream::SequencedUpdate;
 use wem_agent::agent::events::{AgentUpdate, LoopPhase};
+use wem_agent_core::vocabulary::Usage;
 use wem_protocol::wire::agent::event::{AgentEvent, AgentStreamEvent, Phase, UsageReport};
 use wem_protocol::wire::agent::session::AgentErrorNotification;
 use wem_protocol::wire::knowledge::DocumentChangeNotification;
 use wem_protocol::wire::rpc::notifications;
-use wem_provider::Usage;
 
 use super::outbound::{
     compact_view, decision_reason_view, delivery_mode_view, inbound_source_view, kind_view,
@@ -274,8 +274,8 @@ mod tests {
     use wem_agent::agent::events::{AgentUpdate, LoopPhase};
     use wem_agent::agent::ledger::MessageKind;
     use wem_agent::agent::question::{Question, QuestionOption};
+    use wem_agent_core::vocabulary::Usage;
     use wem_protocol::wire::agent::event::AgentEvent;
-    use wem_provider::Usage;
 
     /// 线上字段名与形状是前端约定：投影之后一个不多一个不少
     #[test]

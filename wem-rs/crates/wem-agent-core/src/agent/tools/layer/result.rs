@@ -1,7 +1,7 @@
 //! Result — 工具的结果与落点（ToolResult + Outcome + 摘要/落盘 helper）
 
+use crate::vocabulary::ToolArtifactRef;
 use serde::{Deserialize, Serialize};
-use wem_provider::ToolArtifactRef;
 
 use super::artifact::ArtifactStore;
 
@@ -225,7 +225,7 @@ fn truncate_preview(content: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{SPILL_LIMIT_FLOOR_CHARS, SPILL_PREVIEW_CHARS, ToolResult};
-    use wem_provider::ToolArtifactRef;
+    use crate::vocabulary::ToolArtifactRef;
 
     #[tokio::test]
     async fn spill_returns_a_structured_artifact_reference() {

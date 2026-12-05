@@ -33,12 +33,12 @@ struct ProbeProvider {
 fn resolve_probe_provider(
     form: &ProbeProvider,
     saved: &[wem_protocol::settings::ProviderInfo],
-) -> wem_provider::ProviderInfo {
+) -> wem_agent_core::model::ProviderInfo {
     let mut info = saved
         .iter()
         .find(|i| i.id == form.id)
         .map(crate::config::kernel::provider)
-        .unwrap_or_else(|| wem_provider::ProviderInfo::blank(&form.id));
+        .unwrap_or_else(|| wem_agent_core::model::ProviderInfo::blank(&form.id));
     info.id = form.id.clone();
     info.base_url = form.base_url.clone();
     info.wire = crate::config::kernel::wire_api(form.wire);
@@ -201,7 +201,7 @@ pub(crate) async fn provider_models(params: &Value) -> Result<Value, AppError> {
     }
     let p: ProbeParams = decode(params)?;
     let info = resolve_probe_provider(&p.provider, &crate::config::file::load().agent.providers);
-    let models = wem_provider::discovery::fetch_model_list(&info)
+    let models = wem_agent_core::model::discovery::fetch_model_list(&info)
         .await
         .map_err(AppError::BadRequest)?;
     to_value(ProviderModels { models })

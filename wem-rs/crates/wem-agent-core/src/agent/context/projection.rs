@@ -4,10 +4,10 @@
 //! 真实请求逐字节一致，投影规则各写一份就开始漂移。
 
 use crate::agent::ledger::MessageKind;
-use wem_provider::{ContentBlock, Role};
+use crate::vocabulary::{ContentBlock, Role};
 
 use crate::agent::ledger::LedgerMessage;
-use wem_provider::ProviderMessage;
+use crate::vocabulary::ProviderMessage;
 
 /// ToolResult 里的 artifact 引用补进正文头部：模型看到的是「输出被截断、
 /// 全文在哪个文件」，而不是一份没头没尾的结果。

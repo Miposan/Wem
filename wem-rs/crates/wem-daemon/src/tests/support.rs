@@ -43,7 +43,7 @@ pub(crate) fn hub_with_db() -> Arc<SessionRegistry> {
     Arc::new(SessionRegistry::with_db(
         wem_agent::repo::init_memory_db(),
         Default::default(),
-        wem_provider::ModelRegistry::empty(),
+        wem_agent_core::model::ModelRegistry::empty(),
         ToolRegistry::new(),
         HookEngine::new(Vec::new()),
     ))

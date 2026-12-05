@@ -9,17 +9,17 @@
 use tokio::time::{Duration, timeout};
 
 use crate::agent::ledger::MessageKind;
-use wem_provider::ContentBlock;
+use crate::vocabulary::ContentBlock;
 
 use crate::agent::ledger::LedgerMessage;
-use wem_provider::ProviderMessage;
+use crate::vocabulary::ProviderMessage;
 
 use super::unit::select_compact_split;
 use crate::agent::context::ContextManager;
 use crate::agent::context::fold::MessageFold;
 use crate::agent::context::projection::project;
 use crate::agent::ledger::PersistFn;
-use wem_provider::Provider;
+use crate::provider::Provider;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
@@ -32,7 +32,7 @@ const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub struct SummaryRequest {
     pub system: String,
-    pub tools: Vec<wem_provider::ToolDef>,
+    pub tools: Vec<crate::provider::ToolDef>,
     /// 保留尾部的消息条数 = 消息总数 − 被压缩的条数（范围由热区定）。
     /// 单位写进名字：这个数是消息条数，不是工作单元数
     pub keep_tail_messages: usize,
@@ -335,8 +335,9 @@ content\n\
                 &self,
                 _system: &str,
                 _messages: &[ProviderMessage],
-                _tools: &[wem_provider::ToolDef],
-            ) -> Result<wem_provider::GenerationStream, wem_provider::ProviderError> {
+                _tools: &[crate::provider::ToolDef],
+            ) -> Result<crate::provider::GenerationStream, crate::provider::ProviderError>
+            {
                 unreachable!("压缩不走流式生成");
             }
 
@@ -344,8 +345,8 @@ content\n\
                 &self,
                 system: &str,
                 messages: &[ProviderMessage],
-                _tools: &[wem_provider::ToolDef],
-            ) -> Result<String, wem_provider::ProviderError> {
+                _tools: &[crate::provider::ToolDef],
+            ) -> Result<String, crate::provider::ProviderError> {
                 self.0
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -402,7 +403,7 @@ content\n\
         assert_eq!(messages.len(), 4, "范围三条 + 末尾一条指令");
         assert_eq!(
             messages[3].role,
-            wem_provider::Role::User,
+            crate::vocabulary::Role::User,
             "指令是一条 user 消息"
         );
         let texts: Vec<String> = messages

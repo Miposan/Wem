@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use crate::agent::context::CompactStatus;
 use crate::agent::ledger::MessageKind;
-use wem_provider::ContentBlock;
+use crate::vocabulary::ContentBlock;
 
 use crate::agent::ledger::LedgerMessage;
 
@@ -312,7 +312,7 @@ mod tests {
         CompactStatus, ContextEntry, ContextUsage, LedgerMessage, RECENT_USAGE_SAMPLE_LIMIT,
     };
     use crate::agent::context::metering::estimate::estimate_tools;
-    use wem_provider::ToolDef;
+    use crate::provider::ToolDef;
 
     /// 估算到 1 字 1 token 的一段正文（CJK 按字计）
     fn prose(units: usize) -> LedgerMessage {

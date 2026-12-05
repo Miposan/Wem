@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use crate::endpoint::{ProviderInfo, WireApi};
+use crate::model::endpoint::{ProviderInfo, WireApi};
 
 /// 模型列表端点：{base_url}/models（与各协议消息端点同一路径工作空间，
 /// base_url 写到 /v1 就是 /v1/models）
